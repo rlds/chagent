@@ -68,7 +68,7 @@ func turnProfileToolAllowed(profile config.EffectiveTurnProfile, name string) bo
 }
 
 func toolUseSystemPromptRule() string {
-	return "**始终使用工具** - 执行操作（提醒、发消息、命令等）时，必须调用对应工具；没有 tool call 就不得声称已完成。"
+	return "**始终使用工具** - 执行任何操作（提醒、发消息、命令、文件、请求、任务变更）必须调用对应工具并检查返回；没有 tool call 与工具结果不得声称完成；工具失败先按错误修正参数/路径/权限，有限重试，不空转。"
 }
 
 func filterNamesByTurnProfile(names []string, allowed []string) []string {

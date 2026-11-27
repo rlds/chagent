@@ -588,6 +588,9 @@ func TestTeamModePolicyInjectedForTeamTools(t *testing.T) {
 		"先调用 team_*_info/task_list",
 		"同一 Agent 可并行执行多个任务",
 		"任务按 task_id 建立独立会话",
+		"Leader 流程",
+		"Member 流程",
+		"任务事实",
 		"write_scopes 只作分工提示",
 	)
 }
