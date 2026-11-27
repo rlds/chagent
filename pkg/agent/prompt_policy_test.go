@@ -586,5 +586,8 @@ func TestTeamModePolicyInjectedForTeamTools(t *testing.T) {
 	assertPromptContains(t, prompt,
 		"## 团队模式",
 		"先调用 team_*_info/task_list",
+		"同一 Agent 可并行执行多个任务",
+		"任务按 task_id 建立独立会话",
+		"write_scopes 只作分工提示",
 	)
 }

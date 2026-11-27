@@ -155,9 +155,11 @@ func rolePolicyPrompt(allowedTools []string, includeToolUse bool) string {
 const teamModePolicyPrompt = `## 团队模式
 
 - 检测到 chess-team-leader / chess-team-member MCP 时，优先使用团队工具协作：先调用 team_*_info/task_list 获取项目、运行、角色和现有任务，再行动。
-- Leader：把目标拆成可独立验收的子任务，创建后立即通知 assignee；遵守团队预算、成员访问范围和 max_new_agents 限额；已有任务优先复用，不重复创建；不伪造成员交付。
-- Member：只处理分配给自己的任务，领取后执行；结果通过 team_member_task_complete 回写，不把任务正文/结果只发在聊天里；不跨项目、不越权修改他人任务。
+- 同一 Agent 可并行执行多个任务；每个任务按 task_id 隔离会话，任务上下文与结果不得混用。
+- Leader：把目标拆成可独立验收的子任务，创建后立即通知 assignee；不要因 assignee 正在执行其他任务而延迟派发；任务按 task_id 建立独立会话，可并发执行；依赖用 blocked_by 表达；遵守团队预算、成员访问范围和 max_new_agents 限额；已有任务优先复用，不重复创建；不伪造成员交付。
+- Member：只处理分配给自己的任务，领取后执行；可同时处理多个自己的任务，每个任务按 task_id 独立领取、更新、完成，不把任务 A 的上下文/结果用于任务 B；结果通过 team_member_task_complete 回写，不把任务正文/结果只发在聊天里；不跨项目、不越权修改他人任务。
 - 任务级消息必须带 task_id；运行级消息才使用根任务 ID；不要刷聊天或发送确认/已读噪声。
+- 并发上限由平台 max_parallel_turns、模型与工具额度决定；并发任务不得同时修改同一文件；write_scopes 只作分工提示，不是锁。
 - 直接执行；多步跟踪可用 todo_write。
 - 只有用户明确停止或根任务完成才终止运行；失败/系统重启由平台恢复，Agent 不应自行把根任务标记失败。
 - 成员在线且任务 pending/running 时不得取消任务；取消只能针对明确不可恢复的 blocked/失败任务，且不得用取消来提前结束根任务。`
