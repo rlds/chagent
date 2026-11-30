@@ -19,7 +19,8 @@ func init() {
 			if !ok {
 				return nil, channels.ErrSendFailed
 			}
-			ch, err := NewPicoChannel(bc, c, b)
+			// 注入 workspace：URL 文件附件落盘到 <workspace>/.chagent/attachments。
+			ch, err := NewPicoChannel(bc, c, b, WithWorkspace(cfg.WorkspacePath()))
 			if err != nil {
 				return nil, err
 			}

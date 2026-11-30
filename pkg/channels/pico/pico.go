@@ -131,6 +131,16 @@ type PicoChannel struct {
 	cancel          context.CancelFunc
 	progress        *channels.ToolFeedbackAnimator
 	deleteMessageFn func(context.Context, string, string) error
+	// workspace 是文件附件落盘根目录；为空时 URL 文件附件会返回明确错误。
+	workspace string
+}
+
+// PicoChannelOption 是 NewPicoChannel 的可选注入项，保持原有调用签名兼容。
+type PicoChannelOption func(*PicoChannel)
+
+// WithWorkspace 注入文件附件落盘的 workspace 根目录。
+func WithWorkspace(path string) PicoChannelOption {
+	return func(c *PicoChannel) { c.workspace = strings.TrimSpace(path) }
 }
 
 // NewPicoChannel 创建一个新的 Pico Protocol 渠道。
@@ -138,6 +148,7 @@ func NewPicoChannel(
 	bc *config.Channel,
 	cfg *config.PicoSettings,
 	messageBus *bus.MessageBus,
+	opts ...PicoChannelOption,
 ) (*PicoChannel, error) {
 	if cfg.Token.String() == "" {
 		return nil, fmt.Errorf("pico token is required")
@@ -172,6 +183,11 @@ func NewPicoChannel(
 		sessionConnections: make(map[string]map[string]*picoConn),
 		sentMessageIDs:     make(map[string]time.Time),
 		inboundSeen:        make(map[string]time.Time),
+	}
+	for _, opt := range opts {
+		if opt != nil {
+			opt(ch)
+		}
 	}
 	ch.progress = channels.NewToolFeedbackAnimator(ch.EditMessage)
 	ch.deleteMessageFn = ch.DeleteMessage
@@ -1350,14 +1366,28 @@ func (c *PicoChannel) handleMessage(pc *picoConn, msg PicoMessage) {
 // handleMessageSend 处理来自客户端的入站 message.send。
 func (c *PicoChannel) handleMessageSend(pc *picoConn, msg PicoMessage) {
 	content, _ := msg.Payload["content"].(string)
-	media, err := parseInlineImageMedia(msg.Payload)
+	// 入站媒体：data URL 保持兼容；http(s) URL 图片下载后转 data URL，
+	// URL 文件下载到 workspace 并在 content 末尾追加附件说明。
+	// 下载失败返回 pico error（media_download_failed），不 publish、不 ack。
+	prepareCtx := c.ctx
+	if prepareCtx == nil {
+		prepareCtx = context.Background()
+	}
+	media, attachmentSuffix, err := c.prepareInboundMedia(prepareCtx, msg.Payload)
+	if err == nil {
+		var textMedia []string
+		content, textMedia, err = c.prepareInboundTextLinks(prepareCtx, content)
+		media = append(media, textMedia...)
+	}
+	logInboundMedia(msg.SessionID, len(media), attachmentSuffix, err)
 	if err != nil {
-		errMsg := newErrorWithPayload("invalid_media", err.Error(), map[string]any{
+		errMsg := newErrorWithPayload(inboundMediaErrorCode(err), err.Error(), map[string]any{
 			"request_id": msg.ID,
 		})
 		pc.writeJSON(errMsg)
 		return
 	}
+	content += attachmentSuffix
 
 	if strings.TrimSpace(content) == "" && len(media) == 0 {
 		errMsg := newErrorWithPayload("empty_content", "message content is empty", map[string]any{

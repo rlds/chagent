@@ -1,0 +1,409 @@
+package pico
+
+import (
+	"context"
+	"encoding/base64"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/rlds/chagent/pkg/bus"
+	"github.com/rlds/chagent/pkg/config"
+)
+
+func testPNGBytes(t *testing.T) []byte {
+	t.Helper()
+	data, err := base64.StdEncoding.DecodeString(
+		"iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+X2ioAAAAASUVORK5CYII=")
+	if err != nil {
+		t.Fatalf("decode png: %v", err)
+	}
+	return data
+}
+
+func newInboundMediaChannel(t *testing.T, workspace string) *PicoChannel {
+	t.Helper()
+	bc := &config.Channel{Type: config.ChannelPico, Enabled: true}
+	cfg := &config.PicoSettings{}
+	cfg.SetToken("test-token")
+	cfg.MediaDownload = config.PicoMediaDownloadConfig{
+		AllowedHosts: []string{"127.0.0.1"},
+	}
+	ch, err := NewPicoChannel(bc, cfg, bus.NewMessageBus(), WithWorkspace(workspace))
+	if err != nil {
+		t.Fatalf("NewPicoChannel: %v", err)
+	}
+	ch.ctx = context.Background()
+	return ch
+}
+
+func TestHandleMessageSend_DownloadsImageURLAsDataURL(t *testing.T) {
+	png := testPNGBytes(t)
+	var gotQuery string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotQuery = r.URL.RawQuery
+		w.Header().Set("Content-Type", "image/png")
+		_, _ = w.Write(png)
+	}))
+	defer srv.Close()
+
+	msgBus := bus.NewMessageBus()
+	bc := &config.Channel{Type: config.ChannelPico, Enabled: true}
+	cfg := &config.PicoSettings{}
+	cfg.SetToken("test-token")
+	cfg.MediaDownload = config.PicoMediaDownloadConfig{AllowedHosts: []string{"127.0.0.1"}}
+	ch, err := NewPicoChannel(bc, cfg, msgBus, WithWorkspace(t.TempDir()))
+	if err != nil {
+		t.Fatalf("NewPicoChannel: %v", err)
+	}
+	ch.ctx = context.Background()
+
+	ch.handleMessageSend(&picoConn{id: "c1", sessionID: "s1"}, PicoMessage{
+		Type: TypeMessageSend, ID: "m1", SessionID: "s1",
+		Payload: map[string]any{
+			PayloadKeyContent: "describe",
+			"media":           []any{srv.URL + "/image.png?expires=1893456000&token=abc"},
+		},
+	})
+
+	select {
+	case inbound := <-msgBus.InboundChan():
+		if inbound.Content != "describe" {
+			t.Fatalf("content = %q, want describe", inbound.Content)
+		}
+		if len(inbound.Media) != 1 || !strings.HasPrefix(inbound.Media[0], "data:image/png;base64,") {
+			t.Fatalf("media = %#v, want png data URL", inbound.Media)
+		}
+		payload := strings.TrimPrefix(inbound.Media[0], "data:image/png;base64,")
+		decoded, err := base64.StdEncoding.DecodeString(payload)
+		if err != nil || string(decoded) != string(png) {
+			t.Fatalf("downloaded image bytes mismatch: %v", err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for inbound image message")
+	}
+	if gotQuery != "expires=1893456000&token=abc" {
+		t.Fatalf("query = %q, want direct link params passed through", gotQuery)
+	}
+}
+
+func TestHandleMessageSend_DownloadsFileURLToWorkspace(t *testing.T) {
+	pdf := []byte("%PDF-1.4 test")
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/pdf")
+		_, _ = w.Write(pdf)
+	}))
+	defer srv.Close()
+
+	workspace := t.TempDir()
+	msgBus := bus.NewMessageBus()
+	bc := &config.Channel{Type: config.ChannelPico, Enabled: true}
+	cfg := &config.PicoSettings{}
+	cfg.SetToken("test-token")
+	cfg.MediaDownload = config.PicoMediaDownloadConfig{AllowedHosts: []string{"127.0.0.1"}}
+	ch, err := NewPicoChannel(bc, cfg, msgBus, WithWorkspace(workspace))
+	if err != nil {
+		t.Fatalf("NewPicoChannel: %v", err)
+	}
+	ch.ctx = context.Background()
+
+	ch.handleMessageSend(&picoConn{id: "c1", sessionID: "s1"}, PicoMessage{
+		Type: TypeMessageSend, ID: "m2", SessionID: "s1",
+		Payload: map[string]any{
+			PayloadKeyContent: "see file",
+			"attachments": []any{
+				map[string]any{
+					"type": "file",
+					"url":  srv.URL + "/report.pdf",
+					"name": "../evil report.pdf",
+					"mime": "application/pdf",
+					"size": 13,
+				},
+			},
+		},
+	})
+
+	select {
+	case inbound := <-msgBus.InboundChan():
+		if !strings.Contains(inbound.Content, "[附件] evil_report.pdf") {
+			t.Fatalf("content = %q, want attachment note", inbound.Content)
+		}
+		if !strings.Contains(inbound.Content, "路径: ") {
+			t.Fatalf("content = %q, want local path", inbound.Content)
+		}
+		if len(inbound.Media) != 0 {
+			t.Fatalf("file attachment must not enter media: %#v", inbound.Media)
+		}
+		path := strings.TrimSpace(inbound.Content[strings.LastIndex(inbound.Content, "路径: ")+len("路径: "):])
+		data, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatalf("read saved attachment: %v", err)
+		}
+		if string(data) != string(pdf) {
+			t.Fatalf("saved bytes = %q", data)
+		}
+		expectedDir := filepath.Join(workspace, ".chagent", "attachments")
+		if !strings.HasPrefix(path, expectedDir+string(os.PathSeparator)) {
+			t.Fatalf("path = %q, want under %q", path, expectedDir)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for inbound file message")
+	}
+}
+
+func TestPrepareInboundMedia_DownloadFailureCode(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Error(w, "boom", http.StatusInternalServerError)
+	}))
+	defer srv.Close()
+
+	ch := newInboundMediaChannel(t, t.TempDir())
+	_, _, err := ch.prepareInboundMedia(context.Background(), map[string]any{
+		"media": []any{srv.URL + "/missing.png"},
+	})
+	if err == nil {
+		t.Fatal("expected download error")
+	}
+	if got := inboundMediaErrorCode(err); got != "media_download_failed" {
+		t.Fatalf("error code = %q, want media_download_failed", got)
+	}
+}
+
+func TestHandleMessageSend_DownloadFailureEmitsPicoError(t *testing.T) {
+	failing := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Error(w, "boom", http.StatusBadGateway)
+	}))
+	defer failing.Close()
+
+	ch, msgBus := newRunningChannel(t, func(cfg *config.PicoSettings) {
+		cfg.MediaDownload = config.PicoMediaDownloadConfig{AllowedHosts: []string{"127.0.0.1"}}
+	})
+	ch.workspace = t.TempDir()
+	srv := newPicoHTTPServer(t, ch)
+	conn := mustDialPico(t, srv, "session_id=media-download-fail", authHeader())
+
+	sendJSON(t, conn, PicoMessage{
+		Type: TypeMessageSend, ID: "m-fail", SessionID: "media-download-fail",
+		Payload: map[string]any{
+			PayloadKeyContent: "hello",
+			"media":           []any{failing.URL + "/image.png"},
+		},
+	})
+
+	msg := readPicoMessage(t, conn, 3*time.Second)
+	if msg.Type != TypeError {
+		t.Fatalf("message type = %q, want error", msg.Type)
+	}
+	if code, _ := msg.Payload["code"].(string); code != "media_download_failed" {
+		t.Fatalf("error code = %q, want media_download_failed", code)
+	}
+	select {
+	case inbound := <-msgBus.InboundChan():
+		t.Fatalf("download failure must not publish inbound message: %+v", inbound)
+	case <-time.After(200 * time.Millisecond):
+	}
+}
+
+func TestPrepareInboundMedia_RejectsTooManyAttachments(t *testing.T) {
+	ch := newInboundMediaChannel(t, t.TempDir())
+	attachments := make([]any, 0, maxInboundAttachments+1)
+	for i := 0; i <= maxInboundAttachments; i++ {
+		attachments = append(attachments, map[string]any{
+			"type": "file", "url": "https://example.com/a.pdf",
+		})
+	}
+	_, _, err := ch.prepareInboundMedia(context.Background(), map[string]any{"attachments": attachments})
+	if err == nil || inboundMediaErrorCode(err) != "too_many_attachments" {
+		t.Fatalf("err = %v, want too_many_attachments", err)
+	}
+}
+
+func TestSafeAttachmentName(t *testing.T) {
+	cases := map[string]string{
+		"../a b.pdf":       "a_b.pdf",
+		"/etc/passwd":      "passwd",
+		"..":               "attachment",
+		"报告 1.docx":        "报告_1.docx",
+		"weird\\name?.txt": "name_.txt",
+	}
+	for input, want := range cases {
+		if got := safeAttachmentName(input); got != want {
+			t.Fatalf("safeAttachmentName(%q) = %q, want %q", input, got, want)
+		}
+	}
+}
+
+func TestConfig_MediaDownloadJSON(t *testing.T) {
+	raw := []byte(`{"enabled":true,"type":"pico","token":"t","media_download":{"allowed_hosts":["server.internal"],"max_image_bytes":1024,"max_file_bytes":2048}}`)
+	bc := &config.Channel{}
+	if err := bc.UnmarshalJSON(raw); err != nil {
+		t.Fatalf("UnmarshalJSON: %v", err)
+	}
+	decoded, err := bc.GetDecoded()
+	if err != nil {
+		t.Fatalf("GetDecoded: %v", err)
+	}
+	settings, ok := decoded.(*config.PicoSettings)
+	if !ok {
+		t.Fatalf("decoded = %T", decoded)
+	}
+	if len(settings.MediaDownload.AllowedHosts) != 1 || settings.MediaDownload.AllowedHosts[0] != "server.internal" {
+		t.Fatalf("allowed hosts = %#v", settings.MediaDownload.AllowedHosts)
+	}
+	if settings.MediaDownload.MaxImageBytes != 1024 || settings.MediaDownload.MaxFileBytes != 2048 {
+		t.Fatalf("limits = %+v", settings.MediaDownload)
+	}
+}
+
+func TestPrepareInboundMedia_RejectsOversizedDownload(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/pdf")
+		_, _ = w.Write(make([]byte, 1024))
+	}))
+	defer srv.Close()
+
+	msgBus := bus.NewMessageBus()
+	bc := &config.Channel{Type: config.ChannelPico, Enabled: true}
+	cfg := &config.PicoSettings{}
+	cfg.SetToken("test-token")
+	cfg.MediaDownload = config.PicoMediaDownloadConfig{MaxFileBytes: 512}
+	ch, err := NewPicoChannel(bc, cfg, msgBus, WithWorkspace(t.TempDir()))
+	if err != nil {
+		t.Fatalf("NewPicoChannel: %v", err)
+	}
+	ch.ctx = context.Background()
+
+	_, _, err = ch.prepareInboundMedia(context.Background(), map[string]any{
+		"attachments": []any{
+			map[string]any{"type": "file", "url": srv.URL + "/big.pdf", "name": "big.pdf"},
+		},
+	})
+	if err == nil || inboundMediaErrorCode(err) != "attachment_too_large" {
+		t.Fatalf("err = %v, want attachment_too_large", err)
+	}
+}
+
+func TestHandleMessageSend_TypelessDataURLImageCompatibility(t *testing.T) {
+	imageURL := "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+X2ioAAAAASUVORK5CYII="
+	msgBus := bus.NewMessageBus()
+	bc := &config.Channel{Type: config.ChannelPico, Enabled: true}
+	cfg := &config.PicoSettings{}
+	cfg.SetToken("test-token")
+	ch, err := NewPicoChannel(bc, cfg, msgBus, WithWorkspace(t.TempDir()))
+	if err != nil {
+		t.Fatalf("NewPicoChannel: %v", err)
+	}
+	ch.ctx = context.Background()
+
+	ch.handleMessageSend(&picoConn{id: "c1", sessionID: "s1"}, PicoMessage{
+		Type: TypeMessageSend, ID: "m-typeless", SessionID: "s1",
+		Payload: map[string]any{
+			PayloadKeyContent: "describe",
+			"attachments":     []any{map[string]any{"url": imageURL}},
+		},
+	})
+
+	select {
+	case inbound := <-msgBus.InboundChan():
+		if len(inbound.Media) != 1 || inbound.Media[0] != imageURL {
+			t.Fatalf("media = %#v, want legacy data URL", inbound.Media)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("timed out waiting for legacy data URL image")
+	}
+}
+
+func TestHandleMessageSend_DownloadsTextLinkImage(t *testing.T) {
+	png := testPNGBytes(t)
+	var gotQuery string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotQuery = r.URL.RawQuery
+		w.Header().Set("Content-Type", "image/png")
+		_, _ = w.Write(png)
+	}))
+	defer srv.Close()
+
+	msgBus := bus.NewMessageBus()
+	bc := &config.Channel{Type: config.ChannelPico, Enabled: true}
+	cfg := &config.PicoSettings{}
+	cfg.SetToken("test-token")
+	ch, err := NewPicoChannel(bc, cfg, msgBus, WithWorkspace(t.TempDir()))
+	if err != nil {
+		t.Fatalf("NewPicoChannel: %v", err)
+	}
+	ch.ctx = context.Background()
+
+	content := "describe\n\n[图片1] " + srv.URL + "/image.png?expires=1893456000&token=abc"
+	ch.handleMessageSend(&picoConn{id: "c1", sessionID: "s1"}, PicoMessage{
+		Type: TypeMessageSend, ID: "m1", SessionID: "s1",
+		Payload: map[string]any{PayloadKeyContent: content},
+	})
+
+	select {
+	case inbound := <-msgBus.InboundChan():
+		if strings.Contains(inbound.Content, "http://") || strings.Contains(inbound.Content, "token=") {
+			t.Fatalf("text link leaked into model content: %q", inbound.Content)
+		}
+		if !strings.Contains(inbound.Content, "[图片1]") {
+			t.Fatalf("content = %q, want [图片1] placeholder", inbound.Content)
+		}
+		if len(inbound.Media) != 1 || !strings.HasPrefix(inbound.Media[0], "data:image/png;base64,") {
+			t.Fatalf("media = %#v, want png data URL", inbound.Media)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for inbound text-link image")
+	}
+	if gotQuery != "expires=1893456000&token=abc" {
+		t.Fatalf("query = %q, want direct link params passed through", gotQuery)
+	}
+}
+
+func TestHandleMessageSend_DownloadsTextLinkFile(t *testing.T) {
+	pdf := []byte("%PDF-1.4 text-link")
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/pdf")
+		_, _ = w.Write(pdf)
+	}))
+	defer srv.Close()
+
+	workspace := t.TempDir()
+	msgBus := bus.NewMessageBus()
+	bc := &config.Channel{Type: config.ChannelPico, Enabled: true}
+	cfg := &config.PicoSettings{}
+	cfg.SetToken("test-token")
+	ch, err := NewPicoChannel(bc, cfg, msgBus, WithWorkspace(workspace))
+	if err != nil {
+		t.Fatalf("NewPicoChannel: %v", err)
+	}
+	ch.ctx = context.Background()
+
+	content := "[附件1] a.pdf (application/pdf) " + srv.URL + "/a.pdf?expires=1893456000&token=abc"
+	ch.handleMessageSend(&picoConn{id: "c1", sessionID: "s1"}, PicoMessage{
+		Type: TypeMessageSend, ID: "m1", SessionID: "s1",
+		Payload: map[string]any{PayloadKeyContent: content},
+	})
+
+	select {
+	case inbound := <-msgBus.InboundChan():
+		if strings.Contains(inbound.Content, "http://") || strings.Contains(inbound.Content, "token=") {
+			t.Fatalf("file link leaked into model content: %q", inbound.Content)
+		}
+		if !strings.Contains(inbound.Content, "路径:") {
+			t.Fatalf("content = %q, want local path suffix", inbound.Content)
+		}
+		matches, _ := filepath.Glob(filepath.Join(workspace, ".chagent", "attachments", "a.pdf*"))
+		if len(matches) == 0 {
+			t.Fatalf("file not saved under workspace/.chagent/attachments")
+		}
+		data, err := os.ReadFile(matches[0])
+		if err != nil || string(data) != string(pdf) {
+			t.Fatalf("saved file mismatch: %v", err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for inbound text-link file")
+	}
+}

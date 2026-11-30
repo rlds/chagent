@@ -3,13 +3,16 @@ package fstools
 import (
 	"context"
 	"fmt"
+	"net/url"
 	"os"
 	"path/filepath"
 	"regexp"
 	"strings"
+	"time"
 
 	"github.com/rlds/chagent/pkg/config"
 	"github.com/rlds/chagent/pkg/media"
+	"github.com/rlds/chagent/pkg/utils"
 )
 
 // LoadImageTool 将本地图片文件加载到 MediaStore 并返回一个 media:// 引用。
@@ -57,7 +60,7 @@ func NewLoadImageTool(
 func (t *LoadImageTool) Name() string { return "load_image" }
 
 func (t *LoadImageTool) Description() string {
-	return "加载本地图片文件，以便通过视觉能力分析其内容。" +
+	return "加载本地图片文件或图片下载链接，以便通过视觉能力分析其内容。" +
 		"支持格式：JPEG、PNG、GIF、WebP、BMP。" +
 		"调用后请在下一轮回复中描述或分析该图片。"
 }
@@ -70,8 +73,15 @@ func (t *LoadImageTool) Parameters() map[string]any {
 				"type":        "string",
 				"description": "本地图片文件路径。相对路径从工作区解析。",
 			},
+			"url": map[string]any{
+				"type":        "string",
+				"description": "图片下载链接（http/https），由服务端下发的通用直链。",
+			},
 		},
-		"required": []string{"path"},
+		"anyOf": []any{
+			map[string]any{"required": []string{"path"}},
+			map[string]any{"required": []string{"url"}},
+		},
 	}
 }
 
@@ -86,8 +96,11 @@ func (t *LoadImageTool) SetMediaStore(store media.MediaStore) {
 
 func (t *LoadImageTool) Execute(ctx context.Context, args map[string]any) *ToolResult {
 	path, _ := args["path"].(string)
-	if strings.TrimSpace(path) == "" {
-		return ErrorResult("path 参数必填")
+	path = strings.TrimSpace(path)
+	rawURL, _ := args["url"].(string)
+	rawURL = strings.TrimSpace(rawURL)
+	if path == "" && rawURL == "" {
+		return ErrorResult("path 或 url 参数至少提供一个")
 	}
 
 	// 优先使用上下文注入的 channel/chatID（由 ExecuteWithContext 设置），否则回退到 SetContext 的值。
@@ -107,42 +120,96 @@ func (t *LoadImageTool) Execute(ctx context.Context, args map[string]any) *ToolR
 		return ErrorResult("未配置 media store")
 	}
 
-	resolved, err := validatePathWithAllowPaths(path, t.workspace, t.restrict, t.allowPaths)
-	if err != nil {
-		return ErrorResult(fmt.Sprintf("无效路径：%v", err))
+	var (
+		resolved    string
+		filename    string
+		mediaType   string
+		tempFile    bool
+		cleanupPath string
+	)
+
+	if path != "" {
+		// path 旧行为完全保持不变。
+		var err error
+		resolved, err = validatePathWithAllowPaths(path, t.workspace, t.restrict, t.allowPaths)
+		if err != nil {
+			return ErrorResult(fmt.Sprintf("无效路径：%v", err))
+		}
+
+		info, err := os.Stat(resolved)
+		if err != nil {
+			return ErrorResult(fmt.Sprintf("文件不存在：%v", err))
+		}
+		if info.IsDir() {
+			return ErrorResult("路径是目录，应为图片文件")
+		}
+		if info.Size() > int64(t.maxFileSize) {
+			return ErrorResult(fmt.Sprintf(
+				"文件过大：%d 字节（上限 %d 字节）", info.Size(), t.maxFileSize,
+			))
+		}
+
+		// 检测 MIME 类型 —— 复用 send_file.go 中已有的辅助函数
+		mediaType = detectMediaType(resolved)
+		if !strings.HasPrefix(mediaType, "image/") {
+			return ErrorResult(fmt.Sprintf(
+				"文件看起来不是图片（检测到类型：%s）", mediaType,
+			))
+		}
+		filename = filepath.Base(resolved)
+	} else {
+		// url 新行为：复用 chagent 已有 utils.DownloadFile 直接下载通用直链，
+		// 不实现额外鉴权/受众/多层转链；下载后仍走 MediaStore + Media 管线。
+		filename = imageFilenameFromURL(rawURL, "")
+		downloaded := utils.DownloadFile(rawURL, filename, utils.DownloadOptions{
+			Timeout:      15 * time.Second,
+			LoggerPrefix: "load_image",
+		})
+		if downloaded == "" {
+			return ErrorResult("下载图片失败：URL 不可访问或服务端返回非 200")
+		}
+		cleanupPath = downloaded
+		info, statErr := os.Stat(downloaded)
+		if statErr != nil {
+			_ = os.Remove(downloaded)
+			return ErrorResult(fmt.Sprintf("读取下载图片失败：%v", statErr))
+		}
+		if info.Size() > int64(t.maxFileSize) {
+			_ = os.Remove(downloaded)
+			return ErrorResult(fmt.Sprintf(
+				"图片过大：%d 字节（上限 %d 字节）", info.Size(), t.maxFileSize,
+			))
+		}
+		mediaType = detectMediaType(downloaded)
+		if !strings.HasPrefix(mediaType, "image/") {
+			_ = os.Remove(downloaded)
+			return ErrorResult(fmt.Sprintf(
+				"下载内容不是图片（检测到类型：%s）", mediaType,
+			))
+		}
+		// 按实际检测到的类型补全展示扩展名（URL 无扩展名时不再是 .img）。
+		filename = imageFilenameFromURL(rawURL, mediaType)
+		resolved = downloaded
+		tempFile = true
 	}
 
-	info, err := os.Stat(resolved)
-	if err != nil {
-		return ErrorResult(fmt.Sprintf("文件不存在：%v", err))
-	}
-	if info.IsDir() {
-		return ErrorResult("路径是目录，应为图片文件")
-	}
-	if info.Size() > int64(t.maxFileSize) {
-		return ErrorResult(fmt.Sprintf(
-			"文件过大：%d 字节（上限 %d 字节）", info.Size(), t.maxFileSize,
-		))
-	}
-
-	// 检测 MIME 类型 —— 复用 send_file.go 中已有的辅助函数
-	mediaType := detectMediaType(resolved)
-	if !strings.HasPrefix(mediaType, "image/") {
-		return ErrorResult(fmt.Sprintf(
-			"文件看起来不是图片（检测到类型：%s）", mediaType,
-		))
-	}
-
-	filename := filepath.Base(resolved)
 	scope := fmt.Sprintf("tool:load_image:%s:%s", channel, chatID)
+	cleanupPolicy := media.CleanupPolicyForgetOnly
+	if tempFile {
+		// 下载的临时文件由 MediaStore 在 scope 释放时删除，避免堆积。
+		cleanupPolicy = media.CleanupPolicyDeleteOnCleanup
+	}
 
 	ref, err := t.mediaStore.Store(resolved, media.MediaMeta{
 		Filename:      filename,
 		ContentType:   mediaType,
 		Source:        "tool:load_image",
-		CleanupPolicy: media.CleanupPolicyForgetOnly,
+		CleanupPolicy: cleanupPolicy,
 	}, scope)
 	if err != nil {
+		if cleanupPath != "" {
+			_ = os.Remove(cleanupPath)
+		}
 		return ErrorResult(fmt.Sprintf("将图片登记到 media store 失败：%v", err))
 	}
 
@@ -159,4 +226,42 @@ func (t *LoadImageTool) Execute(ctx context.Context, args map[string]any) *ToolR
 		// 用户渠道，而不是交给 LLM。
 		Media: []string{ref},
 	}
+}
+
+// imageFilenameFromURL 从 URL 路径提取展示文件名；文件名做安全归一。
+// 下载路径由 utils.DownloadFile 生成（UUID 前缀），这里只决定展示名。
+func imageFilenameFromURL(rawURL, mediaType string) string {
+	ext := ".img"
+	switch strings.ToLower(mediaType) {
+	case "image/jpeg":
+		ext = ".jpg"
+	case "image/png":
+		ext = ".png"
+	case "image/webp":
+		ext = ".webp"
+	case "image/gif":
+		ext = ".gif"
+	case "image/bmp":
+		ext = ".bmp"
+	}
+	name := ""
+	if parsed, err := url.Parse(rawURL); err == nil {
+		name = filepath.Base(strings.TrimSuffix(parsed.Path, "/"))
+	}
+	if name == "" || name == "." || name == "/" {
+		name = "image" + ext
+	}
+	// 去掉路径分隔符与控制字符，限制长度，避免把 URL 中的怪字符写进展示名。
+	name = regexp.MustCompile(`[^A-Za-z0-9._-]+`).ReplaceAllString(name, "_")
+	name = strings.Trim(name, ".")
+	if name == "" {
+		name = "image" + ext
+	}
+	if len(name) > 120 {
+		name = name[:120]
+	}
+	if !strings.Contains(name, ".") {
+		name += ext
+	}
+	return name
 }

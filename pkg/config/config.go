@@ -448,15 +448,28 @@ func (c StreamingConfig) WithDefaults(throttleSeconds, minGrowthChars int) Strea
 	return c
 }
 
+// PicoMediaDownloadConfig 控制 pico 入站 URL 媒体下载（图片/文件）。
+//
+// URL 是服务端下发的通用直链（可自带 expires/token），chagent 直接使用已有
+// utils.DownloadFile 下载，不再做自定义 SSRF/allowlist/多层转链。
+// allowed_hosts 为兼容旧配置保留，当前简单下载路径不使用。
+// max_image_bytes / max_file_bytes 为 0 时使用 16MB / 50MB 默认值。
+type PicoMediaDownloadConfig struct {
+	AllowedHosts  []string `json:"allowed_hosts,omitempty"  yaml:"-"`
+	MaxImageBytes int64    `json:"max_image_bytes,omitempty" yaml:"-"`
+	MaxFileBytes  int64    `json:"max_file_bytes,omitempty"  yaml:"-"`
+}
+
 type PicoSettings struct {
-	Token           SecureString    `json:"token,omitzero"              yaml:"token,omitempty"`
-	AllowTokenQuery bool            `json:"allow_token_query,omitempty" yaml:"-"`
-	AllowOrigins    []string        `json:"allow_origins,omitempty"     yaml:"-"`
-	Streaming       StreamingConfig `json:"streaming,omitzero"          yaml:"-"`
-	PingInterval    int             `json:"ping_interval,omitempty"     yaml:"-"`
-	ReadTimeout     int             `json:"read_timeout,omitempty"      yaml:"-"`
-	WriteTimeout    int             `json:"write_timeout,omitempty"     yaml:"-"`
-	MaxConnections  int             `json:"max_connections,omitempty"   yaml:"-"`
+	Token           SecureString            `json:"token,omitzero"              yaml:"token,omitempty"`
+	AllowTokenQuery bool                    `json:"allow_token_query,omitempty" yaml:"-"`
+	AllowOrigins    []string                `json:"allow_origins,omitempty"     yaml:"-"`
+	Streaming       StreamingConfig         `json:"streaming,omitzero"          yaml:"-"`
+	PingInterval    int                     `json:"ping_interval,omitempty"     yaml:"-"`
+	ReadTimeout     int                     `json:"read_timeout,omitempty"      yaml:"-"`
+	WriteTimeout    int                     `json:"write_timeout,omitempty"     yaml:"-"`
+	MaxConnections  int                     `json:"max_connections,omitempty"   yaml:"-"`
+	MediaDownload   PicoMediaDownloadConfig `json:"media_download,omitzero"     yaml:"-"`
 }
 
 // SetToken 设置 Pico token，并将其标记为待保存以持久化安全信息
