@@ -15,7 +15,8 @@ import (
 	"github.com/rlds/chagent/pkg/utils"
 )
 
-// LoadImageTool 将本地图片文件加载到 MediaStore 并返回一个 media:// 引用。
+// LoadImageTool 将本地图片文件或服务端下发的图片直链加载到 MediaStore，
+// 并返回一个 media:// 引用。
 // 随后 agent 循环中的 resolveMediaRefs 会对其做 base64 编码，并作为 image_url
 // 部分附加到下一次 LLM 请求中，从而让本地文件也具备视觉能力 —— 这与用户通过
 // 聊天渠道发送图片时使用的是同一条处理管线。
@@ -60,9 +61,10 @@ func NewLoadImageTool(
 func (t *LoadImageTool) Name() string { return "load_image" }
 
 func (t *LoadImageTool) Description() string {
-	return "加载本地图片文件或图片下载链接，以便通过视觉能力分析其内容。" +
+	return "加载本地图片文件或服务端下发的图片直链，以便通过视觉能力分析其内容。" +
 		"支持格式：JPEG、PNG、GIF、WebP、BMP。" +
-		"调用后请在下一轮回复中描述或分析该图片。"
+		"用户消息中的 [图片N] 已自动进入视觉上下文，无需重复调用本工具；" +
+		"本工具用于工作区中的其他图片，或正文给出的图片直链。调用后请在下一轮回复中描述或分析该图片。"
 }
 
 func (t *LoadImageTool) Parameters() map[string]any {
@@ -75,7 +77,7 @@ func (t *LoadImageTool) Parameters() map[string]any {
 			},
 			"url": map[string]any{
 				"type":        "string",
-				"description": "图片下载链接（http/https），由服务端下发的通用直链。",
+				"description": "图片下载链接（http/https），由服务端下发的通用直链；用户消息中已自动加载的 [图片N] 不需要再传。",
 			},
 		},
 		"anyOf": []any{

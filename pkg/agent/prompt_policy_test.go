@@ -594,3 +594,22 @@ func TestTeamModePolicyInjectedForTeamTools(t *testing.T) {
 		"write_scopes 只作分工提示",
 	)
 }
+
+func TestAttachmentPromptRules(t *testing.T) {
+	prompt := pathToolPolicyPrompt([]string{"load_image", "read_file", "exec"}, true)
+	assertPromptContains(t, prompt,
+		"用户消息中的 [图片N] 表示图片已作为视觉输入附带",
+		"[附件N] 表示文件已保存到 Agent 工作区",
+		"不要重复调用 load_image",
+		"不要重复下载",
+	)
+
+	// 工具不可用时不得出现对应工具名规则，但通用附件约定仍保留。
+	withoutTools := pathToolPolicyPrompt([]string{"web_search"}, true)
+	if strings.Contains(withoutTools, "不要重复调用 load_image") {
+		t.Fatalf("load_image rule leaked when tool disabled")
+	}
+	if !strings.Contains(withoutTools, "[图片N] 表示图片已作为视觉输入附带") {
+		t.Fatalf("generic image convention missing")
+	}
+}

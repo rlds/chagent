@@ -33,9 +33,15 @@
 | 子代理控制 | `list_agents` / `wait_agent` / `interrupt_agent` | 列举/等待/中断 spawn 产生的任务（需要 subagent 启用）。 |
 | 消息 | `message` | 向当前 pico 会话发送文本/媒体。 |
 | 消息 | `send_file` | 发送本地文件。 |
-| 图片 | `load_image` | 加载本地图片给视觉模型。 |
+| 图片 | `load_image` | 加载本地图片或服务端通用直链给视觉模型；用户消息中的 `[图片N]` 已自动加载，无需重复调用。 |
 | Web | `web_search` / `web_fetch` | 网络搜索/抓取（默认启用，受 `tools.web` 配置影响）。 |
 | 调度 | `cron` | 管理定时任务；在 gateway 启动时由 `setupCronTool` 注册（`tools.cron.enabled`，默认 true）。 |
+
+### 用户消息附件约定
+
+- 用户消息中的 `[图片N]` 表示图片已由运行时下载并作为视觉输入附带，直接分析即可，**不要重复调用 `load_image`**。
+- 用户消息中的 `[附件N]` 表示文件已下载到 Agent 工作区，正文会给出本地路径；用 `read_file`/`exec` 等工具读取，**不要重复下载**。
+- `load_image` 仍用于工作区中的其他图片，或正文给出的服务端通用直链（可选 `url` 参数）。
 
 说明：
 
@@ -55,7 +61,7 @@
 | `spawn_status` / `list_agents` / `wait_agent` | 都查询子代理状态；list/wait 是 DSH 控制面，spawn_status 是旧版兼容工具 | 新代码优先 `list_agents`/`wait_agent`；`spawn_status` 默认关闭。 |
 | `exec` 后台会话 / `job_run` | 都能后台执行命令；exec 管 shell 会话，jobs 管持久后台进程与输出 | 简短后台命令用 exec `background=true`；长任务、需要列表/输出/终止时用 `job_*`。 |
 | `message` 媒体 / `send_file` | `message` 在 `media_enabled=true` 时可发送媒体，`send_file` 专用于文件 | 纯文本用 message；明确发送本地文件用 send_file。 |
-| `read_file` / `load_image` | 都能读取本地内容，但 load_image 把图片送入视觉模型 | 文本用 read_file；图片交给视觉模型用 load_image。 |
+| `read_file` / `load_image` | 都能读取本地内容，但 load_image 把图片送入视觉模型 | 文本用 read_file；图片交给视觉模型用 load_image；用户消息中的 `[图片N]` 已自动进入视觉上下文。 |
 
 ## 工具开关（默认嵌套写法）
 
