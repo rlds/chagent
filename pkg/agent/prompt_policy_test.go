@@ -613,3 +613,15 @@ func TestAttachmentPromptRules(t *testing.T) {
 		t.Fatalf("generic image convention missing")
 	}
 }
+
+func TestToolSkillPriorityPromptRules(t *testing.T) {
+	prompt := pathToolPolicyPrompt([]string{"exec", "read_file", "write_file", "skill"}, true)
+	assertPromptContains(t, prompt,
+		"## 工具与技能优先",
+		"用户明确要求使用 MCP 工具、技能或指定工具时",
+		"禁止在工具异常时直接写代码绕过",
+		"除用户明确要求代码开发或修改代码外，禁止直接编写代码",
+		"只有用户明确要求写代码实现需求时才允许写代码",
+		"直接终止并按结论、结果与不能执行原因回复",
+	)
+}

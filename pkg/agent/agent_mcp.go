@@ -214,7 +214,7 @@ func (al *AgentLoop) ensureMCPInitialized(ctx context.Context) error {
 		// tools/list_changed：让各 agent 的注册表与服务器的
 		// 实时工具列表保持同步。新工具会即时注册；被移除的
 		// 工具会被注销，避免模型继续调用已失效的名字。
-		mcpManager.SetToolListChangedHandler(func(serverName string, serverTools []*sdkmcp.Tool) {
+		resyncTools := func(serverName string, serverTools []*sdkmcp.Tool) {
 			resyncMu.Lock()
 			defer resyncMu.Unlock()
 			conn, ok := mcpManager.GetServers()[serverName]
@@ -261,7 +261,43 @@ func (al *AgentLoop) ensureMCPInitialized(ctx context.Context) error {
 			registeredByServer[serverName] = next
 			logger.InfoCF("agent", "Re-synced MCP tools after list_changed",
 				map[string]any{"server": serverName, "tool_count": len(serverTools), "agents": len(next)})
-		})
+		}
+		mcpManager.SetToolListChangedHandler(resyncTools)
+
+		// 兜底 reconcile：tools/list_changed 可能正好落在
+		// LoadFromMCPConfig 与 SetToolListChangedHandler 之间，此时 manager
+		// 已刷新 conn.Tools，但 agent 级回调尚未安装；安装后按最新列表再对账一次。
+		for serverName, conn := range mcpManager.GetServers() {
+			if conn == nil || len(conn.Tools) == 0 {
+				continue
+			}
+			resyncMu.Lock()
+			needsResync := false
+			for _, agentID := range agentIDs {
+				previous := registeredByServer[serverName][agentID]
+				if len(previous) != len(conn.Tools) {
+					needsResync = true
+					break
+				}
+				for _, tool := range conn.Tools {
+					if tool == nil {
+						continue
+					}
+					name := tools.NewMCPTool(mcpManager, serverName, tool).Name()
+					if _, ok := previous[name]; !ok {
+						needsResync = true
+						break
+					}
+				}
+				if needsResync {
+					break
+				}
+			}
+			resyncMu.Unlock()
+			if needsResync {
+				resyncTools(serverName, conn.Tools)
+			}
+		}
 		logger.InfoCF("agent", "MCP tools registered successfully",
 			map[string]any{
 				"server_count":        len(servers),

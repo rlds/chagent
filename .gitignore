@@ -69,3 +69,4 @@ __pycache__/
 
 # local root binaries
 /chagent
+.gomodcache/
