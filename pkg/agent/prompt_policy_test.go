@@ -631,9 +631,8 @@ func TestWorkspaceSyncIgnorePromptRules(t *testing.T) {
 	prompt := cb.BuildSystemPrompt()
 	for _, snippet := range []string{
 		"工作区文件会进行双向同步",
-		".syncignore",
-		"不需要同步的文件",
-		"需要同步的文件不得加入",
+		"仅将不需要同步的临时文件、中间过程文件",
+		"需要同步的文件不要加入 .syncignore",
 	} {
 		if !strings.Contains(prompt, snippet) {
 			t.Fatalf("system prompt missing workspace sync rule %q:\n%s", snippet, prompt)
