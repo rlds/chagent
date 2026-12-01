@@ -33,6 +33,8 @@ type FlatToolAliases struct {
 	SessionSearch *ToolConfig `json:"session_search,omitempty" yaml:"-"`
 	SessionTrace  *ToolConfig `json:"session_trace,omitempty"  yaml:"-"`
 
+	WebSearch *ToolConfig `json:"web_search,omitempty" yaml:"-"`
+
 	TaskGet    *ToolConfig `json:"task_get,omitempty"    yaml:"-"`
 	TaskUpdate *ToolConfig `json:"task_update,omitempty" yaml:"-"`
 	TodoWrite  *ToolConfig `json:"todo_write,omitempty"  yaml:"-"`
@@ -49,6 +51,10 @@ func (t *ToolsConfig) ApplyFlatToolAliases() {
 	if t == nil {
 		return
 	}
+
+	// web_search 是 tools.web 组的扁平别名；显式 false 必须能关闭搜索工具，
+	// 且不能影响独立的 web_fetch 开关。
+	t.Web.Enabled = flatToolEnabled(t.Web.Enabled, t.WebSearch)
 
 	t.Task.Enabled = flatToolEnabled(t.Task.Enabled, t.TaskGet, t.TaskUpdate)
 	t.Todo.Enabled = flatToolEnabled(t.Todo.Enabled, t.TodoWrite)

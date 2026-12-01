@@ -29,6 +29,7 @@ func TestLoadConfigFlatToolAliases(t *testing.T) {
     "session_search": {"enabled": false},
     "list_agents": {"enabled": false},
     "read_mcp_resource": {"enabled": false},
+    "web_search": {"enabled": false},
     "task_get": {"enabled": false},
     "task_update": {"enabled": true},
     "todo_write": {"enabled": false},
@@ -60,6 +61,9 @@ func TestLoadConfigFlatToolAliases(t *testing.T) {
 	}
 	if cfg.Tools.DSH.IsMCPResourcesEnabled() {
 		t.Fatal("MCP resources group should be disabled when read_mcp_resource is false")
+	}
+	if cfg.Tools.Web.Enabled {
+		t.Fatal("web search should be disabled by tools.web_search.enabled=false")
 	}
 	if cfg.Tools.Task.Enabled {
 		t.Fatal("task tools should be disabled when task_get is false")
