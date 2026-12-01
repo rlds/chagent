@@ -625,3 +625,18 @@ func TestToolSkillPriorityPromptRules(t *testing.T) {
 		"直接终止并按结论、结果与不能执行原因回复",
 	)
 }
+
+func TestWorkspaceSyncIgnorePromptRules(t *testing.T) {
+	cb := newPolicyTestBuilder(t)
+	prompt := cb.BuildSystemPrompt()
+	for _, snippet := range []string{
+		"工作区文件会由 Client 双向同步",
+		".syncignore",
+		"不需要同步的文件",
+		"需要同步的文件不得加入",
+	} {
+		if !strings.Contains(prompt, snippet) {
+			t.Fatalf("system prompt missing workspace sync rule %q:\n%s", snippet, prompt)
+		}
+	}
+}

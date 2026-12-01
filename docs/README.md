@@ -67,6 +67,7 @@
 
 ## 参考
 
+- [工作区文件同步与 syncignore](reference/workspace-file-sync.zh.md)
 - [工具参考](reference/tools.zh.md)
 - [MCP 支持矩阵](reference/mcp-support.zh.md)
 - [DSH 工具/功能对标](reference/dsh-parity.zh.md)
