@@ -75,9 +75,8 @@ func (sq *steeringQueue) pushScope(scope string, msg providers.Message) error {
 
 	scope = normalizeSteeringScope(scope)
 	queue := sq.queues[scope]
-	if len(queue) >= MaxQueueSize {
-		return fmt.Errorf("steering queue is full")
-	}
+	// 不因达到软上限丢弃已 ack 的用户消息：同会话长回合内可连续到达多条
+	// steering，丢弃会让任务永远等不到该条回复。上限仅作为观测指标保留。
 	sq.queues[scope] = append(queue, msg)
 	return nil
 }

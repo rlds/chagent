@@ -27,7 +27,10 @@ func (al *AgentLoop) runTurnWithSteering(ctx context.Context, initialMsg bus.Inb
 		}
 		response = ""
 	}
-	finalResponse := response
+	responses := make([]string, 0, 2)
+	if response != "" {
+		responses = append(responses, response)
+	}
 	finalModelName := modelName
 	finalUsage := usage
 
@@ -54,28 +57,31 @@ func (al *AgentLoop) runTurnWithSteering(ctx context.Context, initialMsg bus.Inb
 				"chat_id": target.ChatID,
 				"error":   continueErr.Error(),
 			})
-	} else if continued != "" {
-		finalResponse = continued
+	} else {
+		responses = append(responses, continued...)
 	}
 
-	// 发布最终响应
-	if finalResponse != "" {
-		al.PublishResponseIfNeeded(ctx, target.Channel, target.ChatID, target.SessionKey, finalResponse, finalModelName, finalUsage)
+	// 每个用户回合的 assistant 回复都必须发布，不能只保留最后一次 Continue 的
+	// 结果，否则中间回复只存在于历史中而客户端永远收不到。
+	for _, resp := range responses {
+		if resp != "" {
+			al.PublishResponseIfNeeded(ctx, target.Channel, target.ChatID, target.SessionKey, resp, finalModelName, finalUsage)
+		}
 	}
 }
 
 func (al *AgentLoop) drainQueuedSteeringContinuations(
 	ctx context.Context,
 	target *continuationTarget,
-) (string, error) {
+) ([]string, error) {
 	if target == nil {
-		return "", nil
+		return nil, nil
 	}
 
-	finalResponse := ""
+	responses := make([]string, 0, 2)
 	for al.pendingSteeringCountForScope(target.SessionKey) > 0 {
 		if err := ctx.Err(); err != nil {
-			return finalResponse, err
+			return responses, err
 		}
 
 		logger.InfoCF("agent", "Continuing queued steering after turn end",
@@ -88,15 +94,15 @@ func (al *AgentLoop) drainQueuedSteeringContinuations(
 
 		continued, continueErr := al.Continue(ctx, target.SessionKey, target.Channel, target.ChatID)
 		if continueErr != nil {
-			return finalResponse, continueErr
+			return responses, continueErr
 		}
 		if continued == "" {
 			break
 		}
-		finalResponse = continued
+		responses = append(responses, continued)
 	}
 
-	return finalResponse, nil
+	return responses, nil
 }
 
 func (al *AgentLoop) resolveSteeringTarget(msg bus.InboundMessage) (string, string, bool) {

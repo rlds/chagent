@@ -310,13 +310,15 @@ func (al *AgentLoop) Run(ctx context.Context) error {
 						Channel:    m.Channel,
 						ChatID:     m.ChatID,
 					}
-					continued, continueErr := al.drainQueuedSteeringContinuations(ctx, target)
+					continues, continueErr := al.drainQueuedSteeringContinuations(ctx, target)
 					if continueErr != nil {
 						al.maybePublishError(ctx, m.Channel, m.ChatID, sessionKey, continueErr)
 						return
 					}
-					if continued != "" {
-						al.PublishResponseIfNeeded(ctx, target.Channel, target.ChatID, target.SessionKey, continued, "", nil)
+					for _, continued := range continues {
+						if continued != "" {
+							al.PublishResponseIfNeeded(ctx, target.Channel, target.ChatID, target.SessionKey, continued, "", nil)
+						}
 					}
 					return
 				}

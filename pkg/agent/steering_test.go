@@ -156,33 +156,20 @@ func TestSteeringQueue_ConcurrentAccess(t *testing.T) {
 	}
 }
 
-func TestSteeringQueue_Overflow(t *testing.T) {
+func TestSteeringQueue_AcceptsBeyondSoftLimit(t *testing.T) {
 	sq := newSteeringQueue(SteeringOneAtATime)
 
-	// Fill the queue up to its maximum capacity
 	for i := 0; i < MaxQueueSize; i++ {
-		err := sq.push(providers.Message{Role: "user", Content: fmt.Sprintf("msg%d", i)})
-		if err != nil {
+		if err := sq.push(providers.Message{Role: "user", Content: fmt.Sprintf("msg%d", i)}); err != nil {
 			t.Fatalf("unexpected error pushing message %d: %v", i, err)
 		}
 	}
-
-	// Sanity check: ensure the queue is actually full
-	if sq.len() != MaxQueueSize {
-		t.Fatalf("expected queue length %d, got %d", MaxQueueSize, sq.len())
+	// 软上限不是丢弃条件：达到上限后仍必须接收，否则已 ack 的用户消息会丢失。
+	if err := sq.push(providers.Message{Role: "user", Content: "overflow_msg"}); err != nil {
+		t.Fatalf("soft limit must not reject message: %v", err)
 	}
-
-	// Attempt to push one more message, which MUST fail
-	err := sq.push(providers.Message{Role: "user", Content: "overflow_msg"})
-
-	// Assert the error happened and is the exact one we expect
-	if err == nil {
-		t.Fatal("expected an error when pushing to a full queue, but got nil")
-	}
-
-	expectedErr := "steering queue is full"
-	if err.Error() != expectedErr {
-		t.Errorf("expected error message %q, got %q", expectedErr, err.Error())
+	if sq.len() != MaxQueueSize+1 {
+		t.Fatalf("expected queue length %d, got %d", MaxQueueSize+1, sq.len())
 	}
 }
 
@@ -799,15 +786,25 @@ func TestAgentLoop_Run_AutoContinuesLateSteeringMessage(t *testing.T) {
 	case <-subCtx.Done():
 		t.Fatal("expected outbound response")
 	}
-	if out1.Content != "continued response" {
-		t.Fatalf("expected continued response, got %q", out1.Content)
+	if out1.Content != "first response" {
+		t.Fatalf("expected first response, got %q", out1.Content)
+	}
+
+	var out2 bus.OutboundMessage
+	select {
+	case out2 = <-msgBus.OutboundChan():
+	case <-subCtx.Done():
+		t.Fatal("expected continued response")
+	}
+	if out2.Content != "continued response" {
+		t.Fatalf("expected continued response, got %q", out2.Content)
 	}
 
 	noExtraCtx, cancelNoExtra := context.WithTimeout(context.Background(), 200*time.Millisecond)
 	defer cancelNoExtra()
 	select {
-	case out2 := <-msgBus.OutboundChan():
-		t.Fatalf("expected stale direct response to be suppressed, got extra outbound %q", out2.Content)
+	case out3 := <-msgBus.OutboundChan():
+		t.Fatalf("expected no extra outbound, got %q", out3.Content)
 	case <-noExtraCtx.Done():
 	}
 
