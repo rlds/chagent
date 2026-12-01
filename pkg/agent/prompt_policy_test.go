@@ -630,7 +630,7 @@ func TestWorkspaceSyncIgnorePromptRules(t *testing.T) {
 	cb := newPolicyTestBuilder(t)
 	prompt := cb.BuildSystemPrompt()
 	for _, snippet := range []string{
-		"工作区文件会由 Client 双向同步",
+		"工作区文件会进行双向同步",
 		".syncignore",
 		"不需要同步的文件",
 		"需要同步的文件不得加入",
