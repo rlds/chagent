@@ -532,6 +532,17 @@ func TestNewAgentInstanceWiresPolicyPrompts(t *testing.T) {
 	}
 }
 
+func TestTeamModePolicyNotInjectedForNormalTools(t *testing.T) {
+	cb := newPolicyTestBuilder(t)
+	prompt := renderPromptPartsLegacy(cb.buildSystemPromptParts(systemPromptBuildOptions{
+		IncludeToolUseRule: true,
+		AllowedTools:       []string{"read_file", "write_file", "exec"},
+	}))
+	if strings.Contains(prompt, "## 团队模式") {
+		t.Fatalf("非团队工具不应注入团队模式说明:\n%s", prompt)
+	}
+}
+
 func TestTeamModePolicyInjectedForTeamTools(t *testing.T) {
 	cb := newPolicyTestBuilder(t)
 	prompt := renderPromptPartsLegacy(cb.buildSystemPromptParts(systemPromptBuildOptions{

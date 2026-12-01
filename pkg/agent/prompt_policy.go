@@ -161,8 +161,11 @@ func rolePolicyPrompt(allowedTools []string, includeToolUse bool) string {
 	if includeToolUse {
 		b.WriteString("\n- 按角色职责选用对应技能和工具；有可用技能/工具时直接使用，不要求先准确识别或匹配技能名称；入口、参数或用法不明确时再读取必要说明，不得用无关能力替代。")
 	}
-	// 团队模式说明始终出现在默认系统提示中；无团队 MCP 时按条件语义自动忽略。
-	b.WriteString("\n\n" + teamModePolicyPrompt)
+	// 团队模式说明只在工具列表实际出现团队工具时注入，避免普通 Agent 承担
+	// 无关的团队协作概念与额外判断。
+	if teamToolsAvailable(allowedTools) {
+		b.WriteString("\n\n" + teamModePolicyPrompt)
+	}
 	return b.String()
 }
 
@@ -179,6 +182,18 @@ const teamModePolicyPrompt = `## 团队模式
 - 并发：受 max_parallel_turns、模型与工具额度限制；并发任务不得同时修改同一文件；write_scopes 只作分工提示，不是锁。
 - 禁止：Agent 间聊天/自问自答；伪造结果/证据；把任务正文/结果只发聊天；跨项目/越权；成员在线且任务 pending/running 时取消任务；用取消提前结束根任务。
 - 只有用户明确停止或根任务完成才终止运行；失败/系统重启由平台恢复，Agent 不自行把根任务标记失败。`
+
+// teamToolsAvailable 判断工具列表是否包含团队 Leader/Member 工具。
+// 不在 allowlist 为空（全部可用）时猜测团队模式，避免给普通 Agent 注入无关团队规则。
+func teamToolsAvailable(allowedTools []string) bool {
+	for _, name := range allowedTools {
+		lower := strings.ToLower(strings.TrimSpace(name))
+		if strings.Contains(lower, "team_leader") || strings.Contains(lower, "team_member") {
+			return true
+		}
+	}
+	return false
+}
 
 // taskFileToolsAvailable 报告当前 allowlist 是否具备读取并写入任务文件的能力。
 // 需要 read_file 以便更新前先读取，write_file 或 edit_file 之一用于落盘。
