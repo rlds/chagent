@@ -1189,6 +1189,15 @@ func (m *Manager) StartAll(ctx context.Context) error {
 				channelType = bc.Type
 			}
 		}
+		// 同名 channel 配置变更时 removed+added 会同时命中；先停止旧 worker，
+		// 避免旧 worker 泄漏，并防止随后 removed 的异步清理删掉新 worker。
+		if oldWorker, ok := m.workers[name]; ok && oldWorker != nil {
+			close(oldWorker.queue)
+			<-oldWorker.done
+			close(oldWorker.mediaQueue)
+			<-oldWorker.mediaDone
+			delete(m.workers, name)
+		}
 		w := newChannelWorker(name, channel, channelType)
 		m.workers[name] = w
 		go m.runWorker(dispatchCtx, name, w)
@@ -1883,7 +1892,8 @@ func (m *Manager) Reload(ctx context.Context, cfg *config.Config) error {
 			})
 		}
 		deferFuncs = append(deferFuncs, func() {
-			m.UnregisterChannel(name)
+			// 只注销“仍指向旧实例”的 channel；同一 name 已被 re-add 时不能误删新 worker。
+			m.unregisterChannelIfCurrent(name, channel)
 		})
 	}
 	// dispatcher 由 StartAll 启动、由 StopAll 关闭。Reload 必须复用同一个
@@ -1978,6 +1988,29 @@ func (m *Manager) RegisterChannel(name string, channel Channel) {
 	if m.mux != nil {
 		m.registerChannelHTTPHandler(name, channel)
 	}
+}
+
+// unregisterChannelIfCurrent 仅当 name 仍指向 expected 旧实例时才注销。
+// 用于 Reload removed 的异步清理：同名 removed+added 时 channel 已被替换，
+// 不能按名字盲删新 worker（否则所有出站消息永久丢失）。
+func (m *Manager) unregisterChannelIfCurrent(name string, expected Channel) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	current, ok := m.channels[name]
+	if !ok || current != expected {
+		return
+	}
+	if m.mux != nil {
+		m.unregisterChannelHTTPHandler(name, current)
+	}
+	if w, ok := m.workers[name]; ok && w != nil {
+		close(w.queue)
+		<-w.done
+		close(w.mediaQueue)
+		<-w.mediaDone
+	}
+	delete(m.workers, name)
+	delete(m.channels, name)
 }
 
 func (m *Manager) UnregisterChannel(name string) {
