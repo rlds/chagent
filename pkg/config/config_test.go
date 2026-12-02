@@ -1949,13 +1949,6 @@ func TestFilterSensitiveData_AllTokenTypes(t *testing.T) {
 				GLMSearch:   GLMSearchConfig{APIKey: *NewSecureString("glm-search-key")},
 				BaiduSearch: BaiduSearchConfig{APIKey: *NewSecureString("baidu-search-key")},
 			},
-			// Skills tokens
-			Skills: SkillsToolsConfig{
-				Github: SkillsGithubConfig{Token: *NewSecureString("github-token-xyz")},
-				Registries: SkillsRegistriesConfig{
-					&SkillRegistryConfig{Name: "clawhub", AuthToken: *NewSecureString("clawhub-auth-token")},
-				},
-			},
 		},
 	}
 
@@ -1978,11 +1971,6 @@ func TestFilterSensitiveData_AllTokenTypes(t *testing.T) {
 			name:    "tavily_api_key",
 			content: "Tavily key: tavily-api-key",
 			want:    "Tavily key: [FILTERED]",
-		},
-		{
-			name:    "github_token",
-			content: "GitHub token: github-token-xyz",
-			want:    "GitHub token: [FILTERED]",
 		},
 		{
 			name:    "mixed_content",

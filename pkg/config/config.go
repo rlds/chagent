@@ -817,11 +817,6 @@ const (
 
 type SkillsToolsConfig struct {
 	ToolConfig `                       yaml:"-"`
-	Registries SkillsRegistriesConfig `yaml:"registries,omitempty"                                    json:"registries"`
-	// Deprecated: 请改用 registries.github。
-	Github                SkillsGithubConfig `yaml:"github,omitempty" json:"github"`
-	MaxConcurrentSearches int                `yaml:"-"                json:"max_concurrent_searches"`
-	SearchCache           SearchCacheConfig  `yaml:"-"                json:"search_cache"`
 	// CatalogMode 选择已安装技能目录如何到达模型：
 	// "context"（持久上下文消息，渐进披露；默认）或 "system"（遗留完整 system prompt 片段）。
 	CatalogMode string `yaml:"-" json:"catalog_mode,omitempty"`
@@ -958,93 +953,6 @@ func (c *ToolsConfig) GetFilterMinLength() int {
 		return 8
 	}
 	return c.FilterMinLength
-}
-
-type SearchCacheConfig struct {
-	MaxSize    int `json:"max_size"`
-	TTLSeconds int `json:"ttl_seconds"`
-}
-
-type SkillsRegistriesConfig []*SkillRegistryConfig
-
-func (c *SkillsRegistriesConfig) Get(name string) (SkillRegistryConfig, bool) {
-	if c == nil {
-		return SkillRegistryConfig{}, false
-	}
-	name = strings.TrimSpace(name)
-	if name == "" {
-		return SkillRegistryConfig{}, false
-	}
-	for _, registry := range *c {
-		if registry == nil || registry.Name != name {
-			continue
-		}
-		return *registry, true
-	}
-	return SkillRegistryConfig{}, false
-}
-
-func (c *SkillsRegistriesConfig) Set(name string, cfg SkillRegistryConfig) {
-	if c == nil {
-		return
-	}
-	name = strings.TrimSpace(name)
-	if name == "" {
-		return
-	}
-	cfg.Name = name
-	for i, registry := range *c {
-		if registry == nil || registry.Name != name {
-			continue
-		}
-		(*c)[i] = &cfg
-		return
-	}
-	*c = append(*c, &cfg)
-}
-
-type SkillsGithubConfig struct {
-	BaseURL string       `json:"base_url,omitempty" yaml:"-"`
-	Token   SecureString `json:"token,omitzero"     yaml:"token,omitempty"`
-	Proxy   string       `json:"proxy,omitempty"    yaml:"-"`
-}
-
-type SkillRegistryConfig struct {
-	Name      string         `json:"name,omitempty"      yaml:"-"`
-	Enabled   bool           `json:"enabled"             yaml:"-"`
-	BaseURL   string         `json:"base_url"            yaml:"-"`
-	AuthToken SecureString   `json:"auth_token,omitzero" yaml:"auth_token,omitempty"`
-	Param     map[string]any `json:"-"                   yaml:"-"`
-}
-
-const (
-	envSkillsClawHubEnabled         = "CHAGENT_SKILLS_REGISTRIES_CLAWHUB_ENABLED"
-	envSkillsClawHubBaseURL         = "CHAGENT_SKILLS_REGISTRIES_CLAWHUB_BASE_URL"
-	envSkillsClawHubAuthToken       = "CHAGENT_SKILLS_REGISTRIES_CLAWHUB_AUTH_TOKEN"
-	envSkillsClawHubSearchPath      = "CHAGENT_SKILLS_REGISTRIES_CLAWHUB_SEARCH_PATH"
-	envSkillsClawHubSkillsPath      = "CHAGENT_SKILLS_REGISTRIES_CLAWHUB_SKILLS_PATH"
-	envSkillsClawHubDownloadPath    = "CHAGENT_SKILLS_REGISTRIES_CLAWHUB_DOWNLOAD_PATH"
-	envSkillsClawHubTimeout         = "CHAGENT_SKILLS_REGISTRIES_CLAWHUB_TIMEOUT"
-	envSkillsClawHubMaxZipSize      = "CHAGENT_SKILLS_REGISTRIES_CLAWHUB_MAX_ZIP_SIZE"
-	envSkillsClawHubMaxResponseSize = "CHAGENT_SKILLS_REGISTRIES_CLAWHUB_MAX_RESPONSE_SIZE"
-	envSkillsGitHubEnabled          = "CHAGENT_SKILLS_REGISTRIES_GITHUB_ENABLED"
-	envSkillsGitHubBaseURL          = "CHAGENT_SKILLS_REGISTRIES_GITHUB_BASE_URL"
-	envSkillsGitHubAuthToken        = "CHAGENT_SKILLS_REGISTRIES_GITHUB_AUTH_TOKEN"
-	envSkillsGitHubProxy            = "CHAGENT_SKILLS_REGISTRIES_GITHUB_PROXY"
-)
-
-func (c *SkillRegistryConfig) DecodeParam(target any) error {
-	if c == nil {
-		return nil
-	}
-	if len(c.Param) == 0 {
-		return nil
-	}
-	data, err := json.Marshal(c.Param)
-	if err != nil {
-		return err
-	}
-	return json.Unmarshal(data, target)
 }
 
 // MCPServerConfig 定义单个 MCP 服务器的配置

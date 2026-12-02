@@ -362,25 +362,6 @@ func DefaultConfig() *Config {
 					Enabled: true,
 				},
 				CatalogMode: SkillsCatalogModeContext,
-				Registries: SkillsRegistriesConfig{
-					&SkillRegistryConfig{
-						Name:    "clawhub",
-						Enabled: true,
-						BaseURL: "https://clawhub.ai",
-						Param:   map[string]any{},
-					},
-					&SkillRegistryConfig{
-						Name:    "github",
-						Enabled: true,
-						BaseURL: "https://github.com",
-						Param:   map[string]any{},
-					},
-				},
-				MaxConcurrentSearches: 2,
-				SearchCache: SearchCacheConfig{
-					MaxSize:    50,
-					TTLSeconds: 300,
-				},
 			},
 			SendFile: ToolConfig{
 				Enabled: true,
