@@ -27,10 +27,6 @@ const (
 	// 默认值：$CHAGENT_HOME/config.json
 	EnvConfig = "CHAGENT_CONFIG"
 
-	// EnvBuiltinSkills 覆盖内置技能加载的来源目录。
-	// 默认值：<cwd>/skills
-	EnvBuiltinSkills = "CHAGENT_BUILTIN_SKILLS"
-
 	// EnvBinary 覆盖 chagent 可执行文件的路径。
 	// Web 启动器在派发 gateway 子进程时会使用它。
 	// 默认值：从当前可执行文件所在目录解析。

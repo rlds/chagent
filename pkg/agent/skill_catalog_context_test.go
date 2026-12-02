@@ -20,12 +20,11 @@ import (
 	integrationtools "github.com/rlds/chagent/pkg/tools/integration"
 )
 
-// newIsolatedSkillCatalogBuilder 创建技能根目录（workspace/global/builtin）全部为临时目录的
+// newIsolatedSkillCatalogBuilder 创建技能根目录（workspace/global）均为临时目录的
 // ContextBuilder，使目录测试看不到开发者机器上安装的技能。
 func newIsolatedSkillCatalogBuilder(t *testing.T, files map[string]string) *ContextBuilder {
 	t.Helper()
 	t.Setenv(config.EnvHome, t.TempDir())
-	t.Setenv(config.EnvBuiltinSkills, t.TempDir())
 
 	workspace := t.TempDir()
 	if err := os.MkdirAll(filepath.Join(workspace, "skills"), 0o755); err != nil {

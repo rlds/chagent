@@ -904,8 +904,7 @@ type ToolsConfig struct {
 	// 默认：8
 	FilterMinLength int            `json:"filter_min_length" yaml:"-"`
 	Web             WebToolsConfig `json:"web"               yaml:"web,omitempty"`
-	// WebSearch 是 web_search 工具的独立配置：启用开关与搜索后端解耦。
-	// Mode=builtin 使用内置已知搜索引擎；Mode=api 使用自定义搜索 API。
+	// WebSearch 是 web_search 工具的独立配置：只允许外部通用搜索 API。
 	WebSearch    WebSearchConfig    `json:"web_search"        yaml:"web_search,omitempty"`
 	Cron         CronToolsConfig    `json:"cron"              yaml:"-"`
 	Exec         ExecConfig         `json:"exec"              yaml:"-"`
@@ -914,8 +913,6 @@ type ToolsConfig struct {
 	MCP          MCPConfig          `json:"mcp"               yaml:"-"`
 	AppendFile   ToolConfig         `json:"append_file"       yaml:"-"`
 	EditFile     ToolConfig         `json:"edit_file"         yaml:"-"`
-	FindSkills   ToolConfig         `json:"find_skills"       yaml:"-"`
-	InstallSkill ToolConfig         `json:"install_skill"     yaml:"-"`
 	ListDir      ToolConfig         `json:"list_dir"          yaml:"-"`
 	LoadImage    ToolConfig         `json:"load_image"        yaml:"-"`
 	Message      MessageToolsConfig `json:"message"           yaml:"-"`
@@ -1427,10 +1424,6 @@ func (t *ToolsConfig) IsToolEnabled(name string) bool {
 		return t.AppendFile.Enabled
 	case "edit_file":
 		return t.EditFile.Enabled
-	case "find_skills":
-		return t.FindSkills.Enabled
-	case "install_skill":
-		return t.InstallSkill.Enabled
 	case "list_dir":
 		return t.ListDir.Enabled
 	case "load_image":

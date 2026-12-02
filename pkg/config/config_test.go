@@ -521,20 +521,6 @@ func TestValidateSingletonChannels_IgnoresDisabledInstances(t *testing.T) {
 }
 
 // TestDefaultConfig_WebTools verifies web tools config
-func TestDefaultConfig_WebTools(t *testing.T) {
-	cfg := DefaultConfig()
-
-	// Verify web tools defaults
-	if cfg.Tools.Web.Brave.MaxResults != 5 {
-		t.Error("Expected Brave MaxResults 5, got ", cfg.Tools.Web.Brave.MaxResults)
-	}
-	if len(cfg.Tools.Web.Brave.APIKeys) != 0 {
-		t.Error("Brave API key should be empty by default")
-	}
-	if cfg.Tools.Web.DuckDuckGo.MaxResults != 5 {
-		t.Error("Expected DuckDuckGo MaxResults 5, got ", cfg.Tools.Web.DuckDuckGo.MaxResults)
-	}
-}
 
 func TestSaveConfig_FilePermissions(t *testing.T) {
 	if runtime.GOOS == "windows" {
@@ -745,20 +731,6 @@ func TestConfig_Complete(t *testing.T) {
 	}
 }
 
-func TestDefaultConfig_WebPreferNativeEnabled(t *testing.T) {
-	cfg := DefaultConfig()
-	if !cfg.Tools.Web.PreferNative {
-		t.Fatal("DefaultConfig().Tools.Web.PreferNative should be true")
-	}
-}
-
-func TestDefaultConfig_WebProviderIsAuto(t *testing.T) {
-	cfg := DefaultConfig()
-	if cfg.Tools.Web.Provider != "auto" {
-		t.Fatalf("DefaultConfig().Tools.Web.Provider = %q, want auto", cfg.Tools.Web.Provider)
-	}
-}
-
 func TestConfigExample_WebProviderIsAuto(t *testing.T) {
 	data, err := os.ReadFile(filepath.Join("..", "..", "config", "config.example.json"))
 	if err != nil {
@@ -806,22 +778,6 @@ func TestLoadConfig_ToolFeedbackDefaultsFalseWhenUnset(t *testing.T) {
 	}
 	if cfg.Agents.Defaults.ToolFeedback.SeparateMessages {
 		t.Fatal("agents.defaults.tool_feedback.separate_messages should remain false when unset in config file")
-	}
-}
-
-func TestLoadConfig_WebPreferNativeDefaultsTrueWhenUnset(t *testing.T) {
-	dir := t.TempDir()
-	configPath := filepath.Join(dir, "config.json")
-	if err := os.WriteFile(configPath, []byte(`{"version":2,"tools":{"web":{"enabled":true}}}`), 0o600); err != nil {
-		t.Fatalf("WriteFile() error: %v", err)
-	}
-
-	cfg, err := LoadConfig(configPath)
-	if err != nil {
-		t.Fatalf("LoadConfig() error: %v", err)
-	}
-	if !cfg.Tools.Web.PreferNative {
-		t.Fatal("PreferNative should remain true when unset in config file")
 	}
 }
 

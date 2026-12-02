@@ -139,33 +139,22 @@ func getGlobalConfigDir() string {
 }
 
 func NewContextBuilder(workspace string) *ContextBuilder {
-	// 内置技能：当前项目中的 skills 目录
-	// 使用当前工作目录下的 skills/ 目录
-	builtinSkillsDir := strings.TrimSpace(os.Getenv(config.EnvBuiltinSkills))
-	if builtinSkillsDir == "" {
-		wd, err := os.Getwd()
-		if err != nil {
-			// os.Getwd 失败极为罕见；回退为空字符串，
-			// 这样 filepath.Join 会生成相对的 "skills" 路径，
-			// 保持原有的查找行为。
-			wd = ""
-		}
-		builtinSkillsDir = filepath.Join(wd, "skills")
-	}
+	// 技能只允许来自外部安装/同步：工作区 skills/ 与 Agent 全局 skills/。
+	// 不加载任何内置技能目录。
 	globalSkillsDir := filepath.Join(getGlobalConfigDir(), "skills")
 
 	cb := &ContextBuilder{
 		workspace:        workspace,
-		skillsLoader:     skills.NewSkillsLoader(workspace, globalSkillsDir, builtinSkillsDir),
+		skillsLoader:     skills.NewSkillsLoader(workspace, globalSkillsDir, ""),
 		memory:           NewMemoryStore(workspace),
 		promptRegistry:   NewPromptRegistry(),
 		skillCatalogMode: config.SkillsCatalogModeContext,
 	}
-	// 内置技能目录在默认 "context" 模式下是上下文来源；
+	// 外部安装的技能目录在默认 "context" 模式下是上下文来源；
 	// WithSkillCatalogMode("system") 会把它变回 system 片段。
 	cb.skillCatalogSource = NewSkillCatalogSource(cb.skillsLoader)
 	if err := cb.RegisterContextSource(cb.skillCatalogSource); err != nil {
-		logger.WarnCF("agent", "Failed to register builtin skill catalog context source", map[string]any{
+		logger.WarnCF("agent", "Failed to register external skill catalog context source", map[string]any{
 			"error": err.Error(),
 		})
 	}

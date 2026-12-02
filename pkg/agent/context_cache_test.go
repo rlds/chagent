@@ -508,63 +508,6 @@ description: global-v2
 
 // TestBuiltinSkillFileContentChange verifies that modifying a builtin skill
 // invalidates the cached system prompt.
-func TestBuiltinSkillFileContentChange(t *testing.T) {
-	tmpHome := t.TempDir()
-	t.Setenv("HOME", tmpHome)
-
-	tmpDir := setupWorkspace(t, nil)
-	defer os.RemoveAll(tmpDir)
-
-	builtinRoot := t.TempDir()
-	t.Setenv("CHAGENT_BUILTIN_SKILLS", builtinRoot)
-
-	builtinSkillPath := filepath.Join(builtinRoot, "builtin-skill", "SKILL.md")
-	if err := os.MkdirAll(filepath.Dir(builtinSkillPath), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	v1 := `---
-name: builtin-skill
-description: builtin-v1
----
-# Builtin Skill v1`
-	if err := os.WriteFile(builtinSkillPath, []byte(v1), 0o644); err != nil {
-		t.Fatal(err)
-	}
-
-	cb := NewContextBuilder(tmpDir).WithSkillCatalogMode(config.SkillsCatalogModeSystem)
-	sp1 := cb.BuildSystemPromptWithCache()
-	if !strings.Contains(sp1, "builtin-v1") {
-		t.Fatal("expected initial prompt to contain builtin skill description")
-	}
-
-	v2 := `---
-name: builtin-skill
-description: builtin-v2
----
-# Builtin Skill v2`
-	if err := os.WriteFile(builtinSkillPath, []byte(v2), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	future := time.Now().Add(2 * time.Second)
-	if err := os.Chtimes(builtinSkillPath, future, future); err != nil {
-		t.Fatalf("failed to update mtime for %s: %v", builtinSkillPath, err)
-	}
-
-	cb.systemPromptMutex.RLock()
-	changed := cb.sourceFilesChangedLocked()
-	cb.systemPromptMutex.RUnlock()
-	if !changed {
-		t.Fatal("sourceFilesChangedLocked() should detect builtin skill file content change")
-	}
-
-	sp2 := cb.BuildSystemPromptWithCache()
-	if !strings.Contains(sp2, "builtin-v2") {
-		t.Error("rebuilt prompt should contain updated builtin skill description")
-	}
-	if sp1 == sp2 {
-		t.Error("cache should be invalidated when builtin skill file content changes")
-	}
-}
 
 // TestSkillFileDeletionInvalidatesCache verifies that deleting a nested skill
 // file invalidates the cached system prompt.

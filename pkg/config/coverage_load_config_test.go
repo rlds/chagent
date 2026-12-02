@@ -36,8 +36,6 @@ func TestCoverageIsToolEnabled(t *testing.T) {
 	tools.MediaCleanup.Enabled = true
 	tools.AppendFile.Enabled = true
 	tools.EditFile.Enabled = true
-	tools.FindSkills.Enabled = true
-	tools.InstallSkill.Enabled = true
 	tools.ListDir.Enabled = true
 	tools.LoadImage.Enabled = true
 	tools.Message.Enabled = true
@@ -57,7 +55,7 @@ func TestCoverageIsToolEnabled(t *testing.T) {
 
 	for _, name := range []string{
 		"web", "cron", "exec", "skills", "media_cleanup", "append_file",
-		"edit_file", "find_skills", "install_skill", "list_dir", "load_image",
+		"edit_file", "list_dir", "load_image",
 		"message", "read_file", "spawn", "spawn_status", "subagent", "task",
 		"task_get", "task_update", "todo", "todo_write", "skill", "skill_load",
 		"skill_view", "web_fetch", "send_file", "write_file", "mcp", "dsh",
@@ -73,7 +71,7 @@ func TestCoverageIsToolEnabled(t *testing.T) {
 	off := &ToolsConfig{}
 	for _, name := range []string{
 		"web", "cron", "exec", "skills", "media_cleanup", "append_file",
-		"edit_file", "find_skills", "install_skill", "list_dir", "load_image",
+		"edit_file", "list_dir", "load_image",
 		"message", "read_file", "spawn", "spawn_status", "subagent", "task",
 		"todo", "skill", "web_fetch", "send_file", "write_file", "mcp",
 	} {
