@@ -24,7 +24,7 @@ func TestInjectWorkspaceContextPersistsDurableMessage(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewProjector: %v", err)
 	}
-	sessions := session.NewSessionManager("")
+	sessions := session.NewMemorySessionStore()
 	agent := &AgentInstance{WorkspaceContext: projector, Sessions: sessions}
 	ts := &turnState{agent: agent, workspace: workspace, sessionKey: "s1"}
 
@@ -55,7 +55,7 @@ func TestInjectWorkspaceContextPersistsDurableMessage(t *testing.T) {
 
 func TestInjectRuntimeContextSnapshotPersistsAndDeduplicates(t *testing.T) {
 	workspace := t.TempDir()
-	sessions := session.NewSessionManager("")
+	sessions := session.NewMemorySessionStore()
 	agent := &AgentInstance{
 		Sessions:               sessions,
 		Workspace:              workspace,

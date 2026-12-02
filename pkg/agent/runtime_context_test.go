@@ -90,7 +90,7 @@ func TestAdvanceAutonomyRoundProgressContinues(t *testing.T) {
 }
 
 func TestPauseTaskStateForStop(t *testing.T) {
-	sessions := session.NewSessionManager("")
+	sessions := session.NewMemorySessionStore()
 	store := sessions
 	state, err := taskstate.New("持续任务", 20, time.Now())
 	if err != nil {

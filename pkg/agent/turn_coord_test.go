@@ -493,7 +493,7 @@ func TestRunTurn_FinalizeSaveErrorEmitsErrorTurnEnd(t *testing.T) {
 
 	saveErr := errors.New("session save failed")
 	agent.Sessions = &saveFailingSessionStore{
-		SessionStore: session.NewSessionManager(""),
+		SessionStore: session.NewMemorySessionStore(),
 		err:          saveErr,
 	}
 

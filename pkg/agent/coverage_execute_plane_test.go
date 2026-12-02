@@ -482,17 +482,20 @@ func TestCoverAutonomyResumeAndFinalSummary(t *testing.T) {
 // ---------------------------------------------------------------------------
 
 func TestCoverInstanceAndSpillHelpers(t *testing.T) {
-	// initSessionStore：目录位置被普通文件占用 → JSONL 初始化失败回退。
+	// initSessionStore：目录位置被普通文件占用 → JSONL 初始化失败，
+	// 必须返回错误而不是回退到另一套持久化（T-11/CHA-101）。
 	dir := t.TempDir()
 	blocked := filepath.Join(dir, "sessions-file")
 	if err := os.WriteFile(blocked, []byte("x"), 0o644); err != nil {
 		t.Fatalf("write blocked file: %v", err)
 	}
-	store := initSessionStore(blocked)
-	if store == nil {
-		t.Fatal("initSessionStore 回退后返回 nil")
+	store, err := initSessionStore(blocked)
+	if err == nil {
+		t.Fatalf("initSessionStore 应返回错误（不再回退 JSON 存储）")
 	}
-	_ = store.Close()
+	if store != nil {
+		t.Fatal("initSessionStore 失败时应返回 nil store")
+	}
 
 	// compilePatterns：合法与非法模式。
 	if patterns := compilePatterns([]string{"a.*", "[", "b"}); len(patterns) == 0 {

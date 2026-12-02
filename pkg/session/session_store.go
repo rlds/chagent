@@ -6,12 +6,11 @@ import (
 )
 
 // SessionStore 定义 agent 主循环使用的持久化操作。
-// SessionManager（旧版 JSON 后端）和 JSONLBackend 都满足该接口，
-// 从而可以在不修改 agent 主循环代码的情况下替换存储层。
+// JSONLBackend（唯一持久化实现）与 MemorySessionStore（纯内存，供单测/
+// 临时会话）都满足该接口。旧版“整文件 JSON 重写”的磁盘后端已删除（T-11/CHA-101）。
 //
 // 写入方法（Add*、Set*、Truncate*）是发后即忘的：它们不返回错误。
-// 实现应在内部记录失败日志。这与 agent 主循环所依赖的原始
-// SessionManager 约定一致。
+// 实现应在内部记录失败日志（agent 主循环依赖发后即忘语义）。
 type SessionStore interface {
 	// AddMessage 向会话追加一条简单的 role/content 消息。
 	AddMessage(sessionKey, role, content string)

@@ -37,13 +37,23 @@ func NewAgentRegistry(
 			Default: true,
 		}
 		instance := NewAgentInstance(implicitAgent, &cfg.Agents.Defaults, cfg, provider)
-		registry.agents["main"] = instance
+		if instance.SessionInitErr != nil {
+			logger.ErrorCF("agent", "Refusing to register implicit main agent: session store unavailable",
+				map[string]any{"error": instance.SessionInitErr.Error()})
+		} else {
+			registry.agents["main"] = instance
+		}
 		logger.InfoCF("agent", "Created implicit main agent (no agents.list configured)", nil)
 	} else {
 		for i := range agentConfigs {
 			ac := &agentConfigs[i]
 			id := routing.NormalizeAgentID(ac.ID)
 			instance := NewAgentInstance(ac, &cfg.Agents.Defaults, cfg, provider)
+			if instance.SessionInitErr != nil {
+				logger.ErrorCF("agent", "Refusing to register agent: session store unavailable",
+					map[string]any{"agent_id": id, "error": instance.SessionInitErr.Error()})
+				continue
+			}
 			registry.agents[id] = instance
 			logger.InfoCF("agent", "Registered agent",
 				map[string]any{

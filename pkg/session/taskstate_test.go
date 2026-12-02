@@ -22,55 +22,44 @@ func TestSessionStoreImplementsTaskStateStore(t *testing.T) {
 	if _, ok := jsonl.(TaskStateStore); !ok {
 		t.Fatal("JSONLBackend should implement TaskStateStore")
 	}
-	var legacy SessionStore = NewSessionManager("")
-	if _, ok := legacy.(TaskStateStore); !ok {
-		t.Fatal("SessionManager should implement TaskStateStore")
+	var memoryStore SessionStore = NewMemorySessionStore()
+	if _, ok := memoryStore.(TaskStateStore); !ok {
+		t.Fatal("MemorySessionStore should implement TaskStateStore")
 	}
 }
 
-func TestTaskStateStoreLegacyManager(t *testing.T) {
-	dir := t.TempDir()
-	manager := NewSessionManager(dir)
+func TestTaskStateStoreMemorySession(t *testing.T) {
+	store := NewMemorySessionStore()
+	key := "agent:memory:chat"
 
-	key := "agent:legacy:chat"
-	if _, ok := manager.GetTaskState(key); ok {
-		t.Fatal("GetTaskState on empty manager should return false")
+	if _, ok := store.GetTaskState(key); ok {
+		t.Fatal("GetTaskState on empty store should return false")
 	}
 
-	state := newSessionTestTaskState(t, "legacy 目标")
+	state := newSessionTestTaskState(t, "memory 目标")
 	state.Todos = []taskstate.Todo{{Content: "步骤", Status: taskstate.TodoPending}}
-	if err := manager.SetTaskState(key, state); err != nil {
+	if err := store.SetTaskState(key, state); err != nil {
 		t.Fatalf("SetTaskState: %v", err)
 	}
-	manager.AddMessage(key, "user", "你好")
-	if err := manager.Save(key); err != nil {
+	store.AddMessage(key, "user", "你好")
+	if err := store.Save(key); err != nil {
 		t.Fatalf("Save: %v", err)
 	}
 
-	loaded, ok := manager.GetTaskState(key)
-	if !ok || loaded.Objective != "legacy 目标" || len(loaded.Todos) != 1 {
+	loaded, ok := store.GetTaskState(key)
+	if !ok || loaded.Objective != "memory 目标" || len(loaded.Todos) != 1 {
 		t.Fatalf("GetTaskState = %+v, ok=%v", loaded, ok)
 	}
 	loaded.Todos[0].Content = "mutated"
-	if again, _ := manager.GetTaskState(key); again.Todos[0].Content != "步骤" {
+	if again, _ := store.GetTaskState(key); again.Todos[0].Content != "步骤" {
 		t.Fatal("GetTaskState must return a deep copy")
 	}
 
-	// Reload from disk (simulated restart).
-	reloaded := NewSessionManager(dir)
-	fromDisk, ok := reloaded.GetTaskState(key)
-	if !ok || fromDisk.Objective != "legacy 目标" || fromDisk.Round != 0 {
-		t.Fatalf("task state did not persist: %+v, ok=%v", fromDisk, ok)
-	}
-	if len(reloaded.GetHistory(key)) != 1 {
-		t.Fatalf("history lost after reload: %d", len(reloaded.GetHistory(key)))
-	}
-
-	// Zero state clears.
-	if err := reloaded.SetTaskState(key, taskstate.State{}); err != nil {
+	// 零状态清除。
+	if err := store.SetTaskState(key, taskstate.State{}); err != nil {
 		t.Fatalf("clear: %v", err)
 	}
-	if _, ok := reloaded.GetTaskState(key); ok {
+	if _, ok := store.GetTaskState(key); ok {
 		t.Fatal("zero state should clear task state")
 	}
 }

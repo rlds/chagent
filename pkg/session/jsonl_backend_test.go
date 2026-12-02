@@ -13,8 +13,9 @@ import (
 
 // Compile-time interface satisfaction checks.
 var (
-	_ session.SessionStore = (*session.SessionManager)(nil)
+	// 会话持久化唯一实现（T-11）：JSONLBackend；内存实现仅供单测/无持久化场景。
 	_ session.SessionStore = (*session.JSONLBackend)(nil)
+	_ session.SessionStore = (*session.MemorySessionStore)(nil)
 )
 
 func newBackend(t *testing.T) *session.JSONLBackend {

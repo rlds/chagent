@@ -55,7 +55,7 @@ func newRefreshHarness(
 	if err != nil {
 		t.Fatalf("NewProjector() error = %v", err)
 	}
-	sessions := session.NewSessionManager("")
+	sessions := session.NewMemorySessionStore()
 	agent := &AgentInstance{
 		WorkspaceContext: projector,
 		Sessions:         sessions,

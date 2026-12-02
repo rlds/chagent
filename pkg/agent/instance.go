@@ -2,6 +2,7 @@ package agent
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -43,18 +44,21 @@ type AgentInstance struct {
 	SummarizeTokenPercent     int
 	Provider                  providers.LLMProvider
 	Sessions                  session.SessionStore
-	ContextBuilder            *ContextBuilder
-	Tools                     *tools.ToolRegistry
-	WorkspaceContext          *workspacecontext.Projector
-	RuntimeContextMode        string
-	RuntimeContextInterval    time.Duration
-	RuntimeContextSender      bool
-	Definition                AgentContextDefinition
-	Subagents                 *config.SubagentsConfig
-	SkillsFilter              []string
-	MCPServerAllowlist        map[string]struct{}
-	Candidates                []providers.FallbackCandidate
-	ImageCandidates           []providers.FallbackCandidate
+	// SessionInitErr 非 nil 表示会话持久化存储初始化失败（T-11）。
+	// 此时 Sessions 只是内存占位，注册表会拒绝注册该 Agent，避免静默丢数据。
+	SessionInitErr         error
+	ContextBuilder         *ContextBuilder
+	Tools                  *tools.ToolRegistry
+	WorkspaceContext       *workspacecontext.Projector
+	RuntimeContextMode     string
+	RuntimeContextInterval time.Duration
+	RuntimeContextSender   bool
+	Definition             AgentContextDefinition
+	Subagents              *config.SubagentsConfig
+	SkillsFilter           []string
+	MCPServerAllowlist     map[string]struct{}
+	Candidates             []providers.FallbackCandidate
+	ImageCandidates        []providers.FallbackCandidate
 
 	// Router 在配置了模型路由且轻量模型成功解析时非 nil。
 	// 它为每条传入消息打分，并决定是路由到 LightCandidates
@@ -165,7 +169,14 @@ func NewAgentInstance(
 	}
 
 	sessionsDir := filepath.Join(workspace, "sessions")
-	sessions := initSessionStore(sessionsDir)
+	sessions, sessionInitErr := initSessionStore(sessionsDir)
+	if sessionInitErr != nil {
+		// 构造函数不返回 error：记录致命初始化错误，注册表据此拒绝注册该 Agent，
+		// 避免在“无持久化存储”的情况下静默运行导致会话/任务状态丢失（T-11）。
+		logger.ErrorCF("agent", "Session store init failed; agent will not be registered",
+			map[string]any{"workspace": workspace, "error": sessionInitErr.Error()})
+		sessions = session.NewMemorySessionStore()
+	}
 
 	// Chess 任务/自主控制工具。TaskState 按会话隔离且持久；
 	// 此时会话已经存在，因此在这里注册这些工具。
@@ -398,6 +409,7 @@ func NewAgentInstance(
 		SummarizeTokenPercent:     summarizeTokenPercent,
 		Provider:                  provider,
 		Sessions:                  sessions,
+		SessionInitErr:            sessionInitErr,
 		ContextBuilder:            contextBuilder,
 		Tools:                     toolsRegistry,
 		DSHJobs:                   dshJobsManager,
@@ -610,30 +622,27 @@ func (a *AgentInstance) Close() error {
 }
 
 // initSessionStore 创建会话持久化后端。
-// 默认使用 JSONL 存储，并自动迁移遗留的 JSON 会话。
-// 如果 JSONL 存储无法初始化，或迁移失败（说明该存储无法可靠写入），
-// 则回退到 SessionManager。
-func initSessionStore(dir string) session.SessionStore {
+//
+// T-11/CHA-101：会话持久化统一为 JSONL（JSONLBackend），**不再回退**到旧版
+// “整文件 JSON 重写”的 SessionManager —— 两套持久化格式并行会让重启后的
+// 会话/任务状态出现分歧与丢失。JSONL 初始化或旧数据迁移失败时直接返回错误，
+// 由调用方 fail-fast 并给出可操作提示，而不是静默换用另一套存储。
+func initSessionStore(dir string) (session.SessionStore, error) {
 	store, err := memory.NewJSONLStore(dir)
 	if err != nil {
-		logger.WarnCF("agent", "Memory JSONL store init failed; falling back to json sessions",
-			map[string]any{"error": err.Error()})
-		return session.NewSessionManager(dir)
+		return nil, fmt.Errorf("创建 JSONL 会话存储失败（目录 %s）: %w", dir, err)
 	}
 
-	if n, merr := memory.MigrateFromJSON(context.Background(), dir, store); merr != nil {
-		// 迁移失败意味着该存储无法写入数据。
-		// 回退到 SessionManager，避免出现部分会话在 JSONL 中、
-		// 另一些仍留在 JSON 中的分裂状态。
-		logger.WarnCF("agent", "Memory migration failed; falling back to json sessions",
-			map[string]any{"error": merr.Error()})
+	n, merr := memory.MigrateFromJSON(context.Background(), dir, store)
+	if merr != nil {
 		store.Close()
-		return session.NewSessionManager(dir)
-	} else if n > 0 {
+		return nil, fmt.Errorf("旧版 JSON 会话迁移失败（目录 %s）: %w", dir, merr)
+	}
+	if n > 0 {
 		logger.InfoCF("agent", "Memory migrated to JSONL", map[string]any{"sessions_migrated": n})
 	}
 
-	return session.NewJSONLBackend(store)
+	return session.NewJSONLBackend(store), nil
 }
 
 func expandHome(path string) string {

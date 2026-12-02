@@ -13,7 +13,7 @@ import (
 )
 
 type taskTestEnv struct {
-	manager *session.SessionManager
+	manager *session.MemorySessionStore
 	get     *TaskGetTool
 	update  *TaskUpdateTool
 	todo    *TodoWriteTool
@@ -23,7 +23,7 @@ type taskTestEnv struct {
 
 func newTaskTestEnv(t *testing.T, tweak func(*TaskToolOptions)) *taskTestEnv {
 	t.Helper()
-	manager := session.NewSessionManager("")
+	manager := session.NewMemorySessionStore()
 	env := &taskTestEnv{
 		manager: manager,
 		key:     "agent:main:task-test",
