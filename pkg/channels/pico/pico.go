@@ -135,6 +135,16 @@ type PicoChannel struct {
 	workspace string
 }
 
+// 幂等表的容量与清理阈值（审计 CHA-112）：表必须有界，且过期清理不能落在
+// 每条消息的热路径上做全表扫描，改为达到阈值时摊销清理。
+const (
+	picoDedupSweepThreshold = 1024
+	picoMaxSentMessageIDs   = 8192
+	picoMaxInboundSeen      = 8192
+	picoSentDedupTTL        = 10 * time.Minute
+	picoInboundDedupTTL     = 30 * time.Minute
+)
+
 // PicoChannelOption 是 NewPicoChannel 的可选注入项，保持原有调用签名兼容。
 type PicoChannelOption func(*PicoChannel)
 
@@ -1090,19 +1100,7 @@ func (c *PicoChannel) broadcastToSession(chatID string, msg PicoMessage) error {
 	}
 
 	recordSent := func() {
-		if msgID == "" {
-			return
-		}
-		key := sessionID + "|" + msgID
-		now := time.Now()
-		c.sentMu.Lock()
-		for k, t := range c.sentMessageIDs {
-			if now.Sub(t) > 10*time.Minute {
-				delete(c.sentMessageIDs, k)
-			}
-		}
-		c.sentMessageIDs[key] = now
-		c.sentMu.Unlock()
+		c.markSentMessageID(sessionID, msgID)
 	}
 
 	targets := c.sessionConnectionsSnapshot(sessionID)
@@ -1480,20 +1478,72 @@ func (c *PicoChannel) forgetInboundMessage(sessionID, messageID string) {
 	c.inboundSeenMu.Unlock()
 }
 
+// markSentMessageID 登记已广播消息，供重复 message.create 去重。
+// 表有 TTL 与容量上限：达到阈值才做一次过期清理，避免每条消息 O(n) 全表扫描。
+func (c *PicoChannel) markSentMessageID(sessionID, messageID string) {
+	if strings.TrimSpace(messageID) == "" {
+		return
+	}
+	key := sessionID + "|" + messageID
+	now := time.Now()
+
+	c.sentMu.Lock()
+	defer c.sentMu.Unlock()
+	if len(c.sentMessageIDs) >= picoDedupSweepThreshold {
+		for k, t := range c.sentMessageIDs {
+			if now.Sub(t) > picoSentDedupTTL {
+				delete(c.sentMessageIDs, k)
+			}
+		}
+	}
+	for len(c.sentMessageIDs) >= picoMaxSentMessageIDs {
+		oldestKey := ""
+		var oldestAt time.Time
+		for k, t := range c.sentMessageIDs {
+			if oldestKey == "" || t.Before(oldestAt) {
+				oldestKey, oldestAt = k, t
+			}
+		}
+		if oldestKey == "" {
+			break
+		}
+		delete(c.sentMessageIDs, oldestKey)
+	}
+	c.sentMessageIDs[key] = now
+}
+
 // acceptInboundMessage 登记一条入站消息；首次出现返回 true，重复返回 false。
-// 表按 session+message_id 去重并在 30 分钟后过期，避免无界增长。
+// 表按 session+message_id 去重并在 30 分钟后过期，且有容量上限，避免无界增长。
 func (c *PicoChannel) acceptInboundMessage(sessionID, messageID string) bool {
 	key := sessionID + "|" + messageID
 	now := time.Now()
 	c.inboundSeenMu.Lock()
 	defer c.inboundSeenMu.Unlock()
-	for k, t := range c.inboundSeen {
-		if now.Sub(t) > 30*time.Minute {
-			delete(c.inboundSeen, k)
+	if _, ok := c.inboundSeen[key]; ok {
+		// 命中即视为重复；同时刷新时间，避免长会话中仍在使用的条目被提前清理。
+		if now.Sub(c.inboundSeen[key]) <= picoInboundDedupTTL {
+			return false
 		}
 	}
-	if _, ok := c.inboundSeen[key]; ok {
-		return false
+	if len(c.inboundSeen) >= picoDedupSweepThreshold {
+		for k, t := range c.inboundSeen {
+			if now.Sub(t) > picoInboundDedupTTL {
+				delete(c.inboundSeen, k)
+			}
+		}
+	}
+	for len(c.inboundSeen) >= picoMaxInboundSeen {
+		oldestKey := ""
+		var oldestAt time.Time
+		for k, t := range c.inboundSeen {
+			if oldestKey == "" || t.Before(oldestAt) {
+				oldestKey, oldestAt = k, t
+			}
+		}
+		if oldestKey == "" {
+			break
+		}
+		delete(c.inboundSeen, oldestKey)
 	}
 	c.inboundSeen[key] = now
 	return true

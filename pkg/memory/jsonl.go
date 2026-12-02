@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"hash/fnv"
+	"io"
 	"log"
 	"os"
 	"path/filepath"
@@ -581,8 +582,8 @@ func readMessages(path string, skip int) ([]providers.Message, error) {
 		if lineNum <= skip {
 			continue
 		}
-		var msg providers.Message
-		if err := json.Unmarshal(line, &msg); err != nil {
+		decoded, err := decodeJSONLMessageLine(line)
+		if err != nil {
 			// 损坏行 —— 很可能是崩溃导致的部分写入。
 			// 记录日志让运维知道数据被跳过，但不要
 			// 让整个读取失败；这是 JSONL 的标准
@@ -591,10 +592,18 @@ func readMessages(path string, skip int) ([]providers.Message, error) {
 				lineNum, filepath.Base(path), err)
 			continue
 		}
-		if messageutil.IsTransientAssistantThoughtMessage(msg) {
-			continue
+		if len(decoded) > 1 {
+			// 历史数据兼容：修复前崩溃可能把多条记录拼成一行（无换行分隔）。
+			// 拆分后恢复其中完整的记录，避免一条损坏记录连带丢掉后续消息。
+			log.Printf("memory: recovered %d messages from concatenated line %d in %s",
+				len(decoded), lineNum, filepath.Base(path))
 		}
-		msgs = append(msgs, msg)
+		for _, msg := range decoded {
+			if messageutil.IsTransientAssistantThoughtMessage(msg) {
+				continue
+			}
+			msgs = append(msgs, msg)
+		}
 	}
 	if scanner.Err() != nil {
 		return nil, fmt.Errorf("memory: scan jsonl: %w", scanner.Err())
@@ -683,6 +692,13 @@ func (s *JSONLStore) addMsg(sessionKey string, msg providers.Message) error {
 		return fmt.Errorf("memory: marshal message: %w", err)
 	}
 	line = append(line, '\n')
+
+	// 崩溃可能留下“没有换行结尾的半行”；若直接追加，下一条消息会被拼进同一行，
+	// 读取时整行按损坏丢弃，导致一条有效消息丢失（审计 CHA-117）。
+	// 追加前补一个换行，把半行与后续消息隔开：半行仍会被跳过，但后续消息可正常恢复。
+	if needsJSONLSeparator(s.jsonlPath(sessionKey)) {
+		line = append([]byte{'\n'}, line...)
+	}
 
 	f, err := os.OpenFile(
 		s.jsonlPath(sessionKey),
@@ -950,4 +966,101 @@ func (s *JSONLStore) ListSessions() []string {
 
 func (s *JSONLStore) Close() error {
 	return nil
+}
+
+// needsJSONLSeparator 判断 JSONL 文件末尾是否缺少换行分隔符。
+// 文件不存在或为空时返回 false（无需补分隔符）。
+func needsJSONLSeparator(path string) bool {
+	f, err := os.Open(path)
+	if err != nil {
+		return false
+	}
+	defer f.Close()
+
+	info, err := f.Stat()
+	if err != nil || info.Size() == 0 {
+		return false
+	}
+	if _, err := f.Seek(-1, io.SeekEnd); err != nil {
+		return false
+	}
+	var last [1]byte
+	if _, err := f.Read(last[:]); err != nil {
+		return false
+	}
+	return last[0] != '\n'
+}
+
+// decodeJSONLMessageLine 解析一行 JSONL。正常情况返回一条消息；
+// 若该行因崩溃缺少分隔符而包含多个拼接的 JSON 对象，则按对象边界拆分，
+// 返回所有可解析的消息（审计 CHA-117 的读取侧恢复）。
+func decodeJSONLMessageLine(line []byte) ([]providers.Message, error) {
+	var msg providers.Message
+	if err := json.Unmarshal(line, &msg); err == nil {
+		return []providers.Message{msg}, nil
+	}
+
+	parts := splitConcatenatedJSONObjects(line)
+	if len(parts) <= 1 {
+		return nil, json.Unmarshal(line, &msg)
+	}
+	out := make([]providers.Message, 0, len(parts))
+	for _, part := range parts {
+		var m providers.Message
+		if err := json.Unmarshal(part, &m); err == nil {
+			out = append(out, m)
+		}
+	}
+	if len(out) == 0 {
+		return nil, json.Unmarshal(line, &msg)
+	}
+	return out, nil
+}
+
+// splitConcatenatedJSONObjects 按平衡花括号切分拼接在一起的 JSON 对象。
+// 字符串内的花括号与转义字符不计入层级，避免误切。
+func splitConcatenatedJSONObjects(line []byte) [][]byte {
+	var parts [][]byte
+	start := -1
+	depth := 0
+	inString := false
+	escaped := false
+
+	for i, b := range line {
+		if inString {
+			if escaped {
+				escaped = false
+				continue
+			}
+			if b == '\\' {
+				escaped = true
+				continue
+			}
+			if b == '"' {
+				inString = false
+			}
+			continue
+		}
+		switch b {
+		case '"':
+			inString = true
+		case '{':
+			if depth == 0 {
+				start = i
+			}
+			depth++
+		case '}':
+			if depth > 0 {
+				depth--
+				if depth == 0 && start >= 0 {
+					parts = append(parts, line[start:i+1])
+					start = -1
+				}
+			}
+		}
+	}
+	if len(parts) == 0 {
+		return nil
+	}
+	return parts
 }

@@ -93,7 +93,35 @@ func TestAuditCHA117PartialLineSwallowsNextMessage(t *testing.T) {
 		t.Fatalf("GetHistory: %v", err)
 	}
 	if len(msgs) != 2 {
-		t.Skipf("CHA-117: 半行未加分隔导致下一条消息被吞并（可见 %d 条，期望 2）：读取时整行丢弃，崩溃恢复丢一条有效消息", len(msgs))
+		t.Fatalf("CHA-117 修复后应可见 2 条消息（半行被跳过、后续消息保留），实际 %d 条", len(msgs))
+	}
+	if msgs[0].Content != "first" || msgs[1].Content != "second" {
+		t.Fatalf("恢复的消息内容/顺序错误: %+v", []string{msgs[0].Content, msgs[1].Content})
+	}
+}
+
+// TestAuditCHA117HistoricalConcatenatedLineRecovered 覆盖历史损坏文件（修复前已写入的
+// 拼接行）：读取时按 JSON 对象边界拆分，恢复其中完整消息，避免连带丢失。
+func TestAuditCHA117HistoricalConcatenatedLineRecovered(t *testing.T) {
+	store := newAuditStore(t)
+	ctx := context.Background()
+	key := "sess-audit-concat"
+
+	// 模拟旧版本崩溃产物：两条记录被拼成一行、无换行分隔。
+	concatenated := `{"role":"user","content":"old-a"}{"role":"assistant","content":"old-b"}` + "\n"
+	if err := os.WriteFile(store.jsonlPath(key), []byte(concatenated), 0o644); err != nil {
+		t.Fatalf("write concatenated jsonl: %v", err)
+	}
+
+	msgs, err := store.GetHistory(ctx, key)
+	if err != nil {
+		t.Fatalf("GetHistory: %v", err)
+	}
+	if len(msgs) != 2 {
+		t.Fatalf("拼接行应恢复 2 条消息，实际 %d 条: %+v", len(msgs), msgs)
+	}
+	if msgs[0].Content != "old-a" || msgs[1].Content != "old-b" {
+		t.Fatalf("恢复内容错误: %q / %q", msgs[0].Content, msgs[1].Content)
 	}
 }
 
