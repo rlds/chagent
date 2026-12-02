@@ -356,6 +356,8 @@ func newTestAgentLoop(
 func TestNewAgentLoop_RegistersWebSearchTool(t *testing.T) {
 	cfg := config.DefaultConfig()
 	cfg.Agents.Defaults.Workspace = t.TempDir()
+	cfg.Tools.WebSearch.Enabled = true
+	cfg.Tools.WebSearch.APIBase = "https://search.example.com/api"
 
 	al := NewAgentLoop(cfg, bus.NewMessageBus(), &mockProvider{})
 
@@ -368,12 +370,10 @@ func TestNewAgentLoop_RegistersWebSearchTool(t *testing.T) {
 	}
 }
 
-func TestNewAgentLoop_RegistersWebSearchTool_WhenExplicitProviderUnavailable(t *testing.T) {
+func TestNewAgentLoop_DoesNotRegisterWebSearchTool_WhenAPIConfigMissing(t *testing.T) {
 	cfg := config.DefaultConfig()
 	cfg.Agents.Defaults.Workspace = t.TempDir()
-	cfg.Tools.Web.Provider = "brave"
-	cfg.Tools.Web.Brave.Enabled = true
-	cfg.Tools.Web.Sogou.Enabled = true
+	cfg.Tools.WebSearch.Enabled = true
 
 	al := NewAgentLoop(cfg, bus.NewMessageBus(), &mockProvider{})
 
@@ -381,8 +381,8 @@ func TestNewAgentLoop_RegistersWebSearchTool_WhenExplicitProviderUnavailable(t *
 	if agent == nil {
 		t.Fatal("expected default agent")
 	}
-	if _, ok := agent.Tools.Get("web_search"); !ok {
-		t.Fatal("expected web_search tool to fall back to auto provider selection")
+	if _, ok := agent.Tools.Get("web_search"); ok {
+		t.Fatal("web_search must not be registered without a generic search API")
 	}
 }
 

@@ -184,7 +184,7 @@ func (s *SkillCatalogSource) ContributeContext(
 func skillCatalogRemovedContribution() ContextContribution {
 	return ContextContribution{
 		Text: `<system-reminder>
-技能目录已清空：此前发布的技能名单不再有效，不要再引用旧名单中的技能名。如仍需技能，可先用 find_skills 搜索、再用 install_skill 安装，然后重试当前任务。
+技能目录已清空：此前发布的技能名单不再有效，不要再引用旧名单中的技能名，也不得自行搜索或安装技能。
 </system-reminder>`,
 		Meta: protocoltypes.ContextMeta{
 			Kind:   protocoltypes.ContextKindSkillCatalog,
@@ -262,7 +262,7 @@ const (
 
 	skillCatalogUsageHint = "用户点名技能或任务匹配技能描述时，先用 `skill` 工具加载完整指令（name 用目录中的准确技能名）。目录仅含摘要；加载前不得推断或执行技能指令。"
 
-	skillCatalogTruncationNote = "（技能目录超过大小上限，仅显示前一部分；其余技能可用 find_skills 搜索。）"
+	skillCatalogTruncationNote = "（技能目录超过大小上限，仅显示前一部分。）"
 )
 
 var skillCatalogClosingTagRe = regexp.MustCompile(`(?i)</system-reminder>`)

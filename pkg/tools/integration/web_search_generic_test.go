@@ -14,7 +14,6 @@ import (
 func TestWebSearchToolOptionsFromGenericConfig(t *testing.T) {
 	cfg := &config.Config{}
 	cfg.Tools.WebSearch = config.WebSearchConfig{
-		Mode:       "api",
 		APIBase:    "https://search.example.com/api",
 		MaxResults: 7,
 	}
@@ -24,11 +23,6 @@ func TestWebSearchToolOptionsFromGenericConfig(t *testing.T) {
 		t.Fatalf("unexpected custom options: %+v", opts)
 	}
 
-	cfg.Tools.WebSearch.Mode = ""
-	opts = WebSearchToolOptionsFromConfig(cfg)
-	if opts.Provider != "sogou" || !opts.SogouEnabled {
-		t.Fatalf("builtin mode should use sogou, got %+v", opts)
-	}
 }
 
 func TestGenericAPISearchProvider(t *testing.T) {

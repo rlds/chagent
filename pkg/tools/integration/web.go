@@ -1550,20 +1550,18 @@ func WebSearchToolOptionsFromConfig(cfg *config.Config) WebSearchToolOptions {
 	if !search.Enabled {
 		return opts
 	}
-	switch strings.ToLower(strings.TrimSpace(search.Mode)) {
-	case "api":
-		opts.Provider = "custom"
-		opts.CustomEnabled = true
-		opts.CustomAPIBase = strings.TrimSpace(search.APIBase)
-		opts.CustomAPIKey = strings.TrimSpace(search.APIKey.String())
-		opts.CustomMaxResults = search.MaxResults
-	default:
-		// builtin：使用内置已知网站搜索引擎，不依赖外部 API/token。
-		opts.Provider = "sogou"
-		opts.SogouEnabled = true
-		opts.SogouMaxResults = search.MaxResults
+	// web_search 只使用通用搜索 API；不内置任何搜索引擎。
+	// 启用但缺少 API 地址时返回空 options，确保不会回退到任何内置 provider。
+	if strings.TrimSpace(search.APIBase) == "" {
+		return WebSearchToolOptions{}
 	}
-	return opts
+	return WebSearchToolOptions{
+		Provider:         "custom",
+		CustomEnabled:    true,
+		CustomAPIBase:    strings.TrimSpace(search.APIBase),
+		CustomAPIKey:     strings.TrimSpace(search.APIKey.String()),
+		CustomMaxResults: search.MaxResults,
+	}
 }
 
 func WebSearchProviderReady(opts WebSearchToolOptions, name string) bool {

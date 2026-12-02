@@ -240,8 +240,8 @@ Research agent.
 	cfg.Tools.WriteFile.Enabled = true
 	cfg.Tools.ListDir.Enabled = true
 	cfg.Tools.Exec.Enabled = true
-	cfg.Tools.Web.Enabled = true
-	cfg.Tools.Web.DuckDuckGo.Enabled = true
+	cfg.Tools.WebSearch.Enabled = true
+	cfg.Tools.WebSearch.APIBase = "https://search.example.com/api"
 	cfg.Tools.WebFetch.Enabled = true
 	cfg.Tools.Spawn.Enabled = true
 	cfg.Tools.Subagent.Enabled = true
@@ -292,8 +292,8 @@ Research agent.
 		},
 	})
 	cfg.Agents.Defaults.Workspace = mainWorkspace
-	cfg.Tools.Web.Enabled = true
-	cfg.Tools.Web.DuckDuckGo.Enabled = true
+	cfg.Tools.WebSearch.Enabled = true
+	cfg.Tools.WebSearch.APIBase = "https://search.example.com/api"
 
 	al := NewAgentLoop(cfg, bus.NewMessageBus(), &mockRegistryProvider{})
 	defer al.Close()

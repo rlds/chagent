@@ -779,14 +779,10 @@ type WebToolsConfig struct {
 	PrivateHostWhitelist FlexibleStringSlice `yaml:"-" json:"private_host_whitelist,omitempty"`
 }
 
-// WebSearchConfig 定义 web_search 工具本身，而不是某个搜索引擎的私有配置。
-// Mode:
-//   - builtin：使用内置已知网站搜索引擎，不要求外部 API。
-//   - api：使用用户指定的搜索 API 地址与 token。
+// WebSearchConfig 定义 web_search 工具本身：chagent 不内置搜索引擎，
+// 只使用用户显式配置的通用搜索 API 地址与 token。
 type WebSearchConfig struct {
 	ToolConfig
-	Mode       string       `json:"mode,omitempty"       yaml:"mode,omitempty"`
-	Engine     string       `json:"engine,omitempty"     yaml:"engine,omitempty"`
 	APIBase    string       `json:"api_base,omitempty"   yaml:"api_base,omitempty"`
 	APIKey     SecureString `json:"api_key,omitzero"     yaml:"api_key,omitempty"`
 	MaxResults int          `json:"max_results,omitempty" yaml:"max_results,omitempty"`

@@ -149,8 +149,7 @@ func TestLoadConfigGenericWebSearch(t *testing.T) {
   "tools": {
     "web_search": {
       "enabled": true,
-      "mode": "api",
-      "api_base": "https://search.example.com/api",
+        "api_base": "https://search.example.com/api",
       "api_key": "sk-test",
       "max_results": 3
     }
@@ -159,7 +158,7 @@ func TestLoadConfigGenericWebSearch(t *testing.T) {
 	if err != nil {
 		t.Fatalf("LoadConfig() error = %v", err)
 	}
-	if !cfg.Tools.WebSearch.Enabled || cfg.Tools.WebSearch.Mode != "api" || cfg.Tools.WebSearch.APIBase != "https://search.example.com/api" || cfg.Tools.WebSearch.APIKey.String() != "sk-test" || cfg.Tools.WebSearch.MaxResults != 3 {
+	if !cfg.Tools.WebSearch.Enabled || cfg.Tools.WebSearch.APIBase != "https://search.example.com/api" || cfg.Tools.WebSearch.APIKey.String() != "sk-test" || cfg.Tools.WebSearch.MaxResults != 3 {
 		t.Fatalf("unexpected web_search config: %+v", cfg.Tools.WebSearch)
 	}
 }

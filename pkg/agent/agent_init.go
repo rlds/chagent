@@ -6,7 +6,6 @@ import (
 	"context"
 	"fmt"
 	"sync"
-	"time"
 
 	"github.com/rlds/chagent/pkg/agent/interfaces"
 	"github.com/rlds/chagent/pkg/bus"
@@ -16,7 +15,6 @@ import (
 	runtimeevents "github.com/rlds/chagent/pkg/events"
 	"github.com/rlds/chagent/pkg/logger"
 	"github.com/rlds/chagent/pkg/providers"
-	"github.com/rlds/chagent/pkg/skills"
 	"github.com/rlds/chagent/pkg/state"
 	"github.com/rlds/chagent/pkg/tools"
 	dshsubagentctl "github.com/rlds/chagent/pkg/tools/dsh/subagentctl"
@@ -106,7 +104,7 @@ func registerSharedTools(
 			continue
 		}
 
-		if cfg.Tools.IsToolEnabled("web_search") || cfg.Tools.IsToolEnabled("web") {
+		if cfg.Tools.IsToolEnabled("web_search") {
 			searchTool, err := tools.NewWebSearchTool(tools.WebSearchToolOptionsFromConfig(cfg))
 			if err != nil {
 				logger.ErrorCF("agent", "Failed to create web search tool", map[string]any{"error": err.Error()})
@@ -169,26 +167,6 @@ func registerSharedTools(
 				allowReadPaths,
 			)
 			agent.Tools.Register(loadImageTool)
-		}
-
-		// 技能发现与安装工具
-		skills_enabled := cfg.Tools.IsToolEnabled("skills")
-		find_skills_enable := cfg.Tools.IsToolEnabled("find_skills")
-		install_skills_enable := cfg.Tools.IsToolEnabled("install_skill")
-		if skills_enabled && (find_skills_enable || install_skills_enable) {
-			registryMgr := skills.NewRegistryManagerFromToolsConfig(cfg.Tools.Skills)
-
-			if find_skills_enable {
-				searchCache := skills.NewSearchCache(
-					cfg.Tools.Skills.SearchCache.MaxSize,
-					time.Duration(cfg.Tools.Skills.SearchCache.TTLSeconds)*time.Second,
-				)
-				agent.Tools.Register(tools.NewFindSkillsTool(registryMgr, searchCache))
-			}
-
-			if install_skills_enable {
-				agent.Tools.Register(tools.NewInstallSkillTool(registryMgr, agent.Workspace))
-			}
 		}
 
 		// spawn 与 spawn_status 工具共享同一个 SubagentManager。

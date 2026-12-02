@@ -132,7 +132,8 @@ func TestCoverRegisterSharedToolsMatrix(t *testing.T) {
 		apply func(cfg *config.Config)
 	}{
 		{"web_search", func(cfg *config.Config) {
-			cfg.Tools.Web.Enabled = true
+			cfg.Tools.WebSearch.Enabled = true
+			cfg.Tools.WebSearch.APIBase = "https://search.example.com/api"
 			cfg.Tools.Web.PreferNative = false
 		}},
 		{"web_fetch", func(cfg *config.Config) { cfg.Tools.WebFetch.Enabled = true }},
