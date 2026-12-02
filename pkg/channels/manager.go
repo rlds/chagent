@@ -33,11 +33,15 @@ import (
 
 const (
 	defaultChannelQueueSize = 16
-	defaultRateLimit        = 10 // 默认 10 msg/s
-	maxRetries              = 3
-	rateLimitDelay          = 1 * time.Second
-	baseBackoff             = 500 * time.Millisecond
-	maxBackoff              = 8 * time.Second
+	// defaultChannelOverflowSize 是每个渠道的溢流缓冲容量。
+	// worker 队列（16）满时消息进入该缓冲，由渠道专属泵按序转发，
+	// 使全局 dispatcher 不再被单个慢渠道阻塞（T-02/CHA-104）。
+	defaultChannelOverflowSize = 512
+	defaultRateLimit           = 10 // 默认 10 msg/s
+	maxRetries                 = 3
+	rateLimitDelay             = 1 * time.Second
+	baseBackoff                = 500 * time.Millisecond
+	maxBackoff                 = 8 * time.Second
 
 	janitorInterval = 10 * time.Second
 	typingStopTTL   = 5 * time.Minute
@@ -82,6 +86,19 @@ type channelWorker struct {
 	done       chan struct{}
 	mediaDone  chan struct{}
 	limiter    *rate.Limiter
+
+	// overflow/overflowMedia 是该渠道的溢流缓冲：worker 队列满时由全局 dispatcher
+	// 写入，渠道专属泵按序转发到队列；保证单渠道顺序且不阻塞其它渠道。
+	overflow          chan bus.OutboundMessage
+	overflowMedia     chan bus.OutboundMediaMessage
+	overflowDone      chan struct{}
+	overflowMediaDone chan struct{}
+	overflowCancel    context.CancelFunc
+	// overflowStateMu 保护 overflowActive/overflowMediaActive：
+	// 一旦进入溢流模式，后续消息必须继续走溢流通道以保持单渠道顺序。
+	overflowStateMu     sync.Mutex
+	overflowActive      bool
+	overflowMediaActive bool
 }
 
 type Manager struct {
@@ -1192,6 +1209,7 @@ func (m *Manager) StartAll(ctx context.Context) error {
 		// 同名 channel 配置变更时 removed+added 会同时命中；先停止旧 worker，
 		// 避免旧 worker 泄漏，并防止随后 removed 的异步清理删掉新 worker。
 		if oldWorker, ok := m.workers[name]; ok && oldWorker != nil {
+			m.stopWorkerOverflowPumps(oldWorker)
 			close(oldWorker.queue)
 			<-oldWorker.done
 			close(oldWorker.mediaQueue)
@@ -1200,6 +1218,19 @@ func (m *Manager) StartAll(ctx context.Context) error {
 		}
 		w := newChannelWorker(name, channel, channelType)
 		m.workers[name] = w
+		// 溢流泵使用可单独取消的子 context：Reload/Unregister 停止单个 worker 时，
+		// 必须先停泵再关闭队列，避免泵向已关闭队列写入。
+		pumpCtx, pumpCancel := context.WithCancel(dispatchCtx)
+		w.overflowCancel = pumpCancel
+		m.dispatchWG.Add(2)
+		go func() {
+			defer m.dispatchWG.Done()
+			m.runOverflowWorker(pumpCtx, name, w)
+		}()
+		go func() {
+			defer m.dispatchWG.Done()
+			m.runOverflowMediaWorker(pumpCtx, name, w)
+		}()
 		go m.runWorker(dispatchCtx, name, w)
 		go m.runMediaWorker(dispatchCtx, name, w)
 		m.publishChannelEvent(
@@ -1408,12 +1439,16 @@ func newChannelWorker(name string, ch Channel, channelType string) *channelWorke
 	burst := int(math.Max(1, math.Ceil(rateVal/2)))
 
 	return &channelWorker{
-		ch:         ch,
-		queue:      make(chan bus.OutboundMessage, defaultChannelQueueSize),
-		mediaQueue: make(chan bus.OutboundMediaMessage, defaultChannelQueueSize),
-		done:       make(chan struct{}),
-		mediaDone:  make(chan struct{}),
-		limiter:    rate.NewLimiter(rate.Limit(rateVal), burst),
+		ch:                ch,
+		queue:             make(chan bus.OutboundMessage, defaultChannelQueueSize),
+		mediaQueue:        make(chan bus.OutboundMediaMessage, defaultChannelQueueSize),
+		done:              make(chan struct{}),
+		mediaDone:         make(chan struct{}),
+		limiter:           rate.NewLimiter(rate.Limit(rateVal), burst),
+		overflow:          make(chan bus.OutboundMessage, defaultChannelOverflowSize),
+		overflowMedia:     make(chan bus.OutboundMediaMessage, defaultChannelOverflowSize),
+		overflowDone:      make(chan struct{}),
+		overflowMediaDone: make(chan struct{}),
 	}
 }
 
@@ -1587,6 +1622,136 @@ func (m *Manager) sendWithRetry(
 	return nil, false
 }
 
+// stopWorkerOverflowPumps 停止单个 worker 的溢流泵并等待退出。
+// 必须在 close(queue) 之前调用，避免泵向已关闭的队列写入。
+func (m *Manager) stopWorkerOverflowPumps(w *channelWorker) {
+	if w == nil {
+		return
+	}
+	if w.overflowCancel != nil {
+		w.overflowCancel()
+	}
+	<-w.overflowDone
+	<-w.overflowMediaDone
+}
+
+// runOverflowWorker 是该渠道的溢流泵：把溢流缓冲中的消息按序转发到 worker 队列。
+// 只有该渠道自己的泵会阻塞（当前渠道慢），不会影响全局 dispatcher 及其它渠道。
+func (m *Manager) runOverflowWorker(ctx context.Context, name string, w *channelWorker) {
+	defer close(w.overflowDone)
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case msg := <-w.overflow:
+			select {
+			case w.queue <- msg:
+			case <-ctx.Done():
+				return
+			}
+			if len(w.overflow) == 0 {
+				w.overflowStateMu.Lock()
+				w.overflowActive = false
+				w.overflowStateMu.Unlock()
+			}
+		}
+	}
+}
+
+// runOverflowMediaWorker 是媒体消息的溢流泵，语义同 runOverflowWorker。
+func (m *Manager) runOverflowMediaWorker(ctx context.Context, name string, w *channelWorker) {
+	defer close(w.overflowMediaDone)
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case msg := <-w.overflowMedia:
+			select {
+			case w.mediaQueue <- msg:
+			case <-ctx.Done():
+				return
+			}
+			if len(w.overflowMedia) == 0 {
+				w.overflowStateMu.Lock()
+				w.overflowMediaActive = false
+				w.overflowStateMu.Unlock()
+			}
+		}
+	}
+}
+
+// enqueueOutbound 把出站消息投递给指定渠道，保证单个慢渠道不阻塞全局：
+//  1. 未进入溢流模式时优先直投 worker 队列（保持原有低延迟路径）；
+//  2. 队列满则转入该渠道的溢流缓冲，保证后续消息继续按序排队；
+//  3. 溢流缓冲也满时丢弃并上报失败事件，绝不在全局 dispatcher 上阻塞。
+func (m *Manager) enqueueOutbound(ctx context.Context, w *channelWorker, msg bus.OutboundMessage) bool {
+	w.overflowStateMu.Lock()
+	active := w.overflowActive
+	w.overflowStateMu.Unlock()
+
+	if !active {
+		select {
+		case w.queue <- msg:
+			m.publishOutboundQueued(outboundMessageChannel(msg), msg)
+			return true
+		default:
+		}
+		w.overflowStateMu.Lock()
+		w.overflowActive = true
+		w.overflowStateMu.Unlock()
+	}
+
+	channel := outboundMessageChannel(msg)
+	select {
+	case w.overflow <- msg:
+		m.publishOutboundQueued(channel, msg)
+		return true
+	case <-ctx.Done():
+		return false
+	default:
+		logger.WarnCF("channels", "Outbound queue overflow, dropping message (channel worker too slow)", map[string]any{
+			"channel": channel,
+			"chat_id": outboundMessageChatID(msg),
+		})
+		m.publishOutboundFailed(channel, msg, ErrOutboundQueueOverflow, false)
+		return true
+	}
+}
+
+// enqueueOutboundMedia 语义同 enqueueOutbound，作用于媒体消息通道。
+func (m *Manager) enqueueOutboundMedia(ctx context.Context, w *channelWorker, msg bus.OutboundMediaMessage) bool {
+	w.overflowStateMu.Lock()
+	active := w.overflowMediaActive
+	w.overflowStateMu.Unlock()
+
+	if !active {
+		select {
+		case w.mediaQueue <- msg:
+			m.publishOutboundMediaQueued(outboundMediaChannel(msg), msg)
+			return true
+		default:
+		}
+		w.overflowStateMu.Lock()
+		w.overflowMediaActive = true
+		w.overflowStateMu.Unlock()
+	}
+
+	channel := outboundMediaChannel(msg)
+	select {
+	case w.overflowMedia <- msg:
+		m.publishOutboundMediaQueued(channel, msg)
+		return true
+	case <-ctx.Done():
+		return false
+	default:
+		logger.WarnCF("channels", "Outbound media queue overflow, dropping message (channel worker too slow)", map[string]any{
+			"channel": channel,
+		})
+		m.publishOutboundMediaFailed(channel, msg, ErrOutboundQueueOverflow)
+		return true
+	}
+}
+
 func dispatchLoop[M any](
 	ctx context.Context,
 	m *Manager,
@@ -1642,15 +1807,7 @@ func (m *Manager) dispatchOutbound(ctx context.Context) {
 		ctx, m,
 		m.bus.OutboundChan(),
 		func(msg bus.OutboundMessage) string { return outboundMessageChannel(msg) },
-		func(ctx context.Context, w *channelWorker, msg bus.OutboundMessage) bool {
-			select {
-			case w.queue <- msg:
-				m.publishOutboundQueued(outboundMessageChannel(msg), msg)
-				return true
-			case <-ctx.Done():
-				return false
-			}
-		},
+		m.enqueueOutbound,
 		"Outbound dispatcher started",
 		"Outbound dispatcher stopped",
 		"Unknown channel for outbound message",
@@ -1663,15 +1820,7 @@ func (m *Manager) dispatchOutboundMedia(ctx context.Context) {
 		ctx, m,
 		m.bus.OutboundMediaChan(),
 		func(msg bus.OutboundMediaMessage) string { return outboundMediaChannel(msg) },
-		func(ctx context.Context, w *channelWorker, msg bus.OutboundMediaMessage) bool {
-			select {
-			case w.mediaQueue <- msg:
-				m.publishOutboundMediaQueued(outboundMediaChannel(msg), msg)
-				return true
-			case <-ctx.Done():
-				return false
-			}
-		},
+		m.enqueueOutboundMedia,
 		"Outbound media dispatcher started",
 		"Outbound media dispatcher stopped",
 		"Unknown channel for outbound media message",
@@ -1948,6 +2097,19 @@ func (m *Manager) Reload(ctx context.Context, cfg *config.Config) error {
 		}
 		w := newChannelWorker(name, channel, channelType)
 		m.workers[name] = w
+		// 溢流泵使用可单独取消的子 context：Reload/Unregister 停止单个 worker 时，
+		// 必须先停泵再关闭队列，避免泵向已关闭队列写入。
+		pumpCtx, pumpCancel := context.WithCancel(dispatchCtx)
+		w.overflowCancel = pumpCancel
+		m.dispatchWG.Add(2)
+		go func() {
+			defer m.dispatchWG.Done()
+			m.runOverflowWorker(pumpCtx, name, w)
+		}()
+		go func() {
+			defer m.dispatchWG.Done()
+			m.runOverflowMediaWorker(pumpCtx, name, w)
+		}()
 		go m.runWorker(dispatchCtx, name, w)
 		go m.runMediaWorker(dispatchCtx, name, w)
 		m.publishChannelEvent(
@@ -2004,6 +2166,7 @@ func (m *Manager) unregisterChannelIfCurrent(name string, expected Channel) {
 		m.unregisterChannelHTTPHandler(name, current)
 	}
 	if w, ok := m.workers[name]; ok && w != nil {
+		m.stopWorkerOverflowPumps(w)
 		close(w.queue)
 		<-w.done
 		close(w.mediaQueue)
@@ -2020,6 +2183,7 @@ func (m *Manager) UnregisterChannel(name string) {
 		m.unregisterChannelHTTPHandler(name, ch)
 	}
 	if w, ok := m.workers[name]; ok && w != nil {
+		m.stopWorkerOverflowPumps(w)
 		close(w.queue)
 		<-w.done
 		close(w.mediaQueue)

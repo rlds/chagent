@@ -18,4 +18,9 @@ var (
 	// ErrSendFailed 表示永久性失败（例如无效的 chat ID、非 429 的 4xx）。
 	// Manager 不会重试。
 	ErrSendFailed = errors.New("send failed")
+
+	// ErrOutboundQueueOverflow 表示该 channel 的发送队列与溢流缓冲都已满，
+	// 消息被丢弃以避免全局 dispatcher 被单个慢渠道阻塞（T-02/CHA-104）。
+	// 这是有界背压策略：慢渠道只影响自身，不拖垮其它渠道。
+	ErrOutboundQueueOverflow = errors.New("outbound queue overflow")
 )
