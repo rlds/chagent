@@ -256,28 +256,32 @@ func (cs *CronService) checkJobs() {
 
 	// 在锁外异步执行任务：调度循环不再被单个任务阻塞，
 	// 并发度由 jobSem 限制，单任务超时由 invokeJob 控制。
+	stopChan := cs.stopChan
 	for _, jobID := range dueJobIDs {
-		cs.startJobAsync(jobID)
+		cs.startJobAsync(jobID, stopChan)
 	}
 }
 
 // startJobAsync 受控地异步执行一个到期任务：
 //   - 通过 jobSem 限制全局并发；
 //   - 顶层 recover 兜底，任何 panic 都不会传播到调度循环。
-func (cs *CronService) startJobAsync(jobID string) {
+func (cs *CronService) startJobAsync(jobID string, stop <-chan struct{}) {
 	sem := cs.jobSem
-	if sem != nil {
-		select {
-		case sem <- struct{}{}:
-		case <-cs.stopChan:
-			// 服务停止中，任务留待下次启动后重新计算 next run。
-			return
-		}
-	}
 	cs.jobWG.Add(1)
 	go func() {
 		defer cs.jobWG.Done()
+		// 并发槽在 goroutine 内获取：调度循环本身不被阻塞，
+		// 即使同一时刻大量任务到期也只排队，不影响下一轮调度。
 		if sem != nil {
+			select {
+			case sem <- struct{}{}:
+			case <-stop:
+				// 服务停止中，任务留待下次启动后重新计算 next run。
+				return
+			case <-time.After(time.Minute):
+				log.Printf("[cron] job %s 等待并发槽超时，跳过本轮", jobID)
+				return
+			}
 			defer func() { <-sem }()
 		}
 		defer func() {

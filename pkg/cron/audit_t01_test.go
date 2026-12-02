@@ -157,14 +157,16 @@ func TestAuditT01ConcurrencyLimit(t *testing.T) {
 	}
 	defer cs.Stop()
 
-	at := time.Now().Add(50 * time.Millisecond).UnixMilli()
+	// 预留足够余量：AddJob 逐个调用，若 at 太近，慢机器上后续任务会因 at 已过期而
+	// 得不到 next run（computeNextRun 对过期 at 返回 nil），导致用例时序性失败。
+	at := time.Now().Add(2 * time.Second).UnixMilli()
 	for _, name := range []string{"j1", "j2", "j3", "j4", "j5", "j6"} {
 		if _, err := cs.AddJob(name, CronSchedule{Kind: "at", AtMS: &at}, "m", "", ""); err != nil {
 			t.Fatalf("AddJob %s: %v", name, err)
 		}
 	}
 
-	deadline := time.Now().Add(10 * time.Second)
+	deadline := time.Now().Add(20 * time.Second)
 	for executed.Load() < 6 {
 		if time.Now().After(deadline) {
 			t.Fatalf("任务未全部执行：executed=%d", executed.Load())
