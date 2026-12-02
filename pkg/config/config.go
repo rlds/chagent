@@ -779,6 +779,19 @@ type WebToolsConfig struct {
 	PrivateHostWhitelist FlexibleStringSlice `yaml:"-" json:"private_host_whitelist,omitempty"`
 }
 
+// WebSearchConfig 定义 web_search 工具本身，而不是某个搜索引擎的私有配置。
+// Mode:
+//   - builtin：使用内置已知网站搜索引擎，不要求外部 API。
+//   - api：使用用户指定的搜索 API 地址与 token。
+type WebSearchConfig struct {
+	ToolConfig
+	Mode       string       `json:"mode,omitempty"       yaml:"mode,omitempty"`
+	Engine     string       `json:"engine,omitempty"     yaml:"engine,omitempty"`
+	APIBase    string       `json:"api_base,omitempty"   yaml:"api_base,omitempty"`
+	APIKey     SecureString `json:"api_key,omitzero"     yaml:"api_key,omitempty"`
+	MaxResults int          `json:"max_results,omitempty" yaml:"max_results,omitempty"`
+}
+
 type CronToolsConfig struct {
 	ToolConfig `envPrefix:"CHAGENT_TOOLS_CRON_"`
 	// 0 表示不设超时。
@@ -898,30 +911,33 @@ type ToolsConfig struct {
 	// FilterMinLength 是执行过滤所需的最小内容长度。
 	// 出于性能考虑，短于该长度的内容将原样返回。
 	// 默认：8
-	FilterMinLength int                `json:"filter_min_length" yaml:"-"`
-	Web             WebToolsConfig     `json:"web"               yaml:"web,omitempty"`
-	Cron            CronToolsConfig    `json:"cron"              yaml:"-"`
-	Exec            ExecConfig         `json:"exec"              yaml:"-"`
-	Skills          SkillsToolsConfig  `json:"skills"            yaml:"skills,omitempty"`
-	MediaCleanup    MediaCleanupConfig `json:"media_cleanup"     yaml:"-"`
-	MCP             MCPConfig          `json:"mcp"               yaml:"-"`
-	AppendFile      ToolConfig         `json:"append_file"       yaml:"-"`
-	EditFile        ToolConfig         `json:"edit_file"         yaml:"-"`
-	FindSkills      ToolConfig         `json:"find_skills"       yaml:"-"`
-	InstallSkill    ToolConfig         `json:"install_skill"     yaml:"-"`
-	ListDir         ToolConfig         `json:"list_dir"          yaml:"-"`
-	LoadImage       ToolConfig         `json:"load_image"        yaml:"-"`
-	Message         MessageToolsConfig `json:"message"           yaml:"-"`
-	ReadFile        ReadFileToolConfig `json:"read_file"         yaml:"-"`
-	SendFile        ToolConfig         `json:"send_file"         yaml:"-"`
-	Spawn           ToolConfig         `json:"spawn"             yaml:"-"`
-	SpawnStatus     ToolConfig         `json:"spawn_status"      yaml:"-"`
-	Subagent        ToolConfig         `json:"subagent"          yaml:"-"`
-	Task            ToolConfig         `json:"task"              yaml:"-"`
-	Todo            ToolConfig         `json:"todo"              yaml:"-"`
-	SkillLoad       ToolConfig         `json:"skill_load"        yaml:"-"`
-	WebFetch        ToolConfig         `json:"web_fetch"         yaml:"-"`
-	WriteFile       ToolConfig         `json:"write_file"        yaml:"-"`
+	FilterMinLength int            `json:"filter_min_length" yaml:"-"`
+	Web             WebToolsConfig `json:"web"               yaml:"web,omitempty"`
+	// WebSearch 是 web_search 工具的独立配置：启用开关与搜索后端解耦。
+	// Mode=builtin 使用内置已知搜索引擎；Mode=api 使用自定义搜索 API。
+	WebSearch    WebSearchConfig    `json:"web_search"        yaml:"web_search,omitempty"`
+	Cron         CronToolsConfig    `json:"cron"              yaml:"-"`
+	Exec         ExecConfig         `json:"exec"              yaml:"-"`
+	Skills       SkillsToolsConfig  `json:"skills"            yaml:"skills,omitempty"`
+	MediaCleanup MediaCleanupConfig `json:"media_cleanup"     yaml:"-"`
+	MCP          MCPConfig          `json:"mcp"               yaml:"-"`
+	AppendFile   ToolConfig         `json:"append_file"       yaml:"-"`
+	EditFile     ToolConfig         `json:"edit_file"         yaml:"-"`
+	FindSkills   ToolConfig         `json:"find_skills"       yaml:"-"`
+	InstallSkill ToolConfig         `json:"install_skill"     yaml:"-"`
+	ListDir      ToolConfig         `json:"list_dir"          yaml:"-"`
+	LoadImage    ToolConfig         `json:"load_image"        yaml:"-"`
+	Message      MessageToolsConfig `json:"message"           yaml:"-"`
+	ReadFile     ReadFileToolConfig `json:"read_file"         yaml:"-"`
+	SendFile     ToolConfig         `json:"send_file"         yaml:"-"`
+	Spawn        ToolConfig         `json:"spawn"             yaml:"-"`
+	SpawnStatus  ToolConfig         `json:"spawn_status"      yaml:"-"`
+	Subagent     ToolConfig         `json:"subagent"          yaml:"-"`
+	Task         ToolConfig         `json:"task"              yaml:"-"`
+	Todo         ToolConfig         `json:"todo"              yaml:"-"`
+	SkillLoad    ToolConfig         `json:"skill_load"        yaml:"-"`
+	WebFetch     ToolConfig         `json:"web_fetch"         yaml:"-"`
+	WriteFile    ToolConfig         `json:"write_file"        yaml:"-"`
 	// Reaction 控制消息表情回应工具；未配置时禁用（严格按配置列表启用工具）。
 	Reaction ToolConfig `json:"reaction" yaml:"-"`
 	// DSH 是独立的 DSH 工具组（glob/grep、jobs、MCP 资源、
@@ -1491,6 +1507,8 @@ func expandMultiKeyModels(models []*ModelConfig) []*ModelConfig {
 
 func (t *ToolsConfig) IsToolEnabled(name string) bool {
 	switch name {
+	case "web_search":
+		return t.WebSearch.Enabled
 	case "web":
 		return t.Web.Enabled
 	case "cron":

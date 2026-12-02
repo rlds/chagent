@@ -106,7 +106,7 @@ func registerSharedTools(
 			continue
 		}
 
-		if cfg.Tools.IsToolEnabled("web") {
+		if cfg.Tools.IsToolEnabled("web_search") || cfg.Tools.IsToolEnabled("web") {
 			searchTool, err := tools.NewWebSearchTool(tools.WebSearchToolOptionsFromConfig(cfg))
 			if err != nil {
 				logger.ErrorCF("agent", "Failed to create web search tool", map[string]any{"error": err.Error()})

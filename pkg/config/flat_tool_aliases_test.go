@@ -62,7 +62,7 @@ func TestLoadConfigFlatToolAliases(t *testing.T) {
 	if cfg.Tools.DSH.IsMCPResourcesEnabled() {
 		t.Fatal("MCP resources group should be disabled when read_mcp_resource is false")
 	}
-	if cfg.Tools.Web.Enabled {
+	if cfg.Tools.WebSearch.Enabled {
 		t.Fatal("web search should be disabled by tools.web_search.enabled=false")
 	}
 	if cfg.Tools.Task.Enabled {
@@ -140,5 +140,26 @@ func TestLoadConfigUnknownFlatToolStillRejected(t *testing.T) {
 	}
 	if !strings.Contains(err.Error(), "tools.not_a_real_tool") {
 		t.Fatalf("error should name the unknown field, got %q", err.Error())
+	}
+}
+
+func TestLoadConfigGenericWebSearch(t *testing.T) {
+	cfg, err := loadConfigForTest(t, `{
+  "version": 2,
+  "tools": {
+    "web_search": {
+      "enabled": true,
+      "mode": "api",
+      "api_base": "https://search.example.com/api",
+      "api_key": "sk-test",
+      "max_results": 3
+    }
+  }
+}`)
+	if err != nil {
+		t.Fatalf("LoadConfig() error = %v", err)
+	}
+	if !cfg.Tools.WebSearch.Enabled || cfg.Tools.WebSearch.Mode != "api" || cfg.Tools.WebSearch.APIBase != "https://search.example.com/api" || cfg.Tools.WebSearch.APIKey.String() != "sk-test" || cfg.Tools.WebSearch.MaxResults != 3 {
+		t.Fatalf("unexpected web_search config: %+v", cfg.Tools.WebSearch)
 	}
 }

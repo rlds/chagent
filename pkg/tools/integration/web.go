@@ -13,6 +13,7 @@ import (
 	"net/http"
 	"net/url"
 	"regexp"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"time"
@@ -1478,8 +1479,6 @@ type WebSearchToolOptions struct {
 	KagiEnabled           bool
 	SogouMaxResults       int
 	SogouEnabled          bool
-	DuckDuckGoMaxResults  int
-	DuckDuckGoEnabled     bool
 	GeminiAPIKey          string
 	GeminiModel           string
 	GeminiMaxResults      int
@@ -1499,11 +1498,17 @@ type WebSearchToolOptions struct {
 	BaiduSearchBaseURL    string
 	BaiduSearchMaxResults int
 	BaiduSearchEnabled    bool
+	DuckDuckGoMaxResults  int
+	DuckDuckGoEnabled     bool
+	CustomAPIBase         string
+	CustomAPIKey          string
+	CustomMaxResults      int
+	CustomEnabled         bool
 	Proxy                 string
 }
 
 func WebSearchToolOptionsFromConfig(cfg *config.Config) WebSearchToolOptions {
-	return WebSearchToolOptions{
+	opts := WebSearchToolOptions{
 		Provider:              cfg.Tools.Web.Provider,
 		BraveAPIKeys:          cfg.Tools.Web.Brave.APIKeys.Values(),
 		BraveMaxResults:       cfg.Tools.Web.Brave.MaxResults,
@@ -1518,8 +1523,6 @@ func WebSearchToolOptionsFromConfig(cfg *config.Config) WebSearchToolOptions {
 		KagiEnabled:           cfg.Tools.Web.Kagi.Enabled,
 		SogouMaxResults:       cfg.Tools.Web.Sogou.MaxResults,
 		SogouEnabled:          cfg.Tools.Web.Sogou.Enabled,
-		DuckDuckGoMaxResults:  cfg.Tools.Web.DuckDuckGo.MaxResults,
-		DuckDuckGoEnabled:     cfg.Tools.Web.DuckDuckGo.Enabled,
 		GeminiAPIKey:          cfg.Tools.Web.Gemini.APIKey.String(),
 		GeminiModel:           cfg.Tools.Web.Gemini.Model,
 		GeminiMaxResults:      cfg.Tools.Web.Gemini.MaxResults,
@@ -1539,8 +1542,28 @@ func WebSearchToolOptionsFromConfig(cfg *config.Config) WebSearchToolOptions {
 		BaiduSearchBaseURL:    cfg.Tools.Web.BaiduSearch.BaseURL,
 		BaiduSearchMaxResults: cfg.Tools.Web.BaiduSearch.MaxResults,
 		BaiduSearchEnabled:    cfg.Tools.Web.BaiduSearch.Enabled,
+		DuckDuckGoMaxResults:  cfg.Tools.Web.DuckDuckGo.MaxResults,
+		DuckDuckGoEnabled:     cfg.Tools.Web.DuckDuckGo.Enabled,
 		Proxy:                 cfg.Tools.Web.Proxy,
 	}
+	search := cfg.Tools.WebSearch
+	if !search.Enabled {
+		return opts
+	}
+	switch strings.ToLower(strings.TrimSpace(search.Mode)) {
+	case "api":
+		opts.Provider = "custom"
+		opts.CustomEnabled = true
+		opts.CustomAPIBase = strings.TrimSpace(search.APIBase)
+		opts.CustomAPIKey = strings.TrimSpace(search.APIKey.String())
+		opts.CustomMaxResults = search.MaxResults
+	default:
+		// builtin：使用内置已知网站搜索引擎，不依赖外部 API/token。
+		opts.Provider = "sogou"
+		opts.SogouEnabled = true
+		opts.SogouMaxResults = search.MaxResults
+	}
+	return opts
 }
 
 func WebSearchProviderReady(opts WebSearchToolOptions, name string) bool {
@@ -1563,6 +1586,7 @@ var (
 		"searxng",
 		"glm_search",
 		"baidu_search",
+		"custom",
 	}
 	autoPrimaryWebSearchProviders  = []string{"perplexity", "brave", "kagi", "searxng", "tavily", "gemini"}
 	autoFallbackWebSearchProviders = []string{"baidu_search", "glm_search"}
@@ -1600,6 +1624,8 @@ func (opts WebSearchToolOptions) providerReady(name string) bool {
 		return opts.GLMSearchEnabled && strings.TrimSpace(opts.GLMSearchAPIKey) != ""
 	case "baidu_search":
 		return opts.BaiduSearchEnabled && strings.TrimSpace(opts.BaiduSearchAPIKey) != ""
+	case "custom":
+		return opts.CustomEnabled && strings.TrimSpace(opts.CustomAPIBase) != ""
 	default:
 		return false
 	}
@@ -1809,6 +1835,23 @@ func (opts WebSearchToolOptions) providerByName(name string) (SearchProvider, in
 			apiKey:  opts.BaiduSearchAPIKey,
 			baseURL: opts.BaiduSearchBaseURL,
 			proxy:   opts.Proxy,
+			client:  client,
+		}, maxResults, nil
+	case "custom":
+		if !opts.providerReady("custom") {
+			return nil, 0, nil
+		}
+		client, err := utils.CreateHTTPClient(opts.Proxy, searchTimeout)
+		if err != nil {
+			return nil, 0, fmt.Errorf("创建自定义搜索 API 的 HTTP client 失败：%w", err)
+		}
+		maxResults := 10
+		if opts.CustomMaxResults > 0 {
+			maxResults = min(opts.CustomMaxResults, 10)
+		}
+		return &GenericAPISearchProvider{
+			apiBase: opts.CustomAPIBase,
+			apiKey:  opts.CustomAPIKey,
 			client:  client,
 		}, maxResults, nil
 	case "glm_search":
@@ -2339,4 +2382,125 @@ func newPrivateHostWhitelist(entries []string) (*utils.PrivateHostWhitelist, err
 
 func isPrivateOrRestrictedIP(ip net.IP) bool {
 	return utils.IsPrivateOrRestrictedIP(ip)
+}
+
+// GenericAPISearchProvider 使用用户显式配置的搜索 API：
+// GET {api_base}?q=<query>&count=<n>，可选 Authorization: Bearer <token>。
+// 响应支持 results/data/items 数组，条目字段支持 title/url/link/snippet/description/content。
+type GenericAPISearchProvider struct {
+	apiBase string
+	apiKey  string
+	client  *http.Client
+}
+
+func (p *GenericAPISearchProvider) Search(ctx context.Context, query string, count int, _ string) (string, error) {
+	base := strings.TrimSpace(p.apiBase)
+	parsed, err := url.Parse(base)
+	if err != nil || (parsed.Scheme != "http" && parsed.Scheme != "https") || parsed.Host == "" {
+		return "", fmt.Errorf("搜索 API 地址无效")
+	}
+	if count <= 0 || count > 10 {
+		count = 10
+	}
+	values := parsed.Query()
+	values.Set("q", query)
+	values.Set("count", strconv.Itoa(count))
+	parsed.RawQuery = values.Encode()
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, parsed.String(), nil)
+	if err != nil {
+		return "", fmt.Errorf("创建搜索 API 请求失败：%w", err)
+	}
+	req.Header.Set("Accept", "application/json")
+	if strings.TrimSpace(p.apiKey) != "" {
+		req.Header.Set("Authorization", "Bearer "+strings.TrimSpace(p.apiKey))
+	}
+	resp, err := p.client.Do(req)
+	if err != nil {
+		return "", fmt.Errorf("请求搜索 API 失败：%w", err)
+	}
+	defer resp.Body.Close()
+	body, err := io.ReadAll(io.LimitReader(resp.Body, 2<<20))
+	if err != nil {
+		return "", fmt.Errorf("读取搜索 API 响应失败：%w", err)
+	}
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return "", fmt.Errorf("搜索 API 返回 HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(body)))
+	}
+	var payload any
+	if err := json.Unmarshal(body, &payload); err != nil {
+		return "", fmt.Errorf("搜索 API 响应不是合法 JSON：%w", err)
+	}
+	items := genericSearchItems(payload)
+	if len(items) == 0 {
+		return fmt.Sprintf("未找到结果：%s", query), nil
+	}
+	if len(items) > count {
+		items = items[:count]
+	}
+	var lines []string
+	lines = append(lines, fmt.Sprintf("搜索结果：%s（来源：自定义搜索 API）", query))
+	for i, item := range items {
+		title := item["title"]
+		if strings.TrimSpace(title) == "" {
+			title = item["url"]
+		}
+		if strings.TrimSpace(title) == "" {
+			continue
+		}
+		lines = append(lines, fmt.Sprintf("%d. %s", i+1, title))
+		if u := strings.TrimSpace(item["url"]); u != "" {
+			lines = append(lines, "   "+u)
+		}
+		if snippet := strings.TrimSpace(firstNonEmpty(item["snippet"], item["description"], item["content"])); snippet != "" {
+			lines = append(lines, "   "+snippet)
+		}
+	}
+	if len(lines) == 1 {
+		return fmt.Sprintf("未找到结果：%s", query), nil
+	}
+	return strings.Join(lines, "\n"), nil
+}
+
+func genericSearchItems(payload any) []map[string]string {
+	var list []any
+	switch value := payload.(type) {
+	case []any:
+		list = value
+	case map[string]any:
+		for _, key := range []string{"results", "data", "items"} {
+			if items, ok := value[key].([]any); ok {
+				list = items
+				break
+			}
+		}
+	}
+	items := make([]map[string]string, 0, len(list))
+	for _, raw := range list {
+		entry, ok := raw.(map[string]any)
+		if !ok {
+			continue
+		}
+		item := map[string]string{}
+		for _, key := range []string{"title", "url", "link", "snippet", "description", "content"} {
+			if text, ok := entry[key].(string); ok {
+				item[key] = text
+			}
+		}
+		if item["url"] == "" {
+			item["url"] = item["link"]
+		}
+		if item["title"] != "" || item["url"] != "" {
+			items = append(items, item)
+		}
+	}
+	return items
+}
+
+func firstNonEmpty(values ...string) string {
+	for _, value := range values {
+		if strings.TrimSpace(value) != "" {
+			return value
+		}
+	}
+	return ""
 }
