@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"sort"
 	"strings"
 	"sync/atomic"
 	"time"
@@ -290,6 +291,43 @@ func (s *SessionConfig) ApplyDmScope() {
 	case "global":
 		s.Dimensions = nil
 	}
+}
+
+// validDmScopes 是 session.dm_scope 的合法取值集合。
+// 与 ApplyDmScope 的 switch 分支严格保持一致；新增取值必须同时更新两处。
+var validDmScopes = map[string]struct{}{
+	"per-channel-peer": {},
+	"per-channel":      {},
+	"per-peer":         {},
+	"global":           {},
+}
+
+// ValidateDmScope 校验 session.dm_scope：空值合法（由 Dimensions 或默认行为决定），
+// 非空值必须是已知取值，否则返回错误。
+//
+// 背景（审计 CHA-105）：过去非法值会被 ApplyDmScope 静默忽略，Dimensions 保持为空，
+// 会话隔离退化为 agent 级，导致不同用户/渠道的上下文串扰且无任何报错。
+// 现在改为加载/保存时 fail-fast，错误信息列出合法取值。
+func (s *SessionConfig) ValidateDmScope() error {
+	if s == nil {
+		return nil
+	}
+	value := strings.TrimSpace(s.DmScope)
+	if value == "" {
+		return nil
+	}
+	if _, ok := validDmScopes[value]; ok {
+		return nil
+	}
+	valid := make([]string, 0, len(validDmScopes))
+	for k := range validDmScopes {
+		valid = append(valid, k)
+	}
+	sort.Strings(valid)
+	return fmt.Errorf(
+		"session.dm_scope=%q 非法，可选值：%s",
+		s.DmScope, strings.Join(valid, "、"),
+	)
 }
 
 // DeriveDmScope 在 DmScope 为空时根据 Dimensions 设置 DmScope。
@@ -1147,6 +1185,9 @@ func LoadConfig(path string) (*Config, error) {
 	}
 	inferDefaultProvider(cfg)
 
+	if err = cfg.Session.ValidateDmScope(); err != nil {
+		return nil, err
+	}
 	cfg.Session.ApplyDmScope()
 	cfg.Session.DeriveDmScope()
 
@@ -1185,6 +1226,10 @@ func toNameIndex(list []*ModelConfig) []string {
 }
 
 func SaveConfig(path string, cfg *Config) error {
+	// 保存前拒绝非法 session.dm_scope，避免把静默降级配置写入磁盘。
+	if err := cfg.Session.ValidateDmScope(); err != nil {
+		return err
+	}
 	if cfg.Version < CurrentVersion {
 		cfg.Version = CurrentVersion
 	}

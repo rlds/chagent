@@ -33,17 +33,26 @@ func TestAuditCHA105DmScopeKnownValues(t *testing.T) {
 	}
 }
 
-// TestAuditCHA105UnknownDmScopeShouldNotSilentlyDropDimensions 暴露 CHA-105：
-// 非法 dm_scope 被静默忽略，Dimensions 为空 → 会话隔离退化为 agent 级。
-// 生产代码未修复前以 Skip 记录期望，保证测试套件整体绿。
-func TestAuditCHA105UnknownDmScopeShouldNotSilentlyDropDimensions(t *testing.T) {
-	s := &SessionConfig{DmScope: "per_channel"} // 常见拼写错误：下划线
-	s.ApplyDmScope()
-	if len(s.Dimensions) == 0 {
-		t.Skip("CHA-105: 非法 dm_scope 未被拒绝且 Dimensions 保持为空，会话隔离降级为 agent 级（见报告）")
+// TestAuditCHA105UnknownDmScopeRejected 覆盖 CHA-105 修复（T-05）：
+// 非法 dm_scope 必须在校验期被拒绝，不得静默降级为 agent 级会话隔离。
+func TestAuditCHA105UnknownDmScopeRejected(t *testing.T) {
+	for _, bad := range []string{"per_channel", "perChannel", "agent", "peer"} {
+		s := &SessionConfig{DmScope: bad}
+		if err := s.ValidateDmScope(); err == nil {
+			t.Fatalf("ValidateDmScope(%q) = nil，期望报错", bad)
+		}
 	}
-	if len(s.Dimensions) != 1 || s.Dimensions[0] != "chat" {
-		t.Fatalf("非法 dm_scope 被解释为 %v，期望被拒绝或明确报错", s.Dimensions)
+
+	// 空值合法：交由 Dimensions 或默认行为决定。
+	if err := (&SessionConfig{}).ValidateDmScope(); err != nil {
+		t.Fatalf("空 dm_scope 不应报错: %v", err)
+	}
+
+	// 四个合法取值必须通过。
+	for _, good := range []string{"per-channel-peer", "per-channel", "per-peer", "global"} {
+		if err := (&SessionConfig{DmScope: good}).ValidateDmScope(); err != nil {
+			t.Fatalf("ValidateDmScope(%q) 报错: %v", good, err)
+		}
 	}
 }
 
