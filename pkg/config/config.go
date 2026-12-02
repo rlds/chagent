@@ -1556,6 +1556,7 @@ func (t *ToolsConfig) IsToolEnabled(name string) bool {
 	case "reaction":
 		return t.Reaction.Enabled
 	default:
-		return true
+		// 未在外部配置中显式声明的工具一律禁止，避免隐式启用。
+		return false
 	}
 }

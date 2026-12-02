@@ -66,8 +66,8 @@ func TestCoverageIsToolEnabled(t *testing.T) {
 			t.Fatalf("IsToolEnabled(%q) = false, want true", name)
 		}
 	}
-	if !tools.IsToolEnabled("unknown-tool") {
-		t.Fatal("unknown tool should default enabled")
+	if tools.IsToolEnabled("unknown-tool") {
+		t.Fatal("unknown tool must default disabled")
 	}
 
 	off := &ToolsConfig{}
