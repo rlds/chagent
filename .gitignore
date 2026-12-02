@@ -70,3 +70,5 @@ __pycache__/
 # local root binaries
 /chagent
 .gomodcache/
+
+./cp.sh
