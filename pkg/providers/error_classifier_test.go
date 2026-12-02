@@ -498,3 +498,57 @@ func TestIsImageSizeError(t *testing.T) {
 		t.Error("should not match normal error")
 	}
 }
+
+// T-10 / CHA-008 回归：状态码只从明确上下文提取，正文数字不得被当成状态码。
+func TestAuditT10ExtractHTTPStatusContextOnly(t *testing.T) {
+	positive := []struct {
+		msg  string
+		want int
+	}{
+		{"status: 429 rate limited", 429},
+		{"status 401 unauthorized", 401},
+		{"status_code=503", 503},
+		{"http/1.1 502 bad gateway", 502},
+		{"error 429", 429},
+		{"error code: 400", 400},
+		{"unexpected status code 502", 502},
+		{`{"status": 500, "message":"boom"}`, 500},
+		{`{"code":"429"}`, 429},
+		{"500", 500},
+	}
+	for _, tt := range positive {
+		if got := extractHTTPStatus(tt.msg); got != tt.want {
+			t.Errorf("extractHTTPStatus(%q) = %d, want %d", tt.msg, got, tt.want)
+		}
+	}
+
+	// 负例：正文/参数里的三位数不得被当作状态码。
+	negative := []string{
+		`{"usage":{"total_tokens":500,"prompt_tokens":429}}`,
+		"max_tokens=500 exceeds the model limit",
+		"requested 512 tokens but 300 remain",
+		"模型返回了 429 个字符",
+		"random number 12345",
+		"temperature 0.7, top_p 0.9, seed 500",
+	}
+	for _, msg := range negative {
+		if got := extractHTTPStatus(msg); got != 0 {
+			t.Errorf("extractHTTPStatus(%q) = %d，正文数字不应被识别为状态码", msg, got)
+		}
+	}
+}
+
+// TestAuditT10BodyNumberDoesNotTriggerFailover 正文数字不应导致 500/429 误分类。
+func TestAuditT10BodyNumberDoesNotTriggerFailover(t *testing.T) {
+	// total_tokens=500 属于正常参数/用量信息，不能触发 timeout 分类（500 属 transient）。
+	fe := ClassifyError(errors.New(`{"usage":{"total_tokens":500}}`), "prov", "m")
+	if fe != nil && fe.Reason == FailoverTimeout && fe.Status == 500 {
+		t.Fatalf("正文数字 500 被误判为 HTTP 500 并触发 timeout failover: %+v", fe)
+	}
+
+	// 真实状态码上下文仍应正确分类。
+	fe = ClassifyError(errors.New("status: 429 too many requests"), "prov", "m")
+	if fe == nil || fe.Reason != FailoverRateLimit || fe.Status != 429 {
+		t.Fatalf("status: 429 应为限流分类，实际 %+v", fe)
+	}
+}

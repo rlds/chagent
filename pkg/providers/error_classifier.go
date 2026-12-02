@@ -10,11 +10,27 @@ import (
 	"syscall"
 )
 
-// Go HTTP 错误消息中的常见模式
+// httpStatusPatterns 只在“明确的状态码上下文”中提取三位数（CHA-008）。
+//
+// 旧实现含无条件模式 `\b([3-5]\d{2})\b`，会把消息正文里的任意三位数
+// （如 max_tokens=500、token 计数 429）误判为 HTTP 状态码，导致错误被错误分类
+// 并触发不该发生的 failover/重试。现在只匹配带 status/status_code/HTTP 关键字、
+// JSON 字段、或“整条消息就是一个状态码”的形式。
 var httpStatusPatterns = []*regexp.Regexp{
-	regexp.MustCompile(`status[:\s]+(\d{3})`),
-	regexp.MustCompile(`http[/\s]+\d*\.?\d*\s+(\d{3})`),
-	regexp.MustCompile(`\b([3-5]\d{2})\b`),
+	// status: 429 / status=503 / "status": 429 / "status_code": 500
+	regexp.MustCompile(`(?i)\bstatus(?:_?code)?(?:\s+code)?\s*"?\s*(?:[:=]\s*)?"?(\d{3})\b`),
+	// http/1.1 502 / http 429
+	regexp.MustCompile(`(?i)\bhttp[/\s]+\d*\.?\d*\s+(\d{3})\b`),
+	// error 429 / error code: 400 / response code=503
+	regexp.MustCompile(`(?i)\b(?:error|response)\s*(?:code)?\s*[:=]?\s*(\d{3})\b`),
+	// 显式 code: 500（避免把 token/code 变量名误判，要求 code 前后是分隔符）
+	regexp.MustCompile(`(?i)\bcode\s*[:=]\s*(\d{3})\b`),
+	// JSON 形式："code": 429 / "code":"500"（provider 常见错误体）
+	regexp.MustCompile(`(?i)"(?:code|status|status_code)"\s*:\s*"?(\d{3})\b`),
+	// unexpected status code 502 / returned status 500
+	regexp.MustCompile(`(?i)\b(?:unexpected|returned)\s+(?:http\s+)?status(?:\s+code)?\s*[:=]?\s*(\d{3})\b`),
+	// 整条消息就是一个状态码（如 "429" / " 500 "）
+	regexp.MustCompile(`^\s*(\d{3})\s*$`),
 }
 
 // errorPattern 定义用于错误分类的单个模式（字符串或正则表达式）。
