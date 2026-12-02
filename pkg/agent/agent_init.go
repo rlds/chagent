@@ -5,6 +5,7 @@ package agent
 import (
 	"context"
 	"fmt"
+	"strings"
 	"sync"
 
 	"github.com/rlds/chagent/pkg/agent/interfaces"
@@ -105,8 +106,11 @@ func registerSharedTools(
 		}
 
 		if cfg.Tools.IsToolEnabled("web_search") {
-			searchTool, err := tools.NewWebSearchTool(tools.WebSearchToolOptionsFromConfig(cfg))
-			if err != nil {
+			searchOpts := tools.WebSearchToolOptionsFromConfig(cfg)
+			if strings.TrimSpace(searchOpts.CustomAPIBase) == "" {
+				logger.ErrorCF("agent", "web_search enabled without api_base; tool not registered",
+					map[string]any{"agent_id": agentID})
+			} else if searchTool, err := tools.NewWebSearchTool(searchOpts); err != nil {
 				logger.ErrorCF("agent", "Failed to create web search tool", map[string]any{"error": err.Error()})
 			} else if searchTool != nil {
 				agent.Tools.Register(searchTool)
