@@ -284,9 +284,17 @@ func TestCronService_ExecutionFlow(t *testing.T) {
 	}
 
 	// check that the job is removed after execution (DeleteAfterRun = true)
-	status := cs.Status()
-	if status["jobs"].(int) != 0 {
-		t.Errorf("Job should be deleted after run, got count: %v", status["jobs"])
+	// 注：任务执行为受控异步（T-01），状态回写可能略晚于回调返回，这里做有界等待。
+	deadline := time.Now().Add(3 * time.Second)
+	for {
+		if cs.Status()["jobs"].(int) == 0 {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Errorf("Job should be deleted after run, got count: %v", cs.Status()["jobs"])
+			break
+		}
+		time.Sleep(20 * time.Millisecond)
 	}
 }
 

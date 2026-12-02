@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"log"
 	"os"
+	"runtime/debug"
 	"sync"
 	"time"
 
@@ -68,6 +69,15 @@ type CronStore struct {
 
 type JobHandler func(job *CronJob) (string, error)
 
+// 任务执行默认参数：单个任务超时与全局并发上限。
+// 超时用于避免单个任务永久占用并发槽；panic 由执行包装器隔离，
+// 保证调度循环不会因用户回调崩溃而停摆（审计 CHA-103）。
+const (
+	defaultJobTimeout    = 5 * time.Minute
+	defaultMaxConcurrent = 4
+	stopWaitMax          = 5 * time.Second
+)
+
 type CronService struct {
 	storePath string
 	store     *CronStore
@@ -77,14 +87,23 @@ type CronService struct {
 	stopChan  chan struct{}
 	wakeChan  chan struct{}
 	gronx     *gronx.Gronx
+
+	// jobTimeout 是单个任务回调的最长等待时间；超时只记录失败，不阻塞调度循环。
+	jobTimeout time.Duration
+	// jobSem 限制并发执行的任务数，避免同一时刻爆发大量任务。
+	jobSem chan struct{}
+	// jobWG 用于 Stop 时有界等待在途任务。
+	jobWG sync.WaitGroup
 }
 
 func NewCronService(storePath string, onJob JobHandler) *CronService {
 	cs := &CronService{
-		storePath: storePath,
-		onJob:     onJob,
-		gronx:     gronx.New(),
-		wakeChan:  make(chan struct{}),
+		storePath:  storePath,
+		onJob:      onJob,
+		gronx:      gronx.New(),
+		wakeChan:   make(chan struct{}),
+		jobTimeout: defaultJobTimeout,
+		jobSem:     make(chan struct{}, defaultMaxConcurrent),
 	}
 	// 创建时初始化并加载存储
 	cs.loadStore()
@@ -112,6 +131,12 @@ func (cs *CronService) Start() error {
 	if cs.wakeChan == nil {
 		cs.wakeChan = make(chan struct{})
 	}
+	if cs.jobSem == nil {
+		cs.jobSem = make(chan struct{}, defaultMaxConcurrent)
+	}
+	if cs.jobTimeout <= 0 {
+		cs.jobTimeout = defaultJobTimeout
+	}
 	cs.running = true
 	go cs.runLoop(cs.stopChan)
 
@@ -120,16 +145,29 @@ func (cs *CronService) Start() error {
 
 func (cs *CronService) Stop() {
 	cs.mu.Lock()
-	defer cs.mu.Unlock()
-
 	if !cs.running {
+		cs.mu.Unlock()
 		return
 	}
-
 	cs.running = false
-	if cs.stopChan != nil {
-		close(cs.stopChan)
-		cs.stopChan = nil
+	stopChan := cs.stopChan
+	cs.stopChan = nil
+	cs.mu.Unlock()
+
+	if stopChan != nil {
+		close(stopChan)
+	}
+
+	// 有界等待在途任务，避免 Stop 永久阻塞调用方（任务自身可能仍在超时窗口内）。
+	done := make(chan struct{})
+	go func() {
+		cs.jobWG.Wait()
+		close(done)
+	}()
+	select {
+	case <-done:
+	case <-time.After(stopWaitMax):
+		log.Printf("[cron] Stop 等待在途任务超过 %s，继续退出", stopWaitMax)
 	}
 }
 
@@ -216,9 +254,81 @@ func (cs *CronService) checkJobs() {
 
 	cs.mu.Unlock()
 
-	// 在锁外执行任务。
+	// 在锁外异步执行任务：调度循环不再被单个任务阻塞，
+	// 并发度由 jobSem 限制，单任务超时由 invokeJob 控制。
 	for _, jobID := range dueJobIDs {
+		cs.startJobAsync(jobID)
+	}
+}
+
+// startJobAsync 受控地异步执行一个到期任务：
+//   - 通过 jobSem 限制全局并发；
+//   - 顶层 recover 兜底，任何 panic 都不会传播到调度循环。
+func (cs *CronService) startJobAsync(jobID string) {
+	sem := cs.jobSem
+	if sem != nil {
+		select {
+		case sem <- struct{}{}:
+		case <-cs.stopChan:
+			// 服务停止中，任务留待下次启动后重新计算 next run。
+			return
+		}
+	}
+	cs.jobWG.Add(1)
+	go func() {
+		defer cs.jobWG.Done()
+		if sem != nil {
+			defer func() { <-sem }()
+		}
+		defer func() {
+			if r := recover(); r != nil {
+				log.Printf("[cron] ✗ job %s panic 被隔离: %v\n%s", jobID, r, debug.Stack())
+			}
+		}()
 		cs.executeJobByID(jobID)
+	}()
+}
+
+// invokeJob 调用用户回调，隔离 panic 并施加单任务超时。
+// 超时无法强制终止回调（JobHandler 无 context），但会立即返回失败并释放并发槽，
+// 保证调度循环与其它任务不受影响。
+func (cs *CronService) invokeJob(job *CronJob) (string, error) {
+	if cs.onJob == nil {
+		return "", nil
+	}
+
+	type result struct {
+		out string
+		err error
+		pan any
+	}
+	done := make(chan result, 1)
+	go func() {
+		var r result
+		defer func() {
+			if p := recover(); p != nil {
+				r.pan = p
+			}
+			done <- r
+		}()
+		r.out, r.err = cs.onJob(job)
+	}()
+
+	timeout := cs.jobTimeout
+	if timeout <= 0 {
+		timeout = defaultJobTimeout
+	}
+	timer := time.NewTimer(timeout)
+	defer timer.Stop()
+
+	select {
+	case r := <-done:
+		if r.pan != nil {
+			return "", fmt.Errorf("job panic: %v", r.pan)
+		}
+		return r.out, r.err
+	case <-timer.C:
+		return "", fmt.Errorf("job timeout after %s", timeout)
 	}
 }
 
@@ -246,10 +356,7 @@ func (cs *CronService) executeJobByID(jobID string) {
 	log.Printf("[cron] ▶ executing job '%s' (id: %s, schedule: %s, channel: %s)",
 		callbackJob.Name, jobID, callbackJob.Schedule.Kind, callbackJob.Payload.Channel)
 
-	var err error
-	if cs.onJob != nil {
-		_, err = cs.onJob(callbackJob)
-	}
+	_, err := cs.invokeJob(callbackJob)
 
 	execDuration := time.Now().UnixMilli() - startTime
 
