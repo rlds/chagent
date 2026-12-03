@@ -73,6 +73,49 @@ func main() {
 		fmt.Fprintln(os.Stderr, "写入契约失败:", err)
 		os.Exit(1)
 	}
-	fmt.Printf("已生成工具键契约: group_keys=%d flat_keys=%d\n  %s\n",
-		len(contract.GroupKeys), len(contract.FlatKeys), out)
+	// 两前端常量由同一契约生成，禁止手写第二份工具键表（T-26）。
+	webConst := filepath.Join(*root, "web/src/constants/toolsContract.ts")
+	if err := os.MkdirAll(filepath.Dir(webConst), 0o755); err == nil {
+		_ = os.WriteFile(webConst, []byte(buildTS(contract)), 0o644)
+	}
+	moleConst := filepath.Join(*root, "mole/src/utils/toolsContract.js")
+	if err := os.MkdirAll(filepath.Dir(moleConst), 0o755); err == nil {
+		_ = os.WriteFile(moleConst, []byte(buildJS(contract)), 0o644)
+	}
+	fmt.Printf("已生成工具键契约: group_keys=%d flat_keys=%d\n  %s\n  %s\n  %s\n",
+		len(contract.GroupKeys), len(contract.FlatKeys), out, webConst, moleConst)
+}
+
+// buildTS 生成 Web 可直接 import 的工具键契约常量。
+func buildTS(c toolsContract) string {
+	var b strings.Builder
+	b.WriteString("/**\n * chagent 工具键契约（由 chagent/cmd/gen-tools-contract 生成，禁止手改）。\n")
+	b.WriteString(" * 权威来源：chagent/pkg/config（ToolsConfig + FlatToolAliases）。\n */\n\n")
+	b.WriteString("export const TOOL_GROUP_KEYS: readonly string[] = [\n")
+	for _, k := range c.GroupKeys {
+		fmt.Fprintf(&b, "  %q,\n", k)
+	}
+	b.WriteString("]\n\nexport const TOOL_FLAT_KEYS: readonly string[] = [\n")
+	for _, k := range c.FlatKeys {
+		fmt.Fprintf(&b, "  %q,\n", k)
+	}
+	b.WriteString("]\n")
+	return b.String()
+}
+
+// buildJS 生成 Mole 可直接 import 的工具键契约常量。
+func buildJS(c toolsContract) string {
+	var b strings.Builder
+	b.WriteString("/**\n * chagent 工具键契约（由 chagent/cmd/gen-tools-contract 生成，禁止手改）。\n")
+	b.WriteString(" * 权威来源：chagent/pkg/config（ToolsConfig + FlatToolAliases）。\n */\n\n")
+	b.WriteString("export const TOOL_GROUP_KEYS = [\n")
+	for _, k := range c.GroupKeys {
+		fmt.Fprintf(&b, "  %q,\n", k)
+	}
+	b.WriteString("]\n\nexport const TOOL_FLAT_KEYS = [\n")
+	for _, k := range c.FlatKeys {
+		fmt.Fprintf(&b, "  %q,\n", k)
+	}
+	b.WriteString("]\n")
+	return b.String()
 }
