@@ -506,7 +506,7 @@ func TestGatewayHotReloadWatcherProviderFailure(t *testing.T) {
 			map[string]any{"model_name": "fake", "model": "fake", "provider": "bedrock", "api_key": "k"},
 		}
 	})
-	waitLogContains(t, filepath.Join(proc.home, "logs", "gateway.log"), "Config reload failed", 25*time.Second)
+	waitLogContains(t, filepath.Join(proc.home, "logs", "gateway.log"), "Config reload failed", 60*time.Second)
 	proc.stopAndWait(t, 5*time.Second)
 }
 

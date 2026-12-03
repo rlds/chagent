@@ -205,16 +205,12 @@ func runGateway(
 	if err != nil {
 		return err
 	}
-	// 所有服务（通道 + 共享 HTTP 服务器）均已启动；将健康检查服务器标记为就绪，
-	// 以便 GET /ready 报告 "ready"。健康检查端点挂载在共享的网关多路复用器上，
-	// 因此 Health.Server.Start()（否则会设置此标志）永远不会被调用——
-	// 我们在这里显式翻转该标志。
-	runningServices.HealthServer.SetReady(true)
+	// 所有服务（通道 + 共享 HTTP 服务器）均已启动。**先**完成 /reload 与能力快照
+	// 等依赖装配，**最后**再标记 ready：否则 /ready 可能先返回 ready，而 /reload 仍
+	// 返回 503 "reload not configured"（真实并发重载测试已复现的启动时序竞态）。
 	runningServices.HealthServer.SetCapabilityProvider(func() any {
 		return agentLoop.CapabilitySnapshot(context.Background())
 	})
-	publishGatewayEvent(agentLoop, runtimeevents.KindGatewayReady, startedAt, nil)
-	closeListeners = false
 
 	// 为 /reload 端点设置手动重载通道
 	manualReloadChan := make(chan struct{}, 1)
@@ -234,6 +230,12 @@ func runGateway(
 	}
 	runningServices.HealthServer.SetReloadFunc(reloadTrigger)
 	agentLoop.SetReloadFunc(reloadTrigger)
+
+	// 健康检查服务器就绪标志：Health.Server.Start() 不会在该共享多路复用模式下调用，
+	// 这里在所有依赖就绪后显式翻转。
+	runningServices.HealthServer.SetReady(true)
+	publishGatewayEvent(agentLoop, runtimeevents.KindGatewayReady, startedAt, nil)
+	closeListeners = false
 
 	for _, bindHost := range listenResult.BindHosts {
 		fmt.Printf("✓ Gateway started on %s\n", net.JoinHostPort(bindHost, strconv.Itoa(listenPort)))
