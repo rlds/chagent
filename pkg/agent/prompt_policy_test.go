@@ -30,6 +30,9 @@ const (
 	p21StaleRule       = "创建超过 7 天"
 	p22MemoryHeader    = "## 记忆维护"
 	p22MemoryCore      = "只保留跨会话仍然成立的核心内容"
+	p22MemoryNoIDs     = "任务/告警/请求编号"
+	p22MemoryDailyNote = "每日笔记 memory/YYYYMM/YYYYMMDD.md 只写当天简要过程"
+	p22MemoryNoLimit   = "不设总大小上限"
 	p23RoleHeader      = "## 角色判定与履职"
 	p23RoleSnippet     = "身份/行业不是必判定项"
 	p23DutySnippet     = "职责边界、专业方法"
@@ -145,6 +148,9 @@ func TestTaskAndMemoryPolicyPromptEnabledByDefault(t *testing.T) {
 	assertPromptContains(t, prompt,
 		p22MemoryHeader,
 		p22MemoryCore,
+		p22MemoryNoIDs,
+		p22MemoryDailyNote,
+		p22MemoryNoLimit,
 		"清理记忆后，在最终任务完成输出中说明清理了什么",
 	)
 	// 新策略不再要求先记录任务或检查历史任务。

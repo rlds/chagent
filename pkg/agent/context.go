@@ -211,7 +211,7 @@ func (cb *ContextBuilder) getIdentity(includeToolUseRule bool, allowedTools []st
 		)
 		memoryRule := "**记忆** - 把值得记住的用户事实保存到工作区的 memory/MEMORY.md。"
 		if fileToolsAvailable {
-			memoryRule = "**记忆** - 只把跨会话仍然成立的核心内容保存到 memory/MEMORY.md；历史过程、临时状态与已恢复的异常不写入，已有堆积按记忆维护策略清理。"
+			memoryRule = "**记忆** - 只把跨会话仍然成立的核心内容保存到 memory/MEMORY.md；任务/告警/请求编号、日期时间线、单次过程、临时状态、已完成叙述、已恢复异常与实际密钥不写入；每日笔记只写简要过程，长期结论才进 MEMORY.md。"
 		}
 		rules = append(rules, memoryRule)
 	}
