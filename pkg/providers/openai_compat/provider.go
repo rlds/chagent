@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/rlds/chagent/pkg/logger"
@@ -42,6 +43,9 @@ type Provider struct {
 	extraBody      map[string]any // 要注入请求体的附加字段
 	customHeaders  map[string]string
 	userAgent      string
+	// responseBodyIdleTimeout 是非流式响应体在“收到首字节之后”的读空闲超时。
+	// 首字节之前不设超时，避免上游在生成阶段迟迟不发送响应体时误杀正常请求。
+	responseBodyIdleTimeout time.Duration
 }
 
 type Option func(*Provider)
@@ -49,6 +53,12 @@ type Option func(*Provider)
 const (
 	defaultRequestTimeout           = common.DefaultRequestTimeout
 	defaultStreamingReadIdleTimeout = 5 * time.Minute
+	// defaultResponseBodyIdleTimeout 只约束非流式响应“首字节之后”的读取间隔。
+	// 正常非流式响应体应在首字节后很快到达；30 秒无数据说明链路已异常。
+	defaultResponseBodyIdleTimeout = 30 * time.Second
+	// slowLLMRequestThreshold 超过该耗时记录告警，便于定位“模型已返回但 Agent 未继续”的问题。
+	slowLLMRequestThreshold = 15 * time.Second
+	llmRequestWatchdogEvery = 15 * time.Second
 )
 
 var stripModelPrefixProviders = map[string]struct{}{
@@ -91,6 +101,14 @@ func WithRequestTimeout(timeout time.Duration) Option {
 	}
 }
 
+// WithResponseBodyIdleTimeout 设置非流式响应体在首字节之后的读空闲超时。
+// timeout <= 0 表示关闭该保护。
+func WithResponseBodyIdleTimeout(timeout time.Duration) Option {
+	return func(p *Provider) {
+		p.responseBodyIdleTimeout = timeout
+	}
+}
+
 func WithExtraBody(extraBody map[string]any) Option {
 	return func(p *Provider) {
 		p.extraBody = extraBody
@@ -111,9 +129,10 @@ func WithProviderName(providerName string) Option {
 
 func NewProvider(apiKey, apiBase, proxy string, opts ...Option) *Provider {
 	p := &Provider{
-		apiKey:     apiKey,
-		apiBase:    strings.TrimRight(apiBase, "/"),
-		httpClient: common.NewHTTPClient(proxy),
+		apiKey:                  apiKey,
+		apiBase:                 strings.TrimRight(apiBase, "/"),
+		httpClient:              common.NewHTTPClient(proxy),
+		responseBodyIdleTimeout: defaultResponseBodyIdleTimeout,
 	}
 
 	for _, opt := range opts {
@@ -468,6 +487,13 @@ func (p *Provider) Chat(
 		return nil, fmt.Errorf("API base not configured")
 	}
 
+	start := time.Now()
+	phase := &atomic.Int32{}
+	phase.Store(int32(llmPhaseRequestBuild))
+	watchDone := make(chan struct{})
+	defer close(watchDone)
+	go watchLLMRequest(model, start, phase, watchDone)
+
 	requestBody := p.buildRequestBody(messages, tools, model, options)
 
 	jsonData, err := json.Marshal(requestBody)
@@ -489,17 +515,43 @@ func (p *Provider) Chat(
 	}
 	p.applyCustomHeaders(req)
 
+	phase.Store(int32(llmPhaseRequestSent))
 	resp, err := p.httpClient.Do(req)
 	if err != nil {
+		if elapsed := time.Since(start); elapsed >= slowLLMRequestThreshold {
+			logSlowLLMRequest(model, "request_sent", elapsed, err)
+		}
 		return nil, fmt.Errorf("failed to send request: %w", err)
 	}
 	defer resp.Body.Close()
+	phase.Store(int32(llmPhaseResponseHeaders))
 
 	if resp.StatusCode != http.StatusOK {
 		return nil, common.HandleErrorResponse(resp, p.apiBase)
 	}
 
-	return common.ReadAndParseResponse(resp, p.apiBase)
+	// 非流式响应体：首字节前不设超时，避免误杀上游长生成；
+	// 首字节后若长时间无新数据，关闭连接让 read 立即失败，避免 turn 静默卡住。
+	if p.responseBodyIdleTimeout > 0 {
+		resp.Body = newResponseBodyIdleTimeoutBody(resp.Body, p.responseBodyIdleTimeout, func() {
+			logger.WarnCF("provider.openai_compat", "LLM response body idle timeout", map[string]any{
+				"model":      model,
+				"phase":      "response_body",
+				"elapsed":    time.Since(start).String(),
+				"idle_limit": p.responseBodyIdleTimeout.String(),
+			})
+		})
+	}
+	phase.Store(int32(llmPhaseResponseBody))
+	out, err := common.ReadAndParseResponse(resp, p.apiBase)
+	phase.Store(int32(llmPhaseDone))
+	if elapsed := time.Since(start); elapsed >= slowLLMRequestThreshold {
+		logSlowLLMRequest(model, "done", elapsed, err)
+	}
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
 }
 
 // ChatStream 通过 OpenAI 兼容的 SSE 实现流式输出（stream: true）。

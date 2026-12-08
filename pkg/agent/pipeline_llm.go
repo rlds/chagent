@@ -677,9 +677,26 @@ func (p *Pipeline) CallLLM(
 	}
 	exec.messages = append(exec.messages, assistantMsg)
 	if !ts.opts.NoHistory {
+		persistStart := time.Now()
 		ts.agent.Sessions.AddFullMessage(ts.sessionKey, assistantMsg)
+		if elapsed := time.Since(persistStart); elapsed >= time.Second {
+			logger.WarnCF("agent", "Slow assistant session persist", map[string]any{
+				"agent_id":   ts.agent.ID,
+				"session":    ts.sessionKey,
+				"elapsed":    elapsed.String(),
+				"tool_calls": len(assistantMsg.ToolCalls),
+			})
+		}
 		ts.recordPersistedMessage(assistantMsg)
+		ingestStart := time.Now()
 		ts.ingestMessage(turnCtx, al, assistantMsg)
+		if elapsed := time.Since(ingestStart); elapsed >= time.Second {
+			logger.WarnCF("agent", "Slow context ingest", map[string]any{
+				"agent_id": ts.agent.ID,
+				"session":  ts.sessionKey,
+				"elapsed":  elapsed.String(),
+			})
+		}
 	}
 	if shouldPublishPicoToolCallInterim {
 		al.publishPicoToolCallInterim(
