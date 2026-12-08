@@ -208,12 +208,22 @@ func toolFeedbackExplanationForToolCall(
 	return explanation
 }
 
+// toolFeedbackFallbackMaxRunes 限制“模型未给出解释时回退到用户消息”的长度。
+// 若直接把长用户消息整段塞进 assistant tool_calls 消息，下一轮模型会把
+// 这段重复内容当成新的任务指令，容易产生“没有可用工具/无法执行”的误判。
+const toolFeedbackFallbackMaxRunes = 256
+
 func toolFeedbackExplanationFromMessages(messages []providers.Message) string {
 	explanation := latestUserContent(messages)
-	if explanation != "" {
-		return utils.ToolFeedbackContinuationHint + ": " + explanation
+	if explanation == "" {
+		return ""
 	}
-	return ""
+	// 长任务内容不复制进 assistant 消息：否则下一轮模型会同时看到
+	// user 原文和 assistant 的重复内容，容易误判为新的指令集。
+	if len([]rune(explanation)) > toolFeedbackFallbackMaxRunes {
+		return utils.ToolFeedbackContinuationHint
+	}
+	return utils.ToolFeedbackContinuationHint + ": " + explanation
 }
 
 func toolFeedbackArgsPreview(args map[string]any, maxLen int) string {

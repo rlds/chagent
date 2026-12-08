@@ -55,6 +55,8 @@ const (
 	// 仅在文件工具可写时注入，避免要求模型写入无法访问的文件。
 	memoryHygienePrompt = `## 记忆维护
 
+以下规则仅约束 memory 文件的写入与维护，不改变任务执行、工具调用和必要的执行说明。
+
 - memory/MEMORY.md 只保留跨会话仍然成立的核心内容：用户身份与长期偏好、稳定约定、关键决策与结论、可复用判据与参数。
 - 不写入：任务/告警/请求编号（TASK-、alarm-、request_id、record/execution ID）、具体日期与时间线、单次排查或执行过程、已完成任务的长篇叙述、临时状态、待办与进度、已恢复的异常、实际密钥/凭据。
 - 每日笔记 memory/YYYYMM/YYYYMMDD.md 只写当天简要过程与待跟进项，不写完整任务报告；长期结论提炼进 MEMORY.md，过程明细留在任务结果或 memory/experiences/。

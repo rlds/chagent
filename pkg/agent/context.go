@@ -209,9 +209,9 @@ func (cb *ContextBuilder) getIdentity(includeToolUseRule bool, allowedTools []st
 		rules = append(rules,
 			"**工具使用** - 执行操作必须调用对应工具并检查返回；选择与任务能力匹配的专用工具，按 schema 传参，不用 shell 替代文件读写/搜索工具；失败先读错误并校验参数、路径、权限，按错误类型有限重试；无工具结果不得声称成功。",
 		)
-		memoryRule := "**记忆** - 把值得记住的用户事实保存到工作区的 memory/MEMORY.md。"
+		memoryRule := "**记忆**（仅约束 memory 文件写入） - 把值得记住的用户事实保存到工作区的 memory/MEMORY.md。"
 		if fileToolsAvailable {
-			memoryRule = "**记忆** - 只把跨会话仍然成立的核心内容保存到 memory/MEMORY.md；任务/告警/请求编号、日期时间线、单次过程、临时状态、已完成叙述、已恢复异常与实际密钥不写入；每日笔记只写简要过程，长期结论才进 MEMORY.md。"
+			memoryRule = "**记忆**（仅约束 memory 文件写入） - 只把跨会话仍然成立的核心内容保存到 memory/MEMORY.md；任务/告警/请求编号、日期时间线、单次过程、临时状态、已完成叙述、已恢复异常与实际密钥不写入；每日笔记只写简要过程，长期结论才进 MEMORY.md。"
 		}
 		rules = append(rules, memoryRule)
 	}
