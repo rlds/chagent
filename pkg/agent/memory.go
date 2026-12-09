@@ -57,7 +57,6 @@ type MemoryStore struct {
 	memoryFile string
 	topicsDir  string
 	expDir     string
-	v2         bool
 
 	searchCount    atomic.Int64
 	searchHits     atomic.Int64
@@ -76,7 +75,6 @@ func NewMemoryStore(workspace string) *MemoryStore {
 		memoryFile: filepath.Join(memoryDir, memoryIndexFile),
 		topicsDir:  filepath.Join(memoryDir, memoryTopicsDir),
 		expDir:     filepath.Join(memoryDir, memoryExperiences),
-		v2:         memoryV2EnabledFromEnv(),
 	}
 	_ = os.MkdirAll(ms.topicsDir, 0o755)
 	_ = os.MkdirAll(ms.expDir, 0o755)
@@ -106,8 +104,6 @@ func (ms *MemoryStore) Stats() MemoryStats {
 		InjectedBytes:  ms.injectedBytes.Load(),
 	}
 }
-
-func (ms *MemoryStore) V2Enabled() bool { return ms == nil || ms.v2 }
 
 func (ms *MemoryStore) IndexPath() string      { return ms.memoryFile }
 func (ms *MemoryStore) TopicsDir() string      { return ms.topicsDir }
@@ -337,29 +333,7 @@ func (ms *MemoryStore) Search(query string, tags []string, typ string, limit int
 // GetMemoryContext 返回供 prompt 使用的记忆上下文。
 // 不再注入全文：索引有预算，事实按需由 memory_search 获取。
 func (ms *MemoryStore) GetMemoryContext() string {
-	if ms != nil && !ms.v2 {
-		// 灰度回滚：CHAGENT_MEMORY_V2=0 时恢复旧行为（全文 + 最近 3 天）。
-		longTerm := ms.ReadLongTerm()
-		recent := ms.GetRecentDailyNotes(3)
-		if longTerm == "" && recent == "" {
-			return ""
-		}
-		var legacy strings.Builder
-		if longTerm != "" {
-			legacy.WriteString("## 长期记忆\n\n")
-			legacy.WriteString(longTerm)
-		}
-		if recent != "" {
-			if longTerm != "" {
-				legacy.WriteString("\n\n---\n\n")
-			}
-			legacy.WriteString("## 最近日记\n\n")
-			legacy.WriteString(recent)
-		}
-		result := legacy.String()
-		ms.injectedBytes.Store(int64(len(result)))
-		return result
-	}
+
 	index := truncateMemoryText(ms.LoadIndex(), memoryIndexInject)
 	recent := truncateMemoryText(ms.GetRecentDailyNotes(1), memoryRecentInject)
 
@@ -543,9 +517,6 @@ func containsCJK(runes []rune) bool {
 // 它不是 memory_search 的替代，而是让常见任务无需额外 tool 调用即可看到
 // 最相关的少量事实；总字节由调用方预算限制。
 func (ms *MemoryStore) RelevantContext(query string, limit, maxBytes int) string {
-	if ms != nil && !ms.v2 {
-		return ""
-	}
 	if strings.TrimSpace(query) == "" || limit <= 0 {
 		return ""
 	}
@@ -565,13 +536,4 @@ func (ms *MemoryStore) RelevantContext(query string, limit, maxBytes int) string
 		}
 	}
 	return truncateMemoryText(sb.String(), maxBytes)
-}
-
-func memoryV2EnabledFromEnv() bool {
-	switch strings.ToLower(strings.TrimSpace(os.Getenv("CHAGENT_MEMORY_V2"))) {
-	case "0", "false", "off", "no":
-		return false
-	default:
-		return true
-	}
 }

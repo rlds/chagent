@@ -194,7 +194,7 @@ memory/history 归档不属于任务完成条件，不得因此继续运行。
 
 ## 9. 版本与灰度
 
-- `memory_v2.enabled=false` 默认关闭；
+- 记忆工具与索引默认开启，不增加开关或配置；
 - 先灰度 `Troubleshooting`；
 - 指标：注入字节、检索命中、Python memory 编辑次数、任务时长、冲突数；
 - 回滚：关闭开关 + 恢复 `MEMORY.md.bak`；

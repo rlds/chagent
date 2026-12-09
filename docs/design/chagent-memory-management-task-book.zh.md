@@ -442,11 +442,11 @@ go build ./...
 
 ## 11. T8：灰度与回滚
 
-1. 先用 `memory_v2.enabled=false` 默认关闭；
+1. 记忆工具与新索引**默认开启**，不增加开关或配置；
 2. 单 Agent 灰度（如 `Troubleshooting`）；
 3. 观察 24h：任务时长、memory 字节、Python exec 数、冲突数；
 4. 异常回滚：
-   - 关闭开关；
+   - 回滚 chagent 二进制；
    - 恢复 `MEMORY.md.bak`；
    - 保留新 topic 文件不删除，供人工检查。
 5. 全量开启条件：

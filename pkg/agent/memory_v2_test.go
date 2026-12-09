@@ -258,20 +258,3 @@ Progressing=false means not progressing.
 		t.Fatalf("messages do not contain relevant memory: %#v", messages)
 	}
 }
-
-func TestMemoryV2EnvToggleRollback(t *testing.T) {
-	t.Setenv("CHAGENT_MEMORY_V2", "0")
-	workspace := t.TempDir()
-	store := NewMemoryStore(workspace)
-	if store.V2Enabled() {
-		t.Fatal("v2 should be disabled")
-	}
-	writeMemoryFile(t, store.IndexPath(), "legacy full memory content")
-	got := store.GetMemoryContext()
-	if !strings.Contains(got, "legacy full memory content") {
-		t.Fatalf("legacy context = %q", got)
-	}
-	if store.RelevantContext("legacy", 3, 1024) != "" {
-		t.Fatal("relevant context should be disabled in legacy mode")
-	}
-}

@@ -124,12 +124,10 @@ func NewAgentInstance(
 		}
 		// JSON/MCP 结果的结构化只读查询；避免 Agent 为解析结果反复编写 Python。
 		toolsRegistry.Register(tools.NewJSONQueryTool(workspace, readRestrict, allowReadPaths))
-		// 专用记忆工具：索引/事实检索与 section 级编辑，禁止 Agent 用 exec/python 改 memory。
-		toolsRegistry.Register(NewMemorySearchTool(memoryStore))
-		if cfg.Tools.IsToolEnabled("write_file") || cfg.Tools.IsToolEnabled("edit_file") {
-			toolsRegistry.Register(NewMemoryEditTool(memoryStore))
-		}
 	}
+	// 记忆工具默认开启，不依赖额外开关或配置。
+	toolsRegistry.Register(NewMemorySearchTool(memoryStore))
+	toolsRegistry.Register(NewMemoryEditTool(memoryStore))
 	if cfg.Tools.IsToolEnabled("write_file") {
 		toolsRegistry.Register(tools.NewWriteFileTool(workspace, restrict, allowWritePaths))
 	}
