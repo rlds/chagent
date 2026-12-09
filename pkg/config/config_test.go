@@ -1979,7 +1979,7 @@ func testChannelsConfigWithTokens() ChannelsConfig {
 	return channels
 }
 
-func TestLoadConfig_LegacyCronFieldIgnored(t *testing.T) {
+func TestLoadConfig_UnknownCronFieldIgnored(t *testing.T) {
 	dir := t.TempDir()
 	configPath := filepath.Join(dir, "config.json")
 	if err := os.WriteFile(configPath, []byte(`{"version":2,"tools":{"cron":{"enabled":true,"exec_timeout_minutes":5,"allow_command":true}}}`), 0o600); err != nil {
