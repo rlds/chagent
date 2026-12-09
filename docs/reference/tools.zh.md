@@ -7,7 +7,7 @@
 
 工具是否可用由 `config.json` 的 `tools.<name>.enabled` 决定；**不写 tools 时使用默认值**。
 编译进二进制的工具按默认/显式开关注册；MCP 工具在配置 server 后自动发现并注册。
-默认配置加载内置工具；定时任务已迁移到 Server，chagent 不再注册本地 `cron` 工具。
+默认配置加载 **33 个内置工具**；定时任务已迁移到 Server，chagent 不再注册本地 `cron` 工具。
 
 ## 工具/技能选择优先级（强制）
 
@@ -33,21 +33,22 @@
 | 文件 | `list_dir` | 列目录。 |
 | 文件搜索 | `glob` | 按通配符查找文件，返回 workspace 相对路径（DSH 工具组）。 |
 | 文件搜索 | `grep` | 按正则搜索文件内容，返回 `path:line: text`（DSH 工具组）。 |
-| Shell | `exec` | 执行 shell；默认禁止危险模式、60s 超时；支持 `background=true` 后台会话。 |
+| Shell | `exec` | 执行 shell；默认启用，无 channel 开关；禁止危险模式、60s 超时；支持 `background=true` 后台会话。 |
+| 结构化查询 | `json_query` | 读取 JSON 文件并按路径查询；默认启用，支持跳过前置文本。 |
+| 记忆 | `memory_search` / `memory_edit` | 记忆检索与按 section 写入；默认启用。 |
 | 后台任务 | `job_run` / `job_list` / `job_output` / `job_kill` | 后台进程组、输出读取、列表与终止（DSH jobs 子组）。 |
 | 任务 | `task_get` / `task_update` | 读取/推进 durable TaskState（目标、阶段、轮次、待办、证据、阻塞）。 |
 | 任务 | `todo_write` | 更新任务待办清单（写入 TaskState）。 |
 | 目标 | `create_goal` / `get_goal` / `update_goal` | durable goal 文件（`state/goals/*.json`，DSH goal 子组）。 |
 | 技能 | `skill` | 按技能名加载完整指令（渐进披露）。 |
-| 技能 | `find_skills` / `install_skill` | 搜索/安装技能（需要 `tools.skills.enabled`）。 |
 | 会话 | `session_search` / `session_trace` | 检索/追踪已持久化会话 JSONL（DSH session_query 子组）。 |
 | 子代理 | `spawn` | 派生后台 subagent 任务（异步）。 |
 | 子代理 | `subagent` | 同步执行 subagent 任务并返回结果。 |
 | 子代理控制 | `list_agents` / `wait_agent` / `interrupt_agent` | 列举/等待/中断 spawn 产生的任务（需要 subagent 启用）。 |
-| 消息 | `message` | 向当前 pico 会话发送文本/媒体。 |
+| 消息 | `message` | 向当前 pico 会话发送文本或本地媒体附件；媒体附件默认启用。 |
 | 消息 | `send_file` | 发送本地文件。 |
 | 图片 | `load_image` | 加载本地图片或服务端通用直链给视觉模型；用户消息中的 `[图片N]` 已自动加载，无需重复调用。 |
-| Web | `web_search` / `web_fetch` | 网络搜索/抓取（默认启用，受 `tools.web` 配置影响）。 |
+| Web | `web_fetch` | 抓取外部网页；默认启用；`web_search` 默认不注册。 |
 
 ### 用户消息附件约定
 
@@ -60,7 +61,6 @@
 - `reaction`（表情回应）和 `spawn_status`（旧版子代理状态）**默认关闭**；需要时显式启用。
 - `delegate` 只在 **配置了多个 agent** 时自动注册；扁平开关 `tools.delegate.enabled=false` 可关闭。
 - `spawn`/`spawn_status` 依赖 `subagent` 同时启用；子代理控制面依赖 `spawn` 或 `subagent` 已启用。
-- `find_skills`/`install_skill` 的启用还依赖 `tools.skills.enabled`。
 
 ## 工具关系与重叠说明
 
@@ -160,6 +160,16 @@ MCP 工具名为 `mcp_<server>_<tool>`。连接成功后还会注册 MCP resourc
 结论：**工作区内不需要任何外部路径配置**；只有在确实需要访问工作区外文件时，
 才必须显式配置 `allow_read_paths` / `allow_write_paths`（安全敏感，属于必要外部配置）。
 越界访问返回 `access denied: path is outside the workspace`。
+
+## 当前运行约束
+
+- 唯一通道为 pico；工具没有 `allow_remote` 或 channel 开关。
+- 默认工具清单为 33 个；`reaction`、`spawn_status` 默认关闭。
+- `exec` 默认启用，保留工作区路径限制、deny patterns 与 60s 超时。
+- 工作区外的文件读取/写入必须通过 `allow_read_paths` / `allow_write_paths` 显式允许。
+- 未知 `config.json` 字段会被忽略；已知字段类型错误仍会报错。
+- 本地 cron 已移除；定时任务由 Server 的 `cron_jobs` / `cron_runs` 负责。
+- MCP 工具仅在配置 `tools.mcp.servers` 后动态注册。
 
 ## Hook 配置
 

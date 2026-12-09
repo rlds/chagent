@@ -72,7 +72,7 @@ pkg/
   providers/                 通用模型协议（OpenAI 兼容 / Anthropic Messages）
   tools/                     工具注册表与全部工具
   taskstate/ session/ memory/ state/                     任务状态与持久化
-  mcp/ skills/ cron/ heartbeat/ events/ bus/ routing/ …   运行时子系统
+  mcp/ skills/ heartbeat/ events/ bus/ routing/ …   运行时子系统（cron 由 Server 调度）
 scripts/                     构建/E2E/测量/文档检查脚本
 docs/                        中文文档集（本文件在 docs/project/）
 integration/                 仅保留 MCP 集成套件（Docker-backed）

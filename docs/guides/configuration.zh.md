@@ -174,7 +174,6 @@ workspace/
 ├── sessions/          # 会话 JSONL 历史（唯一历史来源）
 ├── memory/            # 长期记忆（MEMORY.md 等）
 ├── state/             # 持久化状态（最近通道等）
-├── cron/              # 定时任务数据
 ├── skills/            # 技能（skills/<name>/SKILL.md）
 ├── .chagent/spill/   # 大工具输出落盘（自动清理）
 ├── AGENTS.md          # 工作区指令（也可用 CLAUDE.md / *.local.md）

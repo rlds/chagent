@@ -54,7 +54,7 @@
 | `web_search`/`web_fetch` | 同名工具 |
 | `skill` | `skill` |
 | `todo_write` | `todo_write` |
-| `schedule_create/list/update/delete` | `cron`（定时任务语义等价） |
+| `schedule_create/list/update/delete` | Server `cron_jobs` / `cron_runs`（chagent 不注册 cron） |
 | `read_image` | `load_image` |
 | `str_replace_editor` | `edit_file` 已覆盖文本替换；结构化 patch 编辑器作为后续可选项 |
 

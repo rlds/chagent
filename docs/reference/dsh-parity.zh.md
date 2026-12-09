@@ -21,8 +21,8 @@
 ## 0. 结论摘要
 
 - **DSH 默认启用约 40 个工具名**（base bundle + standard preset），另有约 20 个可选/实验工具。
-  chagent 当前默认加载 **33 个内置工具**（不含 gateway 注册的 `cron`；含 DSH 11 个常驻工具），
-  外加 `cron`、MCP 动态工具与 MCP resources 三件套；`reaction`/`spawn_status` 默认关闭。
+  chagent 当前默认加载 **33 个内置工具**（含 DSH 常驻工具）；
+  MCP 动态工具在配置 server 后注册；`reaction`/`spawn_status` 默认关闭；本地 cron 已移除。
   完整清单与开关见 [工具参考](tools.zh.md)。
 - 大部分能力语义等价或被有意裁剪。已集成且默认启用：**glob/grep**、**后台 jobs**、
   **子代理控制面（list/wait/interrupt）**、**MCP resources 三件套**、**会话检索**。
@@ -62,18 +62,18 @@
 session-query 5 个（`session_search`/`session_trace`/`session_event_*`）、terminal 6 个
 （`terminal_open/send/read/signal/close/list`）、`create_worktree`、`propose_action`、`lsp`（只读导航四件套）。
 
-## 2. chagent 当前工具清单（33 默认内置 + cron + MCP 动态）
+## 2. chagent 当前工具清单（33 默认内置 + MCP 动态）
 
-默认 33 个内置工具（不含 gateway 注册的 `cron`）：文件 `read_file`/`write_file`/`edit_file`/`append_file`/`list_dir`、
+默认 33 个内置工具：文件 `read_file`/`write_file`/`edit_file`/`append_file`/`list_dir`、
 Shell `exec`、搜索 `glob`/`grep`、后台 `job_run`/`job_list`/`job_output`/`job_kill`、
+结构化查询 `json_query`、记忆 `memory_search`/`memory_edit`、
 任务 `task_get`/`task_update`/`todo_write`、目标 `create_goal`/`get_goal`/`update_goal`、
-技能 `skill`/`find_skills`/`install_skill`、会话 `session_search`/`session_trace`、
+技能 `skill`、会话 `session_search`/`session_trace`、
 子代理 `spawn`/`subagent`/`list_agents`/`wait_agent`/`interrupt_agent`、
-消息 `message`/`send_file`/`load_image`、Web `web_search`/`web_fetch`。
-另有 `cron`（gateway 注册）、`reaction`/`spawn_status`（默认关闭）、`delegate`（多 agent 时自动注册）、
+消息 `message`/`send_file`/`load_image`、Web `web_fetch`。
+另有 `reaction`/`spawn_status`（默认关闭）、`delegate`（多 agent 时自动注册）、
 MCP 动态 `mcp_<server>_<tool>` 与 MCP resources 三件套。
-完整清单与开关见 [工具参考](tools.zh.md)。注册点：`pkg/agent/instance.go`、`agent_init.go`、
-`agent_mcp.go`、`gateway.go`（cron）。
+完整清单与开关见 [工具参考](tools.zh.md)。注册点：`pkg/agent/instance.go`、`agent_init.go`、`agent_mcp.go`。
 
 ## 3. 差异矩阵
 
@@ -87,14 +87,14 @@ MCP 动态 `mcp_<server>_<tool>` 与 MCP resources 三件套。
 | 子代理 | subagent/fork + list/interrupt/send/wait | spawn/subagent/delegate + list/wait/interrupt | ⚠️ 缺运行中子代理消息 steer（`send_message`） |
 | 会话检索 | session-query（可选插件）：search/trace/event | `session_search`/`session_trace` | ✅ 已集成（不含 event surface） |
 | MCP | 工具 + **resources 三件套（默认）** | MCP tools + resources 三件套（MCP 连接后注册） | ✅ 已集成 |
-| 调度 | schedule_*（默认，提醒语义） | cron（定时任务） | ✅ 等价能力；接口形态不同 |
+| 调度 | schedule_*（默认，提醒语义） | Server cron_jobs/cron_runs | 接口形态不同；chagent 不注册本地 cron |
 | 计划/目标驱动 | plan-mode / goal-round driver | TaskState + autonomy | ✅ 语义覆盖（任务书明确 chess 不需要 plan mode） |
 | 交互 | ask_user_question、present | 无（message 单向） | ❌ 不适用于 pico 异步通道 |
 | 工作目录/工作树 | working_directory / create_worktree | 固定 workspace | ❌ 与安全契约冲突，不做 |
 | LSP/插件/代码执行/PTC/ralph/workflow | 若干 | 无 | ❌ 与 chess 单 agent 场景不匹配或依赖 DSH 运行时 |
 
-仅 chagent 有：`message`/`reaction`/`send_file`（pico 通道）、`find_skills`/`install_skill`、`cron`、
-`delegate`、`spawn_status`、`task_*`、`append_file`、`list_dir`（DSH 无 list_dir，靠 glob/bash）。
+仅 chagent 有：`message`/`reaction`/`send_file`（pico 通道）、`delegate`、`spawn_status`、
+`task_*`、`append_file`、`list_dir`（DSH 无 list_dir，靠 glob/bash）。
 
 ## 4. 建议下一批集成（含对任务书约束的处理）
 
