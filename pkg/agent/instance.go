@@ -107,7 +107,7 @@ func NewAgentInstance(
 	// 从配置编译路径白名单模式。
 	allowReadPaths := buildAllowReadPatterns(cfg)
 	allowWritePaths := compilePatterns(cfg.Tools.AllowWritePaths)
-	agentToolAllowlist := resolveAgentToolAllowlist(definition)
+	agentToolAllowlist := withJSONQueryCompanion(resolveAgentToolAllowlist(definition))
 	agentMCPServerAllowlist := resolveAgentMCPServerAllowlist(definition)
 
 	toolsRegistry := tools.NewToolRegistry()
@@ -121,6 +121,8 @@ func NewAgentInstance(
 		default:
 			toolsRegistry.Register(tools.NewReadFileBytesTool(workspace, readRestrict, maxReadFileSize, allowReadPaths))
 		}
+		// JSON/MCP 结果的结构化只读查询；避免 Agent 为解析结果反复编写 Python。
+		toolsRegistry.Register(tools.NewJSONQueryTool(workspace, readRestrict, allowReadPaths))
 	}
 	if cfg.Tools.IsToolEnabled("write_file") {
 		toolsRegistry.Register(tools.NewWriteFileTool(workspace, restrict, allowWritePaths))

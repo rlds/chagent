@@ -182,3 +182,29 @@ mcpServers: [github, FileSystem, slak]
 		t.Fatalf("unknownAgentMCPServerNames() = %v, want [slak]", unknown)
 	}
 }
+
+func TestWithJSONQueryCompanion(t *testing.T) {
+	tests := []struct {
+		name string
+		in   []string
+		want []string
+	}{
+		{name: "nil stays nil", in: nil, want: nil},
+		{name: "read_file gains json_query", in: []string{"read_file", "exec"}, want: []string{"read_file", "exec", "json_query"}},
+		{name: "existing json_query not duplicated", in: []string{"read_file", "json_query"}, want: []string{"read_file", "json_query"}},
+		{name: "no read_file unchanged", in: []string{"exec", "write_file"}, want: []string{"exec", "write_file"}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got := withJSONQueryCompanion(tt.in)
+			if len(got) != len(tt.want) {
+				t.Fatalf("withJSONQueryCompanion(%v) = %v, want %v", tt.in, got, tt.want)
+			}
+			for i := range got {
+				if got[i] != tt.want[i] {
+					t.Fatalf("withJSONQueryCompanion(%v) = %v, want %v", tt.in, got, tt.want)
+				}
+			}
+		})
+	}
+}

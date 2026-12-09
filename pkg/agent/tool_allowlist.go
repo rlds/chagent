@@ -164,6 +164,31 @@ func resolveAgentToolAllowlist(definition AgentContextDefinition) []string {
 	return sortedKeys(allowlist)
 }
 
+// withJSONQueryCompanion 在显式工具 allowlist 含 read_file 时补充只读的
+// json_query。两者读取权限完全一致；这样既有 Agent 无需修改 AGENT.md
+// 即可使用结构化 JSON 查询，避免为解析 MCP 结果编写 Python。
+func withJSONQueryCompanion(names []string) []string {
+	if len(names) == 0 {
+		return names
+	}
+	hasReadFile := false
+	hasJSONQuery := false
+	for _, name := range names {
+		switch strings.ToLower(strings.TrimSpace(name)) {
+		case "read_file":
+			hasReadFile = true
+		case "json_query":
+			hasJSONQuery = true
+		}
+	}
+	if !hasReadFile || hasJSONQuery {
+		return names
+	}
+	out := append([]string(nil), names...)
+	out = append(out, "json_query")
+	return out
+}
+
 func resolveAgentMCPServerAllowlist(definition AgentContextDefinition) map[string]struct{} {
 	if frontmatterParseFailed(definition) {
 		return map[string]struct{}{}
