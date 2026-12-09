@@ -258,3 +258,53 @@ Progressing=false means not progressing.
 		t.Fatalf("messages do not contain relevant memory: %#v", messages)
 	}
 }
+
+func TestCaptureCandidatesWritesAndSkipsDuplicates(t *testing.T) {
+	workspace := t.TempDir()
+	ms := NewMemoryStore(workspace)
+	candidates := []MemoryCandidate{
+		{Type: "project", Title: "Rollout rule", Why: "stable", HowToApply: "when rollout stuck", Evidence: "alert"},
+		{Type: "project", Title: "Rollout rule", Why: "duplicate", HowToApply: "x", Evidence: "x"},
+		{Type: "project", Title: "Secret", Why: "password=abc", HowToApply: "x", Evidence: "x"},
+	}
+	res, err := ms.CaptureCandidates(candidates, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Captured != 1 || res.Skipped < 1 || res.Rejected < 1 {
+		t.Fatalf("result = %#v", res)
+	}
+	facts, _ := ms.ListFacts()
+	if len(facts) != 1 || facts[0].Title != "Rollout rule" {
+		t.Fatalf("facts = %#v", facts)
+	}
+}
+
+func TestMemoryStatsCountsSearchAndEdit(t *testing.T) {
+	workspace := t.TempDir()
+	ms := NewMemoryStore(workspace)
+	writeMemoryFile(t, filepath.Join(ms.TopicsDir(), "fact.md"), `---
+id: fact
+title: Fact
+---
+value
+`)
+	_ = ms.Search("fact", nil, "", 5)
+	tool := NewMemoryEditTool(ms)
+	_ = tool.Execute(context.Background(), map[string]any{
+		"action":  "upsert_section",
+		"path":    "memory/topics/fact2.md",
+		"section": "Fact 2",
+		"content": "value 2",
+	})
+	_ = tool.Execute(context.Background(), map[string]any{
+		"action":  "upsert_section",
+		"path":    "memory/topics/secret.md",
+		"section": "x",
+		"content": "password=secret",
+	})
+	stats := ms.Stats()
+	if stats.SearchCount < 1 || stats.EditCount < 1 || stats.SecretRejected < 1 {
+		t.Fatalf("stats = %#v", stats)
+	}
+}
