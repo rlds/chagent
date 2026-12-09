@@ -3,7 +3,6 @@ package config
 import (
 	"os"
 	"path/filepath"
-	"strings"
 	"testing"
 )
 
@@ -127,19 +126,15 @@ func TestLoadConfigFlatToolAliasesAllTrue(t *testing.T) {
 	}
 }
 
-// TestLoadConfigUnknownFlatToolStillRejected 确保兼容映射不会放松未知字段校验。
-func TestLoadConfigUnknownFlatToolStillRejected(t *testing.T) {
-	_, err := loadConfigForTest(t, `{
+// TestLoadConfigUnknownFlatToolIgnored 确保兼容映射忽略未知扁平工具字段。
+func TestLoadConfigUnknownFlatToolIgnored(t *testing.T) {
+	if _, err := loadConfigForTest(t, `{
   "version": 2,
   "tools": {
     "not_a_real_tool": {"enabled": true}
   }
-}`)
-	if err == nil {
-		t.Fatal("expected unknown field error")
-	}
-	if !strings.Contains(err.Error(), "tools.not_a_real_tool") {
-		t.Fatalf("error should name the unknown field, got %q", err.Error())
+}`); err != nil {
+		t.Fatalf("unknown flat tool field must be ignored, got %v", err)
 	}
 }
 

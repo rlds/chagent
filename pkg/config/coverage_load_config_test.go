@@ -124,10 +124,9 @@ func TestCoverageLoadConfigFileBranches(t *testing.T) {
 		}
 	})
 
-	t.Run("unknown top-level field", func(t *testing.T) {
+	t.Run("unknown top-level field ignored", func(t *testing.T) {
 		path := writeRawConfigFile(t, `{"version":2,"bogus":1}`)
-		_, err := LoadConfig(path)
-		if err == nil || !strings.Contains(err.Error(), "bogus") {
+		if _, err := LoadConfig(path); err != nil {
 			t.Fatalf("LoadConfig(unknown field) error = %v", err)
 		}
 	})
@@ -141,7 +140,7 @@ func TestCoverageLoadConfigFileBranches(t *testing.T) {
 	})
 
 	t.Run("invalid turn profile", func(t *testing.T) {
-		path := writeRawConfigFile(t, `{"version":2,"agents":{"defaults":{"turn_profile":{"enabled":true,"tools_mode":"bogus"}}}}`)
+		path := writeRawConfigFile(t, `{"version":2,"agents":{"defaults":{"turn_profile":{"enabled":true,"tools":{"mode":"bogus"}}}}}`)
 		if _, err := LoadConfig(path); err == nil {
 			t.Fatal("LoadConfig(invalid turn profile) expected error")
 		}

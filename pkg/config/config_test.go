@@ -830,7 +830,7 @@ func TestLoadConfig_TypeErrorReportsFieldPath(t *testing.T) {
 	}
 }
 
-func TestLoadConfig_UnknownFieldsReportsExactPaths(t *testing.T) {
+func TestLoadConfig_UnknownFieldsIgnored(t *testing.T) {
 	dir := t.TempDir()
 	configPath := filepath.Join(dir, "config.json")
 	raw := "{\n  \"version\": 2,\n  \"tools\": {\n    \"weeb\": {\n      \"enabled\": true\n    },\n    \"web\": {\n      \"fatch_limit_bytes\": 123\n    }\n  }\n}\n"
@@ -838,12 +838,8 @@ func TestLoadConfig_UnknownFieldsReportsExactPaths(t *testing.T) {
 		t.Fatalf("WriteFile() error: %v", err)
 	}
 
-	_, err := LoadConfig(configPath)
-	if err == nil {
-		t.Fatal("expected unknown field error, got nil")
-	}
-	if !strings.Contains(err.Error(), "tools.weeb") || !strings.Contains(err.Error(), "tools.web.fatch_limit_bytes") {
-		t.Fatalf("expected exact unknown field paths, got %q", err.Error())
+	if _, err := LoadConfig(configPath); err != nil {
+		t.Fatalf("unknown fields must be ignored, got %v", err)
 	}
 }
 

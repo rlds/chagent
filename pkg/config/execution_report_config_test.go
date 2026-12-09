@@ -3,7 +3,6 @@ package config
 import (
 	"os"
 	"path/filepath"
-	"strings"
 	"testing"
 )
 
@@ -65,14 +64,10 @@ func TestExecutionReportConfigIsKnownField(t *testing.T) {
 	}
 }
 
-// 子字段仍受 strict 校验保护。
-func TestExecutionReportConfigRejectsUnknownSubfield(t *testing.T) {
-	_, err := LoadConfig(writeConfigFile(t, `{"version":2,"execution_report":{"enable":true}}`))
-	if err == nil {
-		t.Fatal("expected unknown field error")
-	}
-	if !strings.Contains(err.Error(), "execution_report.enable") {
-		t.Fatalf("error should name execution_report.enable, got %q", err.Error())
+// 未知子字段同样被忽略，不影响现有配置启动。
+func TestExecutionReportConfigIgnoresUnknownSubfield(t *testing.T) {
+	if _, err := LoadConfig(writeConfigFile(t, `{"version":2,"execution_report":{"enable":true}}`)); err != nil {
+		t.Fatalf("unknown execution_report subfield must be ignored: %v", err)
 	}
 }
 
