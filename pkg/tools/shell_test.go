@@ -357,6 +357,27 @@ func TestShellTool_InternalChannelAllowed(t *testing.T) {
 	}
 }
 
+// TestShellTool_PicoChannelAllowedWhenNotAllowRemote verifies pico is a local channel.
+func TestShellTool_PicoChannelAllowedWhenNotAllowRemote(t *testing.T) {
+	cfg := &config.Config{}
+	cfg.Tools.Exec.EnableDenyPatterns = true
+	cfg.Tools.Exec.AllowRemote = false
+
+	tool, err := NewExecToolWithConfig("", false, cfg)
+	if err != nil {
+		t.Fatalf("NewExecToolWithConfig() error: %v", err)
+	}
+	ctx := WithToolContext(context.Background(), "pico", "pico_user_test")
+	result := tool.Execute(ctx, map[string]any{"action": "run", "command": "echo hi"})
+
+	if result.IsError {
+		t.Fatalf("expected pico channel exec to succeed, got: %s", result.ForLLM)
+	}
+	if !strings.Contains(result.ForLLM, "hi") {
+		t.Errorf("expected output to contain 'hi', got: %s", result.ForLLM)
+	}
+}
+
 // TestShellTool_EmptyChannelBlockedWhenNotAllowRemote verifies fail-closed when no channel context
 func TestShellTool_EmptyChannelBlockedWhenNotAllowRemote(t *testing.T) {
 	cfg := &config.Config{}

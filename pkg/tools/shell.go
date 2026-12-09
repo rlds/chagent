@@ -308,7 +308,7 @@ func (t *ExecTool) executeRun(ctx context.Context, args map[string]any) *ToolRes
 			channel, _ = args["__channel"].(string)
 		}
 		channel = strings.TrimSpace(channel)
-		if channel == "" || !constants.IsInternalChannel(channel) {
+		if channel == "" || !constants.IsExecAllowedChannel(channel) {
 			return ErrorResult("exec 仅限内部 channel 使用")
 		}
 	}
