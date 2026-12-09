@@ -827,11 +827,8 @@ type WebSearchConfig struct {
 }
 
 type ExecConfig struct {
-	ToolConfig         ``
-	EnableDenyPatterns bool `json:"enable_deny_patterns"`
-	// AllowRemote=false 时只允许 cli/system/subagent/pico 这些本地通道；
-	// pico 是 Chess 客户端到本地 Agent 的通道，不算外部远程 channel。
-	AllowRemote         bool     `json:"allow_remote"`
+	ToolConfig          ``
+	EnableDenyPatterns  bool     `json:"enable_deny_patterns"`
 	CustomDenyPatterns  []string `                                 json:"custom_deny_patterns"`
 	CustomAllowPatterns []string `                                 json:"custom_allow_patterns"`
 	TimeoutSeconds      int      `                                 json:"timeout_seconds"` // 0 表示使用默认值（60 秒）

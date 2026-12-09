@@ -302,7 +302,6 @@ func TestNewAgentInstance_AllowsMediaTempDirForReadListAndExec(t *testing.T) {
 			Exec: config.ExecConfig{
 				ToolConfig:         config.ToolConfig{Enabled: true},
 				EnableDenyPatterns: true,
-				AllowRemote:        true,
 			},
 		},
 	}

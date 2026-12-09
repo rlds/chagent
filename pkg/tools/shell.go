@@ -20,7 +20,6 @@ import (
 	"github.com/creack/pty"
 
 	"github.com/rlds/chagent/pkg/config"
-	"github.com/rlds/chagent/pkg/constants"
 	"github.com/rlds/chagent/pkg/isolation"
 	"github.com/rlds/chagent/pkg/logger"
 )
@@ -44,7 +43,6 @@ type ExecTool struct {
 	customAllowPatterns []*regexp.Regexp
 	allowedPathPatterns []*regexp.Regexp
 	restrictToWorkspace bool
-	allowRemote         bool
 	sessionManager      *SessionManager
 }
 
@@ -151,7 +149,6 @@ func NewExecToolWithConfig(
 	denyPatterns := make([]*regexp.Regexp, 0)
 	customAllowPatterns := make([]*regexp.Regexp, 0)
 	var allowedPathPatterns []*regexp.Regexp
-	allowRemote := true
 	if len(allowPaths) > 0 {
 		allowedPathPatterns = allowPaths[0]
 	}
@@ -159,7 +156,6 @@ func NewExecToolWithConfig(
 	if cfg != nil {
 		execConfig := cfg.Tools.Exec
 		enableDenyPatterns := execConfig.EnableDenyPatterns
-		allowRemote = execConfig.AllowRemote
 		if enableDenyPatterns {
 			denyPatterns = append(denyPatterns, defaultDenyPatterns...)
 			if runtime.GOOS == "windows" {
@@ -208,7 +204,6 @@ func NewExecToolWithConfig(
 		customAllowPatterns: customAllowPatterns,
 		allowedPathPatterns: allowedPathPatterns,
 		restrictToWorkspace: restrict,
-		allowRemote:         allowRemote,
 		sessionManager:      getSessionManager(),
 	}, nil
 }
@@ -298,19 +293,6 @@ func (t *ExecTool) executeRun(ctx context.Context, args map[string]any) *ToolRes
 	command, ok := args["command"].(string)
 	if !ok {
 		return ErrorResult("command 参数必填")
-	}
-
-	// GHSA-pv8c-p6jf-3fpp：阻止来自远程 channel（例如 Telegram webhook）的 exec 调用，
-	// 除非通过配置显式开启。失败即关闭：空 channel 视为被阻止。
-	if !t.allowRemote {
-		channel := ToolChannel(ctx)
-		if channel == "" {
-			channel, _ = args["__channel"].(string)
-		}
-		channel = strings.TrimSpace(channel)
-		if channel == "" || !constants.IsExecAllowedChannel(channel) {
-			return ErrorResult("exec 仅限内部 channel 使用")
-		}
 	}
 
 	getBoolArg := func(key string) bool {
