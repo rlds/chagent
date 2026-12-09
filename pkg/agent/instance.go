@@ -107,11 +107,12 @@ func NewAgentInstance(
 	// 从配置编译路径白名单模式。
 	allowReadPaths := buildAllowReadPatterns(cfg)
 	allowWritePaths := compilePatterns(cfg.Tools.AllowWritePaths)
-	agentToolAllowlist := withJSONQueryCompanion(resolveAgentToolAllowlist(definition))
+	agentToolAllowlist := withMemoryCompanionTools(resolveAgentToolAllowlist(definition))
 	agentMCPServerAllowlist := resolveAgentMCPServerAllowlist(definition)
 
 	toolsRegistry := tools.NewToolRegistry()
 	toolsRegistry.SetAllowlist(agentToolAllowlist)
+	memoryStore := NewMemoryStore(workspace)
 
 	if cfg.Tools.IsToolEnabled("read_file") {
 		maxReadFileSize := cfg.Tools.ReadFile.MaxReadFileSize
@@ -123,6 +124,11 @@ func NewAgentInstance(
 		}
 		// JSON/MCP 结果的结构化只读查询；避免 Agent 为解析结果反复编写 Python。
 		toolsRegistry.Register(tools.NewJSONQueryTool(workspace, readRestrict, allowReadPaths))
+		// 专用记忆工具：索引/事实检索与 section 级编辑，禁止 Agent 用 exec/python 改 memory。
+		toolsRegistry.Register(NewMemorySearchTool(memoryStore))
+		if cfg.Tools.IsToolEnabled("write_file") || cfg.Tools.IsToolEnabled("edit_file") {
+			toolsRegistry.Register(NewMemoryEditTool(memoryStore))
+		}
 	}
 	if cfg.Tools.IsToolEnabled("write_file") {
 		toolsRegistry.Register(tools.NewWriteFileTool(workspace, restrict, allowWritePaths))
@@ -213,6 +219,7 @@ func NewAgentInstance(
 		WithRuntimeContextMode(defaults.RuntimeContext.Mode).
 		WithPolicyPrompts(defaults.Autonomy.Enabled, defaults.WorkspaceContext.Enabled).
 		WithSkillCatalogMode(skillCatalogMode)
+	contextBuilder.memory = memoryStore
 
 	if cfg.Tools.IsToolEnabled("skill_load") {
 		if loader := contextBuilder.SkillLoader(); loader != nil {

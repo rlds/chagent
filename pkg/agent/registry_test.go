@@ -255,7 +255,7 @@ Research agent.
 	}
 
 	got := research.Tools.List()
-	want := []string{"json_query", "read_file", "web_fetch", "web_search", "write_file"}
+	want := []string{"json_query", "memory_edit", "memory_search", "read_file", "web_fetch", "web_search", "write_file"}
 	if !slices.Equal(got, want) {
 		t.Fatalf("research tools = %v, want %v", got, want)
 	}

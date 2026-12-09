@@ -10,47 +10,80 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 	"time"
 
 	"github.com/rlds/chagent/pkg/fileutil"
 )
 
+const (
+	memoryIndexFile    = "MEMORY.md"
+	memoryTopicsDir    = "topics"
+	memoryExperiences  = "experiences"
+	memoryIndexMax     = 8 * 1024
+	memoryFactMax      = 32 * 1024
+	memoryDailyMax     = 64 * 1024
+	memoryInjectMax    = 10 * 1024
+	memoryIndexInject  = 4 * 1024
+	memoryRecentInject = 2 * 1024
+)
+
+// MemoryFact 是一条可检索的长期事实。
+type MemoryFact struct {
+	ID         string   `json:"id"`
+	Type       string   `json:"type"`
+	Scope      string   `json:"scope"`
+	Title      string   `json:"title"`
+	Content    string   `json:"content,omitempty"`
+	Source     string   `json:"source,omitempty"`
+	Confidence string   `json:"confidence,omitempty"`
+	Tags       []string `json:"tags,omitempty"`
+	CreatedAt  string   `json:"created_at,omitempty"`
+	UpdatedAt  string   `json:"updated_at,omitempty"`
+	Path       string   `json:"path,omitempty"`
+}
+
 // MemoryStore 管理 agent 的持久记忆。
-// - 长期记忆：memory/MEMORY.md
-// - 每日笔记：memory/YYYYMM/YYYYMMDD.md
+// - 索引：memory/MEMORY.md
+// - 事实：memory/topics/*.md、memory/experiences/*.md
+// - 日记：memory/YYYYMM/YYYYMMDD.md（append-only）
 type MemoryStore struct {
 	workspace  string
 	memoryDir  string
 	memoryFile string
+	topicsDir  string
+	expDir     string
 }
 
-// NewMemoryStore 使用给定的工作区路径创建一个新的 MemoryStore。
-// 它会确保记忆目录存在。
+// NewMemoryStore 使用给定工作区创建 MemoryStore，并确保目录存在。
 func NewMemoryStore(workspace string) *MemoryStore {
 	memoryDir := filepath.Join(workspace, "memory")
-	memoryFile := filepath.Join(memoryDir, "MEMORY.md")
-
-	// 确保记忆目录存在
-	os.MkdirAll(memoryDir, 0o755)
-
-	return &MemoryStore{
+	ms := &MemoryStore{
 		workspace:  workspace,
 		memoryDir:  memoryDir,
-		memoryFile: memoryFile,
+		memoryFile: filepath.Join(memoryDir, memoryIndexFile),
+		topicsDir:  filepath.Join(memoryDir, memoryTopicsDir),
+		expDir:     filepath.Join(memoryDir, memoryExperiences),
 	}
+	_ = os.MkdirAll(ms.topicsDir, 0o755)
+	_ = os.MkdirAll(ms.expDir, 0o755)
+	return ms
 }
 
-// getTodayFile 返回今天每日笔记文件的路径（memory/YYYYMM/YYYYMMDD.md）。
+func (ms *MemoryStore) IndexPath() string      { return ms.memoryFile }
+func (ms *MemoryStore) TopicsDir() string      { return ms.topicsDir }
+func (ms *MemoryStore) ExperiencesDir() string { return ms.expDir }
+func (ms *MemoryStore) MemoryDir() string      { return ms.memoryDir }
+
+// getTodayFile 返回今天每日笔记路径。
 func (ms *MemoryStore) getTodayFile() string {
-	today := time.Now().Format("20060102") // YYYYMMDD
-	monthDir := today[:6]                  // YYYYMM
-	filePath := filepath.Join(ms.memoryDir, monthDir, today+".md")
-	return filePath
+	today := time.Now().Format("20060102")
+	monthDir := today[:6]
+	return filepath.Join(ms.memoryDir, monthDir, today+".md")
 }
 
-// ReadLongTerm 读取长期记忆（MEMORY.md）。
-// 如果文件不存在则返回空字符串。
+// ReadLongTerm 读取长期记忆索引。
 func (ms *MemoryStore) ReadLongTerm() string {
 	if data, err := os.ReadFile(ms.memoryFile); err == nil {
 		return string(data)
@@ -58,101 +91,336 @@ func (ms *MemoryStore) ReadLongTerm() string {
 	return ""
 }
 
-// WriteLongTerm 将内容写入长期记忆文件（MEMORY.md）。
+// WriteLongTerm 原子写入长期记忆索引。
 func (ms *MemoryStore) WriteLongTerm(content string) error {
-	// 使用统一的原子写入工具并显式 sync，以保证闪存存储的可靠性。
-	// 使用 0o600（仅属主读写）作为安全的默认权限。
+	if len(content) > memoryIndexMax {
+		content = truncateMemoryText(content, memoryIndexMax)
+	}
 	return fileutil.WriteFileAtomic(ms.memoryFile, []byte(content), 0o600)
 }
 
-// ReadToday 读取今天的每日笔记。
-// 如果文件不存在则返回空字符串。
+// ReadToday 读取今天每日笔记。
 func (ms *MemoryStore) ReadToday() string {
-	todayFile := ms.getTodayFile()
-	if data, err := os.ReadFile(todayFile); err == nil {
+	if data, err := os.ReadFile(ms.getTodayFile()); err == nil {
 		return string(data)
 	}
 	return ""
 }
 
-// AppendToday 将内容追加到今天的每日笔记。
-// 如果文件不存在，则新建一个带日期标题的文件。
+// AppendToday 追加今天的每日笔记；保留 append-only 语义。
 func (ms *MemoryStore) AppendToday(content string) error {
 	todayFile := ms.getTodayFile()
-
-	// 确保月份目录存在
-	monthDir := filepath.Dir(todayFile)
-	if err := os.MkdirAll(monthDir, 0o755); err != nil {
+	if err := os.MkdirAll(filepath.Dir(todayFile), 0o755); err != nil {
 		return err
 	}
 
-	var existingContent string
+	existing := ""
 	if data, err := os.ReadFile(todayFile); err == nil {
-		existingContent = string(data)
+		existing = string(data)
 	}
 
 	var newContent string
-	if existingContent == "" {
-		// 为新的一天添加标题
-		header := fmt.Sprintf("# %s\n\n", time.Now().Format("2006-01-02"))
-		newContent = header + content
+	if existing == "" {
+		newContent = fmt.Sprintf("# %s\n\n%s", time.Now().Format("2006-01-02"), content)
 	} else {
-		// 追加到现有内容之后
-		newContent = existingContent + "\n" + content
+		newContent = existing + "\n" + content
 	}
-
-	// 使用统一的原子写入工具并显式 sync，以保证闪存存储的可靠性。
+	if len(newContent) > memoryDailyMax {
+		newContent = truncateMemoryText(newContent, memoryDailyMax)
+	}
 	return fileutil.WriteFileAtomic(todayFile, []byte(newContent), 0o600)
 }
 
-// GetRecentDailyNotes 返回最近 N 天的每日笔记。
-// 内容以 "---" 分隔符连接。
+// GetRecentDailyNotes 返回最近 N 天日记，使用分隔符连接。
 func (ms *MemoryStore) GetRecentDailyNotes(days int) string {
 	var sb strings.Builder
 	first := true
-
-	for i := range days {
+	for i := 0; i < days; i++ {
 		date := time.Now().AddDate(0, 0, -i)
-		dateStr := date.Format("20060102") // YYYYMMDD
-		monthDir := dateStr[:6]            // YYYYMM
+		dateStr := date.Format("20060102")
+		monthDir := dateStr[:6]
 		filePath := filepath.Join(ms.memoryDir, monthDir, dateStr+".md")
-
-		if data, err := os.ReadFile(filePath); err == nil {
-			if !first {
-				sb.WriteString("\n\n---\n\n")
-			}
-			sb.Write(data)
-			first = false
+		data, err := os.ReadFile(filePath)
+		if err != nil {
+			continue
 		}
+		if !first {
+			sb.WriteString("\n\n---\n\n")
+		}
+		sb.Write(data)
+		first = false
 	}
-
 	return sb.String()
 }
 
-// GetMemoryContext 返回供 agent prompt 使用的格式化记忆上下文。
-// 包含长期记忆和最近的每日笔记。
-func (ms *MemoryStore) GetMemoryContext() string {
-	longTerm := ms.ReadLongTerm()
-	recentNotes := ms.GetRecentDailyNotes(3)
+// LoadIndex 读取索引；不存在时从事实文件生成最小索引。
+func (ms *MemoryStore) LoadIndex() string {
+	index := ms.ReadLongTerm()
+	if strings.TrimSpace(index) != "" {
+		return index
+	}
+	facts, err := ms.ListFacts()
+	if err != nil || len(facts) == 0 {
+		return ""
+	}
+	return ms.BuildIndex(facts)
+}
 
-	if longTerm == "" && recentNotes == "" {
+// BuildIndex 从事实列表生成索引文本。
+func (ms *MemoryStore) BuildIndex(facts []MemoryFact) string {
+	var sb strings.Builder
+	sb.WriteString("# Chagent Memory Index\n\n")
+	for _, kind := range []string{"user", "feedback", "project", "reference"} {
+		var lines []string
+		for _, f := range facts {
+			if f.Type != kind {
+				continue
+			}
+			title := f.Title
+			if title == "" {
+				title = f.ID
+			}
+			lines = append(lines, fmt.Sprintf("- [%s](%s) — %s", title, f.Path, firstLine(f.Content)))
+		}
+		if len(lines) == 0 {
+			continue
+		}
+		sb.WriteString("## " + strings.Title(kind) + "\n\n")
+		sb.WriteString(strings.Join(lines, "\n"))
+		sb.WriteString("\n\n")
+	}
+	return sb.String()
+}
+
+// ListFacts 读取 topics 与 experiences 下的事实文件。
+func (ms *MemoryStore) ListFacts() ([]MemoryFact, error) {
+	var facts []MemoryFact
+	for _, dir := range []string{ms.topicsDir, ms.expDir} {
+		entries, err := os.ReadDir(dir)
+		if err != nil {
+			continue
+		}
+		for _, entry := range entries {
+			if entry.IsDir() || !strings.HasSuffix(entry.Name(), ".md") {
+				continue
+			}
+			path := filepath.Join(dir, entry.Name())
+			data, err := os.ReadFile(path)
+			if err != nil {
+				continue
+			}
+			fact := parseMemoryFact(path, data, entry.Name())
+			facts = append(facts, fact)
+		}
+	}
+	sort.Slice(facts, func(i, j int) bool {
+		if facts[i].Type != facts[j].Type {
+			return facts[i].Type < facts[j].Type
+		}
+		return facts[i].Title < facts[j].Title
+	})
+	return facts, nil
+}
+
+// ReadFact 按 id 读取事实。
+func (ms *MemoryStore) ReadFact(id string) (MemoryFact, bool) {
+	facts, err := ms.ListFacts()
+	if err != nil {
+		return MemoryFact{}, false
+	}
+	for _, f := range facts {
+		if f.ID == id {
+			return f, true
+		}
+	}
+	return MemoryFact{}, false
+}
+
+// Search 按 query、tags、type 检索事实；不依赖 embedding。
+func (ms *MemoryStore) Search(query string, tags []string, typ string, limit int) []MemoryFact {
+	facts, err := ms.ListFacts()
+	if err != nil {
+		return nil
+	}
+	query = strings.ToLower(strings.TrimSpace(query))
+	type scored struct {
+		fact  MemoryFact
+		score int
+	}
+	var results []scored
+	for _, f := range facts {
+		if typ != "" && f.Type != typ {
+			continue
+		}
+		score := 0
+		title := strings.ToLower(f.Title)
+		content := strings.ToLower(f.Content)
+		if query == "" {
+			score = 1
+		}
+		if query != "" && strings.Contains(title, query) {
+			score += 8
+		}
+		if query != "" && strings.Contains(content, query) {
+			score += 4
+		}
+		for _, want := range tags {
+			for _, got := range f.Tags {
+				if strings.EqualFold(want, got) {
+					score += 6
+				}
+			}
+		}
+		if score > 0 {
+			results = append(results, scored{fact: f, score: score})
+		}
+	}
+	sort.Slice(results, func(i, j int) bool {
+		if results[i].score != results[j].score {
+			return results[i].score > results[j].score
+		}
+		return results[i].fact.Title < results[j].fact.Title
+	})
+	if limit <= 0 || limit > len(results) {
+		limit = len(results)
+	}
+	out := make([]MemoryFact, 0, limit)
+	for _, r := range results[:limit] {
+		out = append(out, r.fact)
+	}
+	return out
+}
+
+// GetMemoryContext 返回供 prompt 使用的记忆上下文。
+// 不再注入全文：索引有预算，事实按需由 memory_search 获取。
+func (ms *MemoryStore) GetMemoryContext() string {
+	index := truncateMemoryText(ms.LoadIndex(), memoryIndexInject)
+	recent := truncateMemoryText(ms.GetRecentDailyNotes(1), memoryRecentInject)
+
+	if strings.TrimSpace(index) == "" && strings.TrimSpace(recent) == "" {
 		return ""
 	}
 
 	var sb strings.Builder
-
-	if longTerm != "" {
-		sb.WriteString("## 长期记忆\n\n")
-		sb.WriteString(longTerm)
+	if index != "" {
+		sb.WriteString("## 长期记忆索引\n\n")
+		sb.WriteString(index)
 	}
-
-	if recentNotes != "" {
-		if longTerm != "" {
+	if recent != "" {
+		if index != "" {
 			sb.WriteString("\n\n---\n\n")
 		}
 		sb.WriteString("## 最近日记\n\n")
-		sb.WriteString(recentNotes)
+		sb.WriteString(recent)
 	}
+	result := sb.String()
+	if len(result) > memoryInjectMax {
+		result = truncateMemoryText(result, memoryInjectMax)
+	}
+	return result
+}
 
-	return sb.String()
+func parseMemoryFact(path string, data []byte, filename string) MemoryFact {
+	text := string(data)
+	fact := MemoryFact{
+		ID:        strings.TrimSuffix(filename, ".md"),
+		Type:      "project",
+		Scope:     "project",
+		Path:      relativeMemoryPath(path),
+		CreatedAt: time.Now().Format("2006-01-02"),
+		UpdatedAt: time.Now().Format("2006-01-02"),
+	}
+	if strings.HasPrefix(text, "---") {
+		parts := strings.SplitN(text, "---", 3)
+		if len(parts) >= 3 {
+			front := parts[1]
+			body := parts[2]
+			for _, line := range strings.Split(front, "\n") {
+				line = strings.TrimSpace(line)
+				key, val, ok := strings.Cut(line, ":")
+				if !ok {
+					continue
+				}
+				key = strings.ToLower(strings.TrimSpace(key))
+				val = strings.Trim(strings.TrimSpace(val), `"`)
+				switch key {
+				case "id":
+					fact.ID = val
+				case "type":
+					fact.Type = val
+				case "scope":
+					fact.Scope = val
+				case "title":
+					fact.Title = val
+				case "source":
+					fact.Source = val
+				case "confidence":
+					fact.Confidence = val
+				case "created_at":
+					fact.CreatedAt = val
+				case "updated_at":
+					fact.UpdatedAt = val
+				case "tags":
+					fact.Tags = parseTags(val)
+				}
+			}
+			text = strings.TrimSpace(body)
+		}
+	}
+	if fact.Title == "" {
+		for _, line := range strings.Split(text, "\n") {
+			if strings.HasPrefix(line, "# ") {
+				fact.Title = strings.TrimSpace(strings.TrimPrefix(line, "# "))
+				break
+			}
+		}
+	}
+	if fact.Title == "" {
+		fact.Title = fact.ID
+	}
+	fact.Content = strings.TrimSpace(text)
+	return fact
+}
+
+func parseTags(value string) []string {
+	value = strings.Trim(value, "[]")
+	var tags []string
+	for _, t := range strings.Split(value, ",") {
+		t = strings.TrimSpace(strings.Trim(t, `"`))
+		if t != "" {
+			tags = append(tags, t)
+		}
+	}
+	return tags
+}
+
+func relativeMemoryPath(path string) string {
+	idx := strings.Index(path, "memory/")
+	if idx < 0 {
+		return path
+	}
+	return path[idx:]
+}
+
+func truncateMemoryText(s string, max int) string {
+	if max <= 0 || len(s) <= max {
+		return s
+	}
+	const suffix = "\n\n[truncated]"
+	if max <= len(suffix) {
+		return s[:max]
+	}
+	return s[:max-len(suffix)] + suffix
+}
+
+func firstLine(s string) string {
+	s = strings.TrimSpace(s)
+	if s == "" {
+		return ""
+	}
+	line := strings.SplitN(s, "\n", 2)[0]
+	if len(line) > 120 {
+		line = line[:120] + "..."
+	}
+	return line
 }

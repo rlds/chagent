@@ -640,7 +640,12 @@ func (cb *ContextBuilder) InvalidateCache() {
 func (cb *ContextBuilder) sourcePaths() []string {
 	agentDefinition := cb.LoadAgentDefinition()
 	paths := agentDefinition.trackedPaths(cb.workspace)
-	paths = append(paths, filepath.Join(cb.workspace, "memory", "MEMORY.md"))
+	paths = append(paths,
+		filepath.Join(cb.workspace, "memory"),
+		filepath.Join(cb.workspace, "memory", "MEMORY.md"),
+		filepath.Join(cb.workspace, "memory", memoryTopicsDir),
+		filepath.Join(cb.workspace, "memory", memoryExperiences),
+	)
 	return uniquePaths(paths)
 }
 
