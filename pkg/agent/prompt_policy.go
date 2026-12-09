@@ -106,6 +106,9 @@ func pathToolPolicyPrompt(allowedTools []string, includeToolUse bool) string {
 		if toolAllowed(allowedTools, "read_file") {
 			toolLines = append(toolLines, "- memory/MEMORY.md 是跨会话长期记忆：只写稳定事实、约定、决策与可复用判据；不写任务/告警/请求编号、日期时间线、单次过程、临时状态、已完成叙述、已恢复异常或密钥。")
 		}
+		if toolAllowed(allowedTools, "message") {
+			toolLines = append(toolLines, "- message 可发送文本和本地媒体附件；默认已开启媒体附件，媒体 path 使用工作区相对路径；只在目标会话需要时发送。")
+		}
 		if toolAllowed(allowedTools, "load_image") {
 			toolLines = append(toolLines, "- [图片N] 已自动进入视觉上下文，不要重复调用 load_image；需要查看工作区其他图片时才用 load_image(path)，服务端直链可用 load_image(url)。")
 		}

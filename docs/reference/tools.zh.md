@@ -7,7 +7,7 @@
 
 工具是否可用由 `config.json` 的 `tools.<name>.enabled` 决定；**不写 tools 时使用默认值**。
 编译进二进制的工具按默认/显式开关注册；MCP 工具在配置 server 后自动发现并注册。
-默认配置（不含 MCP、不含 gateway 注册的 `cron`）加载 **33 个内置工具**；加入 `cron` 后为 34 个。
+默认配置加载内置工具；定时任务已迁移到 Server，chagent 不再注册本地 `cron` 工具。
 
 ## 工具/技能选择优先级（强制）
 
@@ -48,7 +48,6 @@
 | 消息 | `send_file` | 发送本地文件。 |
 | 图片 | `load_image` | 加载本地图片或服务端通用直链给视觉模型；用户消息中的 `[图片N]` 已自动加载，无需重复调用。 |
 | Web | `web_search` / `web_fetch` | 网络搜索/抓取（默认启用，受 `tools.web` 配置影响）。 |
-| 调度 | `cron` | 管理定时任务；在 gateway 启动时由 `setupCronTool` 注册（`tools.cron.enabled`，默认 true）。 |
 
 ### 用户消息附件约定
 
@@ -174,12 +173,11 @@ approval 60000ms）。`hooks.enabled` 默认 true，但没有定义 hook 时无�
 - 文件/任务/技能/DSH 常驻工具：`pkg/agent/instance.go`；
 - 共享工具（web/message/reaction/send_file/load_image/skill 发现/spawn/subagent/delegate）：`pkg/agent/agent_init.go`；
 - MCP 动态工具与 resources：`pkg/agent/agent_mcp.go` + `pkg/tools/integration/mcp_tool.go`；
-- `cron`：`pkg/gateway/gateway.go` 的 `setupCronTool`。
 
 ## 工具缺口与后续候选
 
 当前默认清单已覆盖文件、搜索、Shell/后台任务、任务/目标、技能、会话检索、
-子代理及控制面、消息、Web、MCP tools/resources 与定时任务。仍可评估的缺口：
+子代理及控制面、消息、Web、MCP tools/resources；定时任务由 Server 负责，chagent 不再提供本地 cron。仍可评估的缺口：
 
 - 子代理消息 steer（DSH `send_message`）：当前只有 list/wait/interrupt，没有向运行中子代理追加消息的能力；
 - 结构化 patch 编辑器（DSH `str_replace_editor`）：`edit_file` 已覆盖常规替换；

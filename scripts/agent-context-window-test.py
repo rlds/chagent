@@ -388,7 +388,7 @@ def _tools_config(max_read_file_size=200000):
         "read_file": {"enabled": True, "mode": "bytes", "max_read_file_size": max_read_file_size},
         "write_file": {"enabled": True},
         "edit_file": {"enabled": True},
-        "exec": {"enabled": True, "enable_deny_patterns": True, "allow_remote": True, "timeout_seconds": 60},
+        "exec": {"enabled": True, "enable_deny_patterns": True, "timeout_seconds": 60},
         "task": {"enabled": True},
         "todo": {"enabled": True},
         "skill_load": {"enabled": True},

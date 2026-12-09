@@ -110,7 +110,6 @@ CHAGENT_WORKSPACE=/path/workspace \
     "exec": {
       "enabled": true,
       "enable_deny_patterns": true,
-      "allow_remote": true,
       "timeout_seconds": 60
     },
     "task": { "enabled": true },

@@ -41,8 +41,8 @@ Chagent，Chagent 通过内置的 `pico` WebSocket 通道收发消息。
 
 ## 3. 运行形态与核心组件
 
-一个 `gateway` 进程内包含：channel manager（仅 pico）、agent loop、工具注册、cron/heartbeat、
-媒体清理、health server 与配置热重载。核心代码位置：
+一个 `gateway` 进程内包含：channel manager（仅 pico）、agent loop、工具注册、heartbeat、
+媒体清理、health server 与配置热重载；定时任务由 Server 调度。核心代码位置：
 
 | 组件 | 关键包/文件 | 说明 |
 |---|---|---|
