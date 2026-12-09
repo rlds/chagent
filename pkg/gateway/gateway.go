@@ -2,14 +2,12 @@ package gateway
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"net"
 	"os"
 	"os/signal"
 	"path/filepath"
 	"strconv"
-	"strings"
 	"sync"
 	"sync/atomic"
 	"syscall"
@@ -20,7 +18,6 @@ import (
 	"github.com/rlds/chagent/pkg/channels"
 	_ "github.com/rlds/chagent/pkg/channels/pico"
 	"github.com/rlds/chagent/pkg/config"
-	"github.com/rlds/chagent/pkg/cron"
 	runtimeevents "github.com/rlds/chagent/pkg/events"
 	"github.com/rlds/chagent/pkg/health"
 	"github.com/rlds/chagent/pkg/heartbeat"
@@ -43,7 +40,6 @@ const (
 )
 
 type services struct {
-	CronService      *cron.CronService
 	HeartbeatService *heartbeat.HeartbeatService
 	MediaStore       media.MediaStore
 	ChannelManager   *channels.Manager
@@ -411,8 +407,6 @@ func setupAndStartServices(
 ) (*services, error) {
 	runningServices := &services{}
 
-	// chagent 只服务 Pico；定时调度统一由 Server 负责，本地 cron service/tool 不再启动。
-	// 保留 services.CronService 字段以兼容生命周期/测试中的 nil 清理。
 	var err error
 
 	runningServices.HeartbeatService = heartbeat.NewHeartbeatService(
@@ -497,9 +491,6 @@ func stopAndCleanupServices(runningServices *services, shutdownTimeout time.Dura
 	}
 	if runningServices.HeartbeatService != nil {
 		runningServices.HeartbeatService.Stop()
-	}
-	if runningServices.CronService != nil {
-		runningServices.CronService.Stop()
 	}
 	if runningServices.MediaStore != nil {
 		if fms, ok := runningServices.MediaStore.(*media.FileMediaStore); ok {
@@ -609,7 +600,6 @@ func restartServices(
 ) error {
 	cfg := al.GetConfig()
 
-	// Pico-only：cron 由 Server 统一调度，本地不重启 cron service。
 	var err error
 
 	runningServices.HeartbeatService = heartbeat.NewHeartbeatService(
@@ -737,84 +727,6 @@ func getFileSize(path string) int64 {
 		return 0
 	}
 	return info.Size()
-}
-
-// newCronCoordinator 构造 Client loopback 协调器。
-// 未配置 agent 名称/Pico token 时返回 nil，保留旧 cron 兼容路径。
-func newCronCoordinator(cfg *config.Config) *tools.CronRunCoordinator {
-	if cfg == nil {
-		return nil
-	}
-	agent := strings.TrimSpace(os.Getenv(config.AgentNameEnv))
-	if agent == "" {
-		return nil
-	}
-	var token string
-	if ch := cfg.Channels[config.ChannelPico]; ch != nil {
-		// ApplyNameDerivedPicoToken 把 token 写入解码后的 PicoSettings，
-		// 不一定回写 ch.Settings 原始 JSON；必须读取 GetDecoded 的结果。
-		decoded, _ := ch.GetDecoded()
-		if settings, ok := decoded.(*config.PicoSettings); ok && settings != nil {
-			token = settings.Token.String()
-		}
-		if token == "" && len(ch.Settings) > 0 {
-			var settings config.PicoSettings
-			if err := json.Unmarshal(ch.Settings, &settings); err == nil {
-				token = settings.Token.String()
-			}
-		}
-	} else {
-		return nil
-	}
-	if token == "" {
-		return nil
-	}
-	baseURL := strings.TrimSpace(os.Getenv("CHAGENT_CRON_COORDINATOR_URL"))
-	if baseURL == "" {
-		baseURL = "http://127.0.0.1:18079"
-	}
-	coordinator := tools.NewCronRunCoordinator(baseURL, token, agent)
-	return coordinator
-}
-
-func setupCronTool(
-	agentLoop *agent.AgentLoop,
-	msgBus *bus.MessageBus,
-	workspace string,
-	restrict bool,
-	execTimeout time.Duration,
-	cfg *config.Config,
-) (*cron.CronService, error) {
-	cronStorePath := filepath.Join(workspace, "cron", "jobs.json")
-
-	cronService := cron.NewCronService(cronStorePath, nil)
-	agentLoop.SetCronService(cronService)
-
-	var cronTool *tools.CronTool
-	if cfg.Tools.IsToolEnabled("cron") {
-		var err error
-		cronTool, err = tools.NewCronTool(cronService, agentLoop, msgBus, workspace, restrict, execTimeout, cfg)
-		if err != nil {
-			return nil, fmt.Errorf("critical error during CronTool initialization: %w", err)
-		}
-
-		agentLoop.RegisterTool(cronTool)
-		cronTool.SetCoordinator(newCronCoordinator(cfg))
-	}
-
-	if cronTool != nil {
-		cronService.SetOnJob(func(job *cron.CronJob) (string, error) {
-			result := cronTool.ExecuteJob(context.Background(), job)
-			// ExecuteJob 为兼容工具返回值是 string；Claim/Finish 失败以“错误：”返回，
-			// 必须转成 cron error，不能把投递失败记成 LastStatus=ok。
-			if strings.HasPrefix(strings.TrimSpace(result), "错误：") {
-				return result, fmt.Errorf("%s", result)
-			}
-			return result, nil
-		})
-	}
-
-	return cronService, nil
 }
 
 func createHeartbeatHandler(agentLoop *agent.AgentLoop) func(prompt, channel, chatID string) *tools.ToolResult {

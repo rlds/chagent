@@ -361,17 +361,6 @@ func TestValidateToolArgs_RealSchemas(t *testing.T) {
 		"required": []string{"command"},
 	}
 
-	cronSchema := map[string]any{
-		"type": "object",
-		"properties": map[string]any{
-			"action": map[string]any{
-				"type": "string",
-				"enum": []any{"add", "list", "remove", "enable", "disable"},
-			},
-		},
-		"required": []string{"action"},
-	}
-
 	webSearchSchema := map[string]any{
 		"type": "object",
 		"properties": map[string]any{
@@ -410,19 +399,6 @@ func TestValidateToolArgs_RealSchemas(t *testing.T) {
 			schema:  execSchema,
 			args:    map[string]any{"command": "ls", "malicious": "payload"},
 			wantErr: "unexpected property \"malicious\"",
-		},
-
-		// CronTool
-		{
-			name:   "cron valid enum value",
-			schema: cronSchema,
-			args:   map[string]any{"action": "add"},
-		},
-		{
-			name:    "cron invalid enum value",
-			schema:  cronSchema,
-			args:    map[string]any{"action": "destroy"},
-			wantErr: "not in enum",
 		},
 
 		// WebSearchTool

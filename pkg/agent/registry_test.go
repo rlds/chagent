@@ -316,7 +316,6 @@ func TestNewAgentLoop_DoesNotRegisterRemovedCronTool(t *testing.T) {
 	defer cleanupWorkspace(t, workspace)
 	cfg := testCfg(nil)
 	cfg.Agents.Defaults.Workspace = workspace
-	cfg.Tools.Cron.Enabled = true
 	al := NewAgentLoop(cfg, bus.NewMessageBus(), &mockRegistryProvider{})
 	defer al.Close()
 	agent := al.GetRegistry().GetDefaultAgent()

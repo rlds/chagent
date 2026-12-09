@@ -826,14 +826,6 @@ type WebSearchConfig struct {
 	MaxResults int          `json:"max_results,omitempty" yaml:"max_results,omitempty"`
 }
 
-type CronToolsConfig struct {
-	ToolConfig `envPrefix:"CHAGENT_TOOLS_CRON_"`
-	// 0 表示不设超时。
-	ExecTimeoutMinutes    int      `json:"exec_timeout_minutes"`
-	AllowCommand          bool     `json:"allow_command"`
-	CommandAllowedRemotes []string `json:"command_allowed_remotes"`
-}
-
 type ExecConfig struct {
 	ToolConfig          ``
 	EnableDenyPatterns  bool     `                                 json:"enable_deny_patterns"`
@@ -944,7 +936,6 @@ type ToolsConfig struct {
 	Web             WebToolsConfig `json:"web"               yaml:"web,omitempty"`
 	// WebSearch 是 web_search 工具的独立配置：只允许外部通用搜索 API。
 	WebSearch    WebSearchConfig    `json:"web_search"        yaml:"web_search,omitempty"`
-	Cron         CronToolsConfig    `json:"cron"              yaml:"-"`
 	Exec         ExecConfig         `json:"exec"              yaml:"-"`
 	Skills       SkillsToolsConfig  `json:"skills"            yaml:"skills,omitempty"`
 	MediaCleanup MediaCleanupConfig `json:"media_cleanup"     yaml:"-"`
@@ -1457,8 +1448,6 @@ func (t *ToolsConfig) IsToolEnabled(name string) bool {
 		return t.WebSearch.Enabled
 	case "web":
 		return t.Web.Enabled
-	case "cron":
-		return t.Cron.Enabled
 	case "exec":
 		return t.Exec.Enabled
 	case "skills":

@@ -17,7 +17,6 @@ func BuiltinDefinitions() []Definition {
 		checkCommand(),
 		clearCommand(),
 		contextCommand(),
-		cronCommand(),
 		subagentsCommand(),
 		reloadCommand(),
 	}

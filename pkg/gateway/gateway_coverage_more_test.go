@@ -241,22 +241,6 @@ func TestOpenGatewayListenersErrorPaths(t *testing.T) {
 	}
 }
 
-func TestSetupCronToolExecConfigError(t *testing.T) {
-	cfg := config.DefaultConfig()
-	cfg.Agents.Defaults.Workspace = t.TempDir()
-	cfg.Tools.Cron.Enabled = true // legacy cron path is opt-in; server owns scheduling
-	cfg.Tools.Exec.EnableDenyPatterns = true
-	cfg.Tools.Exec.CustomDenyPatterns = []string{"("} // invalid regexp
-	msgBus := bus.NewMessageBus()
-	al := agent.NewAgentLoop(cfg, msgBus, &startupBlockedProvider{reason: "not used"})
-	t.Cleanup(al.Close)
-
-	_, err := setupCronTool(al, msgBus, cfg.WorkspacePath(), false, time.Minute, cfg)
-	if err == nil || !strings.Contains(err.Error(), "CronTool initialization") {
-		t.Fatalf("setupCronTool error = %v, want CronTool initialization error", err)
-	}
-}
-
 func TestGatewayPicoChannelLifecycle(t *testing.T) {
 	// Enabling the pico channel in config exercises the "channels enabled"
 	// startup branch and the pico channel start/stop path inside runGateway.
@@ -424,7 +408,7 @@ func TestGatewayProviderCreationFailure(t *testing.T) {
 }
 
 // TestGatewayServiceSetupFailure covers a setupAndStartServices failure during
-// startup: the cron store path is a regular file, so CronService.Start fails.
+// startup: the legacy cron store path is no longer used by the gateway.
 // TestGatewayPidWriteFailureClosesListeners covers the pid-file write failure
 // path: listeners are opened first, the pid write fails (read-only workspace)
 // and the already-opened listeners are closed again before returning.

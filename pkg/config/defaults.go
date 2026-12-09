@@ -292,14 +292,6 @@ func DefaultConfig() *Config {
 				},
 				FetchLimitBytes: 10 * 1024 * 1024, // web_fetch 外部开启时使用
 			},
-			// 定时任务由 Server 的 cron_jobs 模块调度；chagent 不再默认启用本地 cron。
-			Cron: CronToolsConfig{
-				ToolConfig: ToolConfig{
-					Enabled: false,
-				},
-				ExecTimeoutMinutes: 5,
-				AllowCommand:       true,
-			},
 			Exec: ExecConfig{
 				ToolConfig: ToolConfig{
 					Enabled: true,
