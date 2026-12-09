@@ -39,7 +39,7 @@ func NewJSONQueryTool(workspace string, restrict bool, allowPaths ...[]*regexp.R
 func (t *JSONQueryTool) Name() string { return jsonQueryToolName }
 
 func (t *JSONQueryTool) Description() string {
-	return "读取文件中的 JSON（可包含前置文本），按路径查询结构化结果。支持 `a.b`、`a[0]`、`a[*].b`；用于 MCP/工具生成的 JSON 结果，避免编写解析脚本。"
+	return "读取 JSON 文件并按路径查询结构化结果，优先用于 .json、.artifacts/mcp/*.txt 和 MCP/工具返回的 JSON。支持 `a.b`、`a[0]`、`a[*].b`，可跳过前置非 JSON 文本；不要为简单的 JSON 提取编写 Python/jq 脚本。"
 }
 
 func (t *JSONQueryTool) Parameters() map[string]any {
@@ -48,11 +48,11 @@ func (t *JSONQueryTool) Parameters() map[string]any {
 		"properties": map[string]any{
 			"path": map[string]any{
 				"type":        "string",
-				"description": "JSON 文件路径（工作区相对路径或允许的绝对路径）。",
+				"description": "JSON 文件路径（工作区相对路径或允许的绝对路径）；支持 MCP artifact 带前置日志文本的文件。",
 			},
 			"query": map[string]any{
 				"type":        "string",
-				"description": "可选查询路径，例如 `nodes`、`nodes[0]`、`clusters[*].name`；为空返回整个 JSON。",
+				"description": "可选查询路径，例如 `nodes`、`nodes[0]`、`clusters[*].name`；`$` 可省略；为空返回整个 JSON。字段不存在时先查整体结构，不要直接改用 Python。",
 			},
 			"limit": map[string]any{
 				"type":        "integer",
@@ -98,13 +98,13 @@ func (t *JSONQueryTool) Execute(_ context.Context, args map[string]any) *ToolRes
 
 	root, start, err := decodeFirstJSONValue(data)
 	if err != nil {
-		return ErrorResult(fmt.Sprintf("解析 JSON 失败：%v", err))
+		return ErrorResult(fmt.Sprintf("解析 JSON 失败：%v；json_query 会跳过前置文本，仍失败时请确认文件是否为 JSON，非 JSON 用 read_file/grep", err))
 	}
 	_ = start
 
 	value, err := evalJSONQuery(root, query)
 	if err != nil {
-		return ErrorResult(err.Error())
+		return ErrorResult(fmt.Sprintf("%v；可先用空 query 查看整体结构，不要直接改用 Python/jq", err))
 	}
 	if arr, ok := value.([]any); ok && len(arr) > limit {
 		value = map[string]any{
