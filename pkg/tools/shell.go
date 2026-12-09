@@ -218,7 +218,7 @@ func (t *ExecTool) Name() string {
 }
 
 func (t *ExecTool) Description() string {
-	return `执行 shell 命令。长时间运行的命令用 background=true（返回 sessionId）。交互式命令用 pty=true（可与 background=true 组合）。用 sessionId 配合 poll/read/write/send-keys/kill 管理后台会话。进程退出 30 分钟后会话自动清理；可提前用 kill 终止。输出缓冲上限 1MB。`
+	return `执行 shell 命令。读取工作区文件优先用 read_file/grep；exec 只执行必要命令。命令使用工作区相对路径，不要写 cd /绝对工作区路径，当前工作目录已经是工作区；不要用 awk/sed 的 /正则/ 形式，路径护栏可能把它误判为绝对路径。长时间运行的命令用 background=true（返回 sessionId）。交互式命令用 pty=true（可与 background=true 组合）。用 sessionId 配合 poll/read/write/send-keys/kill 管理后台会话。进程退出 30 分钟后会话自动清理；可提前用 kill 终止。输出缓冲上限 1MB。`
 }
 
 //nolint:dupl // 工具参数 schema 有意使用相似的 JSON-schema map 字面量。
@@ -233,7 +233,7 @@ func (t *ExecTool) Parameters() map[string]any {
 			},
 			"command": map[string]any{
 				"type":        "string",
-				"description": "要执行的 shell 命令（run 时必填）",
+				"description": "要执行的 shell 命令（run 时必填）。使用工作区相对路径，不要 cd 到绝对工作区路径，不要用 awk/sed 的 /正则/ 读取文件。",
 			},
 			"sessionId": map[string]any{
 				"type":        "string",
@@ -1304,7 +1304,7 @@ func (t *ExecTool) guardCommand(command, cwd string) string {
 				if lexicalRel, lexicalErr := filepath.Rel(cwdPath, p); lexicalErr == nil && !strings.HasPrefix(lexicalRel, "..") {
 					continue
 				}
-				return "命令被安全护栏拦截（路径位于工作目录之外）"
+				return "命令被安全护栏拦截（路径位于工作目录之外；若为 awk/sed 的 /正则/，请改用 grep/read_file）"
 			}
 		}
 	}

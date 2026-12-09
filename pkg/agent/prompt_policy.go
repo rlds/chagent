@@ -91,6 +91,8 @@ func pathToolPolicyPrompt(allowedTools []string, includeToolUse bool) string {
 		}
 		if toolAllowed(allowedTools, "exec") {
 			toolLines = append(toolLines, "- 需要执行操作时必须调用工具；没有工具结果不得声称已完成。")
+			toolLines = append(toolLines, "- 读取工作区文件优先用 read_file 或 grep，不要用 exec+awk/sed 读取；exec 只执行必要的命令。")
+			toolLines = append(toolLines, "- exec 命令使用工作区相对路径；不要写 `cd /绝对工作区路径`，当前工作目录已经是工作区；不要用 awk/sed 的 `/正则/` 形式，路径护栏可能把它误判为工作区外绝对路径。")
 			toolLines = append(toolLines, "- 每条命令检查 exit code 与错误输出，失败要调查原因；长时间任务用后台任务运行，记下任务 id，完成后读取输出，不要空转轮询。")
 		}
 		if toolAllowed(allowedTools, "skill") {
