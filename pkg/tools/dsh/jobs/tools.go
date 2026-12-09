@@ -145,7 +145,7 @@ func (t *JobRunTool) Name() string { return toolNameJobRun }
 
 // Description 实现 toolshared.Tool。
 func (t *JobRunTool) Description() string {
-	return "在工作区后台启动一条 shell 命令，立即返回 job_id。长命令（构建、测试、训练、下载）用本工具而不是阻塞式 exec；" +
+	return "在工作区后台启动一条 shell 命令，立即返回 job_id。仅用于必须后台运行或长耗时的脚本/命令（构建、测试、训练、下载），不要用于读取文件、日志或目录（应使用 read_file/grep/glob/list_dir）。" +
 		"之后用 job_output 读取增量/尾部输出、job_list 查看状态、job_kill 终止（按进程组 SIGTERM→SIGKILL）。" +
 		"后台命令要与前台解耦：不要等待交互式输入，stdin 已关闭。完成不会主动通知，需要结果时用 job_output 的 wait。"
 }
