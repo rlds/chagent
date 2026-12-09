@@ -145,6 +145,7 @@ func (t *MemoryEditTool) Execute(_ context.Context, args map[string]any) *toolsh
 	if rev, ok := args["expected_revision"].(string); ok && strings.TrimSpace(rev) != "" {
 		sum := sha256.Sum256(current)
 		if "sha256:"+hex.EncodeToString(sum[:]) != strings.TrimSpace(rev) {
+			t.store.editConflicts.Add(1)
 			return toolshared.ErrorResult("memory revision 冲突：文件已被其他操作修改，请重新读取后再写。")
 		}
 	}
@@ -167,6 +168,7 @@ func (t *MemoryEditTool) Execute(_ context.Context, args map[string]any) *toolsh
 		return toolshared.ErrorResult(fmt.Sprintf("content 过大：%d bytes，上限 %d", len(content), memoryFactMax))
 	}
 	if re := findMemorySecret(content); re != "" {
+		t.store.secretRejected.Add(1)
 		return toolshared.ErrorResult(fmt.Sprintf("拒绝写入疑似密钥/凭据（匹配 %s）", re))
 	}
 
@@ -206,6 +208,7 @@ func (t *MemoryEditTool) Execute(_ context.Context, args map[string]any) *toolsh
 		return toolshared.ErrorResult(fmt.Sprintf("写入 memory 文件失败：%v", err))
 	}
 
+	t.store.editCount.Add(1)
 	return toolshared.SilentResult(fmt.Sprintf("memory_edit ok: action=%s path=%s section=%s old_bytes=%d new_bytes=%d revision=sha256:%s",
 		action, path, section, len(current), len(updated), fileRevision(updated)))
 }

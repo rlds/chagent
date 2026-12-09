@@ -228,3 +228,50 @@ new
 		t.Fatalf("facts = %#v, want newest b", facts)
 	}
 }
+
+func TestBuildMessagesInjectsRelevantMemory(t *testing.T) {
+	workspace := t.TempDir()
+	store := NewMemoryStore(workspace)
+	writeMemoryFile(t, filepath.Join(store.TopicsDir(), "cce.md"), `---
+id: cce
+type: project
+title: CCE deployment rollout
+updated_at: 2026-12-09
+tags: [cce, deployment]
+---
+Progressing=false means not progressing.
+`)
+	cb := NewContextBuilder(workspace)
+	cb.memory = store
+	messages := cb.BuildMessagesFromPrompt(PromptBuildRequest{CurrentMessage: "CCE deployment rollout 告警"})
+	if len(messages) == 0 {
+		t.Fatal("no messages built")
+	}
+	found := false
+	for _, msg := range messages {
+		if strings.Contains(msg.Content, "相关记忆") && strings.Contains(msg.Content, "CCE deployment rollout") {
+			found = true
+			break
+		}
+	}
+	if !found {
+		t.Fatalf("messages do not contain relevant memory: %#v", messages)
+	}
+}
+
+func TestMemoryV2EnvToggleRollback(t *testing.T) {
+	t.Setenv("CHAGENT_MEMORY_V2", "0")
+	workspace := t.TempDir()
+	store := NewMemoryStore(workspace)
+	if store.V2Enabled() {
+		t.Fatal("v2 should be disabled")
+	}
+	writeMemoryFile(t, store.IndexPath(), "legacy full memory content")
+	got := store.GetMemoryContext()
+	if !strings.Contains(got, "legacy full memory content") {
+		t.Fatalf("legacy context = %q", got)
+	}
+	if store.RelevantContext("legacy", 3, 1024) != "" {
+		t.Fatal("relevant context should be disabled in legacy mode")
+	}
+}

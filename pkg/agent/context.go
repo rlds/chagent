@@ -1077,6 +1077,23 @@ func (cb *ContextBuilder) BuildMessagesFromPrompt(req PromptBuildRequest) []prov
 		contentBlocks = append(contentBlocks, promptContentBlock(fallbackPart, nil))
 	}
 
+	if !req.SuppressDefaultSystemPrompt && cb.memory != nil && strings.TrimSpace(req.CurrentMessage) != "" {
+		if relevant := cb.memory.RelevantContext(req.CurrentMessage, 3, 6*1024); relevant != "" {
+			part := PromptPart{
+				ID:      "context.memory_relevant",
+				Layer:   PromptLayerContext,
+				Slot:    PromptSlotMemory,
+				Source:  PromptSource{ID: PromptSourceMemory, Name: "memory:relevant"},
+				Title:   "relevant memory",
+				Content: "## 相关记忆\n\n" + relevant,
+				Stable:  false,
+				Cache:   PromptCacheNone,
+			}
+			stringParts = append(stringParts, part.Content)
+			contentBlocks = append(contentBlocks, promptContentBlock(part, nil))
+		}
+	}
+
 	fullSystemPrompt := strings.Join(stringParts, "\n\n---\n\n")
 
 	// 记录 system prompt 摘要以便调试（仅 debug 模式）。

@@ -12,7 +12,10 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"sync/atomic"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/rlds/chagent/pkg/fileutil"
 )
@@ -54,6 +57,14 @@ type MemoryStore struct {
 	memoryFile string
 	topicsDir  string
 	expDir     string
+	v2         bool
+
+	searchCount    atomic.Int64
+	searchHits     atomic.Int64
+	editCount      atomic.Int64
+	editConflicts  atomic.Int64
+	secretRejected atomic.Int64
+	injectedBytes  atomic.Int64
 }
 
 // NewMemoryStore 使用给定工作区创建 MemoryStore，并确保目录存在。
@@ -65,11 +76,38 @@ func NewMemoryStore(workspace string) *MemoryStore {
 		memoryFile: filepath.Join(memoryDir, memoryIndexFile),
 		topicsDir:  filepath.Join(memoryDir, memoryTopicsDir),
 		expDir:     filepath.Join(memoryDir, memoryExperiences),
+		v2:         memoryV2EnabledFromEnv(),
 	}
 	_ = os.MkdirAll(ms.topicsDir, 0o755)
 	_ = os.MkdirAll(ms.expDir, 0o755)
 	return ms
 }
+
+// MemoryStats 是记忆子系统的轻量运行指标。
+type MemoryStats struct {
+	SearchCount    int64 `json:"search_count"`
+	SearchHits     int64 `json:"search_hits"`
+	EditCount      int64 `json:"edit_count"`
+	EditConflicts  int64 `json:"edit_conflicts"`
+	SecretRejected int64 `json:"secret_rejected"`
+	InjectedBytes  int64 `json:"injected_bytes"`
+}
+
+func (ms *MemoryStore) Stats() MemoryStats {
+	if ms == nil {
+		return MemoryStats{}
+	}
+	return MemoryStats{
+		SearchCount:    ms.searchCount.Load(),
+		SearchHits:     ms.searchHits.Load(),
+		EditCount:      ms.editCount.Load(),
+		EditConflicts:  ms.editConflicts.Load(),
+		SecretRejected: ms.secretRejected.Load(),
+		InjectedBytes:  ms.injectedBytes.Load(),
+	}
+}
+
+func (ms *MemoryStore) V2Enabled() bool { return ms == nil || ms.v2 }
 
 func (ms *MemoryStore) IndexPath() string      { return ms.memoryFile }
 func (ms *MemoryStore) TopicsDir() string      { return ms.topicsDir }
@@ -238,11 +276,13 @@ func (ms *MemoryStore) ReadFact(id string) (MemoryFact, bool) {
 
 // Search 按 query、tags、type 检索事实；不依赖 embedding。
 func (ms *MemoryStore) Search(query string, tags []string, typ string, limit int) []MemoryFact {
+	ms.searchCount.Add(1)
 	facts, err := ms.ListFacts()
 	if err != nil {
 		return nil
 	}
 	query = strings.ToLower(strings.TrimSpace(query))
+	tokens := memoryQueryTokens(query)
 	type scored struct {
 		fact  MemoryFact
 		score int
@@ -258,11 +298,13 @@ func (ms *MemoryStore) Search(query string, tags []string, typ string, limit int
 		if query == "" {
 			score = 1
 		}
-		if query != "" && strings.Contains(title, query) {
-			score += 8
-		}
-		if query != "" && strings.Contains(content, query) {
-			score += 4
+		for _, token := range tokens {
+			if strings.Contains(title, token) {
+				score += 8
+			}
+			if strings.Contains(content, token) {
+				score += 4
+			}
 		}
 		for _, want := range tags {
 			for _, got := range f.Tags {
@@ -288,12 +330,36 @@ func (ms *MemoryStore) Search(query string, tags []string, typ string, limit int
 	for _, r := range results[:limit] {
 		out = append(out, r.fact)
 	}
+	ms.searchHits.Add(int64(len(out)))
 	return out
 }
 
 // GetMemoryContext 返回供 prompt 使用的记忆上下文。
 // 不再注入全文：索引有预算，事实按需由 memory_search 获取。
 func (ms *MemoryStore) GetMemoryContext() string {
+	if ms != nil && !ms.v2 {
+		// 灰度回滚：CHAGENT_MEMORY_V2=0 时恢复旧行为（全文 + 最近 3 天）。
+		longTerm := ms.ReadLongTerm()
+		recent := ms.GetRecentDailyNotes(3)
+		if longTerm == "" && recent == "" {
+			return ""
+		}
+		var legacy strings.Builder
+		if longTerm != "" {
+			legacy.WriteString("## 长期记忆\n\n")
+			legacy.WriteString(longTerm)
+		}
+		if recent != "" {
+			if longTerm != "" {
+				legacy.WriteString("\n\n---\n\n")
+			}
+			legacy.WriteString("## 最近日记\n\n")
+			legacy.WriteString(recent)
+		}
+		result := legacy.String()
+		ms.injectedBytes.Store(int64(len(result)))
+		return result
+	}
 	index := truncateMemoryText(ms.LoadIndex(), memoryIndexInject)
 	recent := truncateMemoryText(ms.GetRecentDailyNotes(1), memoryRecentInject)
 
@@ -317,6 +383,7 @@ func (ms *MemoryStore) GetMemoryContext() string {
 	if len(result) > memoryInjectMax {
 		result = truncateMemoryText(result, memoryInjectMax)
 	}
+	ms.injectedBytes.Store(int64(len(result)))
 	return result
 }
 
@@ -423,4 +490,88 @@ func firstLine(s string) string {
 		line = line[:120] + "..."
 	}
 	return line
+}
+
+// memoryQueryTokens 将用户/任务文本切成可检索 token。
+// 中文短语额外生成 2-rune bigram，避免整句无法命中。
+func memoryQueryTokens(query string) []string {
+	query = strings.ToLower(strings.TrimSpace(query))
+	if query == "" {
+		return nil
+	}
+	parts := strings.FieldsFunc(query, func(r rune) bool {
+		return !(unicode.IsLetter(r) || unicode.IsDigit(r))
+	})
+	seen := map[string]struct{}{}
+	out := make([]string, 0, len(parts)*2)
+	add := func(token string) {
+		token = strings.TrimSpace(token)
+		if utf8.RuneCountInString(token) < 2 {
+			return
+		}
+		if _, ok := seen[token]; ok {
+			return
+		}
+		seen[token] = struct{}{}
+		out = append(out, token)
+	}
+	for _, part := range parts {
+		add(part)
+		runes := []rune(part)
+		if len(runes) > 4 && containsCJK(runes) {
+			for i := 0; i+1 < len(runes) && len(out) < 64; i++ {
+				add(string(runes[i : i+2]))
+			}
+		}
+	}
+	if len(out) > 64 {
+		out = out[:64]
+	}
+	return out
+}
+
+func containsCJK(runes []rune) bool {
+	for _, r := range runes {
+		if unicode.Is(unicode.Han, r) {
+			return true
+		}
+	}
+	return false
+}
+
+// RelevantContext 为当前 user/task 返回按需注入的相关事实摘要。
+// 它不是 memory_search 的替代，而是让常见任务无需额外 tool 调用即可看到
+// 最相关的少量事实；总字节由调用方预算限制。
+func (ms *MemoryStore) RelevantContext(query string, limit, maxBytes int) string {
+	if ms != nil && !ms.v2 {
+		return ""
+	}
+	if strings.TrimSpace(query) == "" || limit <= 0 {
+		return ""
+	}
+	facts := ms.Search(query, nil, "", limit)
+	if len(facts) == 0 {
+		return ""
+	}
+	var sb strings.Builder
+	for _, f := range facts {
+		snippet := firstLine(f.Content)
+		if len(snippet) > 400 {
+			snippet = snippet[:400] + "..."
+		}
+		sb.WriteString(fmt.Sprintf("- [%s] %s\n  path: %s\n  updated: %s\n  %s\n", f.Type, f.Title, f.Path, f.UpdatedAt, snippet))
+		if sb.Len() >= maxBytes {
+			break
+		}
+	}
+	return truncateMemoryText(sb.String(), maxBytes)
+}
+
+func memoryV2EnabledFromEnv() bool {
+	switch strings.ToLower(strings.TrimSpace(os.Getenv("CHAGENT_MEMORY_V2"))) {
+	case "0", "false", "off", "no":
+		return false
+	default:
+		return true
+	}
 }
