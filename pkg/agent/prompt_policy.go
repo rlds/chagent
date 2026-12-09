@@ -136,6 +136,7 @@ func pathToolPolicyPrompt(allowedTools []string, includeToolUse bool) string {
 	b.WriteString("\n\n## 工具与技能优先\n\n")
 	b.WriteString("- 用户明确要求使用 MCP 工具、技能或指定工具时，先按对应工具/SKILL.md 执行并用工具结果完成任务；不得用自写脚本或等价代码替代对应工具。\n")
 	b.WriteString("- 技能/MCP/工具调用失败时，先按错误信息修正参数/路径/权限并有限重试；只有确认工具不可用或重试后仍失败时，才返回错误并说明工具名、错误信息与不能执行的具体原因；禁止在工具异常时直接写代码绕过。\n")
+	b.WriteString("- 禁止把 AK/SK、token、password 等凭据写入工作区文件（包括临时 env、脚本或日志）；需要环境变量时通过密钥工具/运行时注入，确保不落盘。\n")
 	b.WriteString("- 除用户明确要求代码开发或修改代码外，禁止编写业务代码；优先使用现有技能、MCP 可用工具、系统命令与内置工具。为运行现有技能/工具所需的最小运行时适配（如 Python 版本 shim、技能启动脚本）不属于业务代码；JSON/结构化数据读取优先使用 json_query，不要为此编写 Python。\n")
 	b.WriteString("- 只有用户明确要求写代码实现需求时才允许编写业务代码；确认现有技能/MCP/内置工具无法完成任务时，说明限制并按结论、结果与不能执行原因回复，不得擅自把任务转成业务代码实现。\n")
 
