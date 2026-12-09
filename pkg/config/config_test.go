@@ -918,8 +918,8 @@ func TestDefaultConfig_MessageMediaDisabled(t *testing.T) {
 	if !cfg.Tools.Message.Enabled {
 		t.Fatal("DefaultConfig().Tools.Message.Enabled should be true")
 	}
-	if cfg.Tools.Message.MediaEnabled {
-		t.Fatal("DefaultConfig().Tools.Message.MediaEnabled should be false")
+	if !cfg.Tools.Message.MediaEnabled {
+		t.Fatal("DefaultConfig().Tools.Message.MediaEnabled should be true")
 	}
 }
 

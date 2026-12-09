@@ -175,20 +175,35 @@ func registerSharedTools(
 
 		if cfg.Tools.IsToolEnabled("message") {
 			messageTool := tools.NewMessageTool()
+			messageTool.ConfigureLocalMedia(
+				agent.Workspace,
+				cfg.Agents.Defaults.RestrictToWorkspace,
+				cfg.Agents.Defaults.GetMaxMediaSize(),
+				allowReadPaths,
+			)
 			messageTool.SetSendCallback(func(
 				ctx context.Context,
 				channel, chatID, content, replyToMessageID string,
 				mediaParts []bus.MediaPart,
 			) error {
+				context := bus.NewOutboundContext(channel, chatID, replyToMessageID)
+				sessionKey := tools.ToolSessionKey(ctx)
 				if len(mediaParts) > 0 {
-					return fmt.Errorf("message 媒体附件已禁用；请使用 send_file 或启用 tools.message.media_enabled")
+					return msgBus.PublishOutboundMedia(ctx, bus.OutboundMediaMessage{
+						Channel:    channel,
+						ChatID:     chatID,
+						Context:    context,
+						AgentID:    agentID,
+						SessionKey: sessionKey,
+						Parts:      mediaParts,
+					})
 				}
 				return msgBus.PublishOutbound(ctx, bus.OutboundMessage{
 					Channel:          channel,
 					ChatID:           chatID,
-					Context:          bus.NewOutboundContext(channel, chatID, replyToMessageID),
+					Context:          context,
 					AgentID:          agentID,
-					SessionKey:       tools.ToolSessionKey(ctx),
+					SessionKey:       sessionKey,
 					Content:          content,
 					ReplyToMessageID: replyToMessageID,
 				})

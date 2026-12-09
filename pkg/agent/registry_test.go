@@ -368,4 +368,15 @@ func TestDefaultMediaAndMessageToolsRegistered(t *testing.T) {
 			t.Fatalf("default tool %q is not registered", name)
 		}
 	}
+	messageTool, ok := agent.Tools.Get("message")
+	if !ok {
+		t.Fatal("message tool missing")
+	}
+	props, ok := messageTool.Parameters()["properties"].(map[string]any)
+	if !ok {
+		t.Fatal("message tool properties missing")
+	}
+	if _, ok := props["media"]; !ok {
+		t.Fatal("message media attachment should be enabled by default")
+	}
 }
