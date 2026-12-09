@@ -781,6 +781,14 @@ func transientLLMRetryReason(err error) (string, bool) {
 		return "timeout", true
 	}
 
+	if strings.Contains(errMsg, "502 bad gateway") ||
+		strings.Contains(errMsg, "503 service unavailable") ||
+		strings.Contains(errMsg, "504 gateway") ||
+		strings.Contains(errMsg, "gateway time-out") ||
+		strings.Contains(errMsg, "gateway timeout") {
+		return "server_error", true
+	}
+
 	if strings.Contains(errMsg, "connection reset") ||
 		strings.Contains(errMsg, "connection refused") ||
 		strings.Contains(errMsg, "broken pipe") ||

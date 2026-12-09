@@ -402,6 +402,7 @@ func TestCoverProviderAndRewriteHelpers(t *testing.T) {
 		{nil, false},
 		{errors.New("connection reset by peer"), true},
 		{errors.New("deadline exceeded"), true},
+		{errors.New("Status: 504 Gateway Time-out"), true},
 		{errors.New("random failure"), false},
 	}
 	for _, tc := range cases {

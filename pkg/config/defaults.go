@@ -40,7 +40,7 @@ func DefaultConfig() *Config {
 					SeparateMessages: false,
 				},
 				SplitOnMarker:       false,
-				MaxLLMRetries:       6,
+				MaxLLMRetries:       8,
 				LLMRetryBackoffSecs: 2,
 				WorkspaceContext:    DefaultWorkspaceContextConfig(),
 				RuntimeContext:      DefaultRuntimeContextConfig(),
