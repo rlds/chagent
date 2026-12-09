@@ -193,7 +193,7 @@ func TestWithMemoryCompanionTools(t *testing.T) {
 		{name: "read_file gains companions", in: []string{"read_file", "exec"}, want: []string{"read_file", "exec", "json_query", "memory_search", "memory_edit"}},
 		{name: "existing companions not duplicated", in: []string{"read_file", "json_query", "memory_search"}, want: []string{"read_file", "json_query", "memory_search", "memory_edit"}},
 		{name: "write adds memory edit", in: []string{"read_file", "write_file"}, want: []string{"read_file", "write_file", "json_query", "memory_search", "memory_edit"}},
-		{name: "memory tools always enabled", in: []string{"exec", "write_file"}, want: []string{"exec", "write_file", "memory_search", "memory_edit"}},
+		{name: "default tools always enabled", in: []string{"exec", "write_file"}, want: []string{"exec", "write_file", "json_query", "memory_search", "memory_edit"}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

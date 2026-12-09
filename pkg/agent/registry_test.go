@@ -330,3 +330,23 @@ func TestNewAgentLoop_DoesNotRegisterPicoRemovedTools(t *testing.T) {
 		}
 	}
 }
+
+func TestJSONQueryToolRegisteredWithoutReadFileSwitch(t *testing.T) {
+	workspace := setupWorkspace(t, map[string]string{"AGENT.md": "# Agent\n"})
+	defer cleanupWorkspace(t, workspace)
+
+	cfg := testCfg([]config.AgentConfig{{ID: "main", Default: true, Workspace: workspace}})
+	cfg.Agents.Defaults.Workspace = workspace
+	cfg.Tools.ReadFile.Enabled = false
+	cfg.Tools.WriteFile.Enabled = false
+
+	al := NewAgentLoop(cfg, bus.NewMessageBus(), &mockRegistryProvider{})
+	defer al.Close()
+	agent, ok := al.GetRegistry().GetAgent("main")
+	if !ok || agent == nil {
+		t.Fatal("expected main agent")
+	}
+	if _, ok := agent.Tools.Get("json_query"); !ok {
+		t.Fatal("json_query should be registered even when read_file is disabled")
+	}
+}

@@ -122,9 +122,9 @@ func NewAgentInstance(
 		default:
 			toolsRegistry.Register(tools.NewReadFileBytesTool(workspace, readRestrict, maxReadFileSize, allowReadPaths))
 		}
-		// JSON/MCP 结果的结构化只读查询；避免 Agent 为解析结果反复编写 Python。
-		toolsRegistry.Register(tools.NewJSONQueryTool(workspace, readRestrict, allowReadPaths))
 	}
+	// JSON/MCP 结果的结构化只读查询；默认开启，不依赖 read_file 开关或外部配置。
+	toolsRegistry.Register(tools.NewJSONQueryTool(workspace, readRestrict, allowReadPaths))
 	// 记忆工具默认开启，不依赖额外开关或配置。
 	toolsRegistry.Register(NewMemorySearchTool(memoryStore))
 	toolsRegistry.Register(NewMemoryEditTool(memoryStore))

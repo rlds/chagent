@@ -171,14 +171,9 @@ func withMemoryCompanionTools(names []string) []string {
 	if len(names) == 0 {
 		return names
 	}
-	hasReadFile := false
 	seen := make(map[string]struct{}, len(names))
 	for _, name := range names {
-		lower := strings.ToLower(strings.TrimSpace(name))
-		seen[lower] = struct{}{}
-		if lower == "read_file" {
-			hasReadFile = true
-		}
+		seen[strings.ToLower(strings.TrimSpace(name))] = struct{}{}
 	}
 	out := append([]string(nil), names...)
 	add := func(name string) {
@@ -188,10 +183,8 @@ func withMemoryCompanionTools(names []string) []string {
 		out = append(out, name)
 		seen[name] = struct{}{}
 	}
-	if hasReadFile {
-		add("json_query")
-	}
-	// 记忆工具默认开启，不依赖 read_file/写文件能力或额外配置。
+	// JSON 查询与记忆工具默认开启，不依赖 read_file/写文件能力或外部配置。
+	add("json_query")
 	add("memory_search")
 	add("memory_edit")
 	return out
