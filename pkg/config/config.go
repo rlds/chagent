@@ -935,8 +935,11 @@ type ToolsConfig struct {
 	FilterMinLength int            `json:"filter_min_length" yaml:"-"`
 	Web             WebToolsConfig `json:"web"               yaml:"web,omitempty"`
 	// WebSearch 是 web_search 工具的独立配置：只允许外部通用搜索 API。
-	WebSearch    WebSearchConfig    `json:"web_search"        yaml:"web_search,omitempty"`
-	Exec         ExecConfig         `json:"exec"              yaml:"-"`
+	WebSearch WebSearchConfig `json:"web_search"        yaml:"web_search,omitempty"`
+	// Cron 仅用于兼容旧配置文件的 tools.cron 字段。
+	// 定时调度已迁移到 Server；chagent 不注册 cron 工具，也不读取该字段。
+	Cron         json.RawMessage    `json:"cron,omitempty" yaml:"-"`
+	Exec         ExecConfig         `json:"exec" yaml:"-"`
 	Skills       SkillsToolsConfig  `json:"skills"            yaml:"skills,omitempty"`
 	MediaCleanup MediaCleanupConfig `json:"media_cleanup"     yaml:"-"`
 	MCP          MCPConfig          `json:"mcp"               yaml:"-"`
