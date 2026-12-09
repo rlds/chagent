@@ -311,12 +311,11 @@ Research agent.
 	}
 }
 
-func TestNewAgentLoop_DoesNotRegisterPicoRemovedTools(t *testing.T) {
+func TestNewAgentLoop_DoesNotRegisterRemovedCronTool(t *testing.T) {
 	workspace := setupWorkspace(t, map[string]string{"AGENT.md": "# Agent\n"})
 	defer cleanupWorkspace(t, workspace)
 	cfg := testCfg(nil)
 	cfg.Agents.Defaults.Workspace = workspace
-	cfg.Tools.Message.Enabled = true
 	cfg.Tools.Cron.Enabled = true
 	al := NewAgentLoop(cfg, bus.NewMessageBus(), &mockRegistryProvider{})
 	defer al.Close()
@@ -324,10 +323,8 @@ func TestNewAgentLoop_DoesNotRegisterPicoRemovedTools(t *testing.T) {
 	if agent == nil {
 		t.Fatal("default agent missing")
 	}
-	for _, name := range []string{"message", "cron"} {
-		if _, ok := agent.Tools.Get(name); ok {
-			t.Fatalf("Pico-only chagent must not register removed tool %q", name)
-		}
+	if _, ok := agent.Tools.Get("cron"); ok {
+		t.Fatal("chagent must not register cron; server owns cron scheduling")
 	}
 }
 
@@ -348,5 +345,28 @@ func TestJSONQueryToolRegisteredWithoutReadFileSwitch(t *testing.T) {
 	}
 	if _, ok := agent.Tools.Get("json_query"); !ok {
 		t.Fatal("json_query should be registered even when read_file is disabled")
+	}
+}
+
+func TestDefaultMediaAndMessageToolsRegistered(t *testing.T) {
+	workspace := setupWorkspace(t, map[string]string{"AGENT.md": "# Agent\n"})
+	defer cleanupWorkspace(t, workspace)
+
+	cfg := config.DefaultConfig()
+	cfg.Agents.Defaults.Workspace = workspace
+	cfg.Agents.List = []config.AgentConfig{{ID: "main", Default: true, Workspace: workspace}}
+	cfg.Tools.ReadFile.Enabled = true
+	cfg.Tools.WriteFile.Enabled = true
+
+	al := NewAgentLoop(cfg, bus.NewMessageBus(), &mockRegistryProvider{})
+	defer al.Close()
+	agent, ok := al.GetRegistry().GetAgent("main")
+	if !ok || agent == nil {
+		t.Fatal("expected main agent")
+	}
+	for _, name := range []string{"message", "send_file", "load_image", "json_query", "memory_search", "memory_edit"} {
+		if _, ok := agent.Tools.Get(name); !ok {
+			t.Fatalf("default tool %q is not registered", name)
+		}
 	}
 }

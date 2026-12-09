@@ -173,6 +173,29 @@ func registerSharedTools(
 			agent.Tools.Register(loadImageTool)
 		}
 
+		if cfg.Tools.IsToolEnabled("message") {
+			messageTool := tools.NewMessageTool()
+			messageTool.SetSendCallback(func(
+				ctx context.Context,
+				channel, chatID, content, replyToMessageID string,
+				mediaParts []bus.MediaPart,
+			) error {
+				if len(mediaParts) > 0 {
+					return fmt.Errorf("message 媒体附件已禁用；请使用 send_file 或启用 tools.message.media_enabled")
+				}
+				return msgBus.PublishOutbound(ctx, bus.OutboundMessage{
+					Channel:          channel,
+					ChatID:           chatID,
+					Context:          bus.NewOutboundContext(channel, chatID, replyToMessageID),
+					AgentID:          agentID,
+					SessionKey:       tools.ToolSessionKey(ctx),
+					Content:          content,
+					ReplyToMessageID: replyToMessageID,
+				})
+			})
+			agent.Tools.Register(messageTool)
+		}
+
 		// spawn 与 spawn_status 工具共享同一个 SubagentManager。
 		// 只要其中任一工具启用（两者都需要 subagent），就创建该管理器。
 		spawnEnabled := cfg.Tools.IsToolEnabled("spawn")

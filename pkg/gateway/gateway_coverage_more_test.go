@@ -244,6 +244,7 @@ func TestOpenGatewayListenersErrorPaths(t *testing.T) {
 func TestSetupCronToolExecConfigError(t *testing.T) {
 	cfg := config.DefaultConfig()
 	cfg.Agents.Defaults.Workspace = t.TempDir()
+	cfg.Tools.Cron.Enabled = true // legacy cron path is opt-in; server owns scheduling
 	cfg.Tools.Exec.EnableDenyPatterns = true
 	cfg.Tools.Exec.CustomDenyPatterns = []string{"("} // invalid regexp
 	msgBus := bus.NewMessageBus()
