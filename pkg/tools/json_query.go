@@ -9,6 +9,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"unicode/utf8"
 
 	fstools "github.com/rlds/chagent/pkg/tools/fs"
 )
@@ -18,14 +19,19 @@ const (
 	jsonQueryDefaultLimit = 50
 	jsonQueryMaxLimit     = 500
 	jsonQueryMaxBytes     = 16 * 1024 * 1024
+	// jsonQueryMaxOutputBytes 限制单次查询返回给模型的序列化结果。
+	// 硬边界工具自身兜底，避免一次查询物化出过大的输出；
+	// 模型可见的 4k token 上限仍由 ToolRegistry 的统一限长层兜底。
+	jsonQueryMaxOutputBytes = 64 * 1024
 )
 
 // JSONQueryTool 对文件中的 JSON 做只读结构化查询，避免 Agent 为读取
 // MCP/工具生成的 JSON 结果而反复编写 Python 解析脚本。
 type JSONQueryTool struct {
-	workspace  string
-	restrict   bool
-	allowPaths []*regexp.Regexp
+	workspace      string
+	restrict       bool
+	allowPaths     []*regexp.Regexp
+	maxOutputBytes int
 }
 
 func NewJSONQueryTool(workspace string, restrict bool, allowPaths ...[]*regexp.Regexp) *JSONQueryTool {
@@ -33,7 +39,20 @@ func NewJSONQueryTool(workspace string, restrict bool, allowPaths ...[]*regexp.R
 	if len(allowPaths) > 0 {
 		patterns = allowPaths[0]
 	}
-	return &JSONQueryTool{workspace: workspace, restrict: restrict, allowPaths: patterns}
+	return &JSONQueryTool{
+		workspace:      workspace,
+		restrict:       restrict,
+		allowPaths:     patterns,
+		maxOutputBytes: jsonQueryMaxOutputBytes,
+	}
+}
+
+// SetMaxOutputBytes 覆盖单次查询输出的字节上限（<=0 时忽略，保留默认值）。
+// 供配置接线使用；不改变查询参数语义。
+func (t *JSONQueryTool) SetMaxOutputBytes(limit int) {
+	if limit > 0 {
+		t.maxOutputBytes = limit
+	}
 }
 
 func (t *JSONQueryTool) Name() string { return jsonQueryToolName }
@@ -118,7 +137,27 @@ func (t *JSONQueryTool) Execute(_ context.Context, args map[string]any) *ToolRes
 	if err != nil {
 		return ErrorResult(fmt.Sprintf("序列化查询结果失败：%v", err))
 	}
-	return SilentResult(string(out))
+	return SilentResult(truncateJSONQueryOutput(out, t.maxOutputBytes))
+}
+
+// truncateJSONQueryOutput 在输出超过字节上限时按 rune 边界截断并追加提示。
+// 提示引导模型改用更窄的 query/limit，而不是直接改用 Python/jq。
+func truncateJSONQueryOutput(out []byte, maxBytes int) string {
+	if maxBytes <= 0 {
+		maxBytes = jsonQueryMaxOutputBytes
+	}
+	if len(out) <= maxBytes {
+		return string(out)
+	}
+	cut := maxBytes
+	for cut > 0 && !utf8.RuneStart(out[cut]) {
+		cut--
+	}
+	marker := fmt.Sprintf(
+		"\n…[json_query 输出已截断：原始 %d 字节，上限 %d 字节；请使用 query/limit 缩小范围，或用 read_file 分段读取]…",
+		len(out), maxBytes,
+	)
+	return string(out[:cut]) + marker
 }
 
 // decodeFirstJSONValue 跳过前置日志文本，找到第一个可解析的 JSON 值。

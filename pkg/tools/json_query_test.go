@@ -2,6 +2,8 @@ package tools
 
 import (
 	"context"
+	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -76,5 +78,87 @@ func TestJSONQueryTool_SkipsLeadingNonJSONBrackets(t *testing.T) {
 	}
 	if got := res.ContentForLLM(); !strings.Contains(got, "1") || !strings.Contains(got, "2") {
 		t.Fatalf("result = %q, want items", got)
+	}
+}
+
+func TestJSONQueryTool_TruncatesLargeOutputWithHint(t *testing.T) {
+	workspace := t.TempDir()
+
+	items := make([]map[string]string, 800)
+	blob := strings.Repeat("payload-", 60)
+	for i := range items {
+		items[i] = map[string]string{
+			"name": fmt.Sprintf("item-%03d", i),
+			"blob": blob,
+		}
+	}
+	raw, err := json.Marshal(map[string]any{"items": items})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(workspace, "big.json"), raw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	tool := NewJSONQueryTool(workspace, true)
+	if tool.maxOutputBytes != jsonQueryMaxOutputBytes {
+		t.Fatalf("default maxOutputBytes = %d, want %d", tool.maxOutputBytes, jsonQueryMaxOutputBytes)
+	}
+
+	res := tool.Execute(context.Background(), map[string]any{
+		"path":  "big.json",
+		"query": "items",
+		"limit": float64(jsonQueryMaxLimit),
+	})
+	if res.IsError {
+		t.Fatalf("Execute() error = %s", res.ContentForLLM())
+	}
+	got := res.ContentForLLM()
+	if !strings.Contains(got, "json_query 输出已截断") {
+		t.Fatalf("expected truncation hint, got prefix %q", got[:min(len(got), 200)])
+	}
+	if len(got) > jsonQueryMaxOutputBytes+512 {
+		t.Fatalf("output len = %d bytes, want <= %d (cap + marker)", len(got), jsonQueryMaxOutputBytes+512)
+	}
+	// 截断发生在 query/limit 生效之后：输出仍是本次查询结果的头部。
+	if !strings.Contains(got, "payload-") {
+		t.Fatalf("expected queried array items in output head, got %q", got[:min(len(got), 200)])
+	}
+}
+
+func TestJSONQueryTool_OutputCapConfigurable(t *testing.T) {
+	workspace := t.TempDir()
+	content := `{"items":["aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","cccccccccccccccccccccccccccccccccccccccc"]}`
+	if err := os.WriteFile(filepath.Join(workspace, "cap.json"), []byte(content), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	tool := NewJSONQueryTool(workspace, true)
+	tool.SetMaxOutputBytes(120)
+
+	res := tool.Execute(context.Background(), map[string]any{"path": "cap.json", "query": "items", "limit": float64(3)})
+	if res.IsError {
+		t.Fatalf("Execute() error = %s", res.ContentForLLM())
+	}
+	got := res.ContentForLLM()
+	if !strings.Contains(got, "json_query 输出已截断") {
+		t.Fatalf("expected truncation hint, got %q", got)
+	}
+	if len(got) > 120+512 {
+		t.Fatalf("output len = %d bytes, want <= configured cap + marker", len(got))
+	}
+
+	// SetMaxOutputBytes 只影响体积，不改变查询结果本身。
+	tool.SetMaxOutputBytes(jsonQueryMaxOutputBytes)
+	res = tool.Execute(context.Background(), map[string]any{"path": "cap.json", "query": "items"})
+	if res.IsError {
+		t.Fatalf("Execute() error = %s", res.ContentForLLM())
+	}
+	var decoded []string
+	if err := json.Unmarshal([]byte(res.ContentForLLM()), &decoded); err != nil {
+		t.Fatalf("under-cap output should stay valid JSON: %v\n%s", err, res.ContentForLLM())
+	}
+	if len(decoded) != 3 {
+		t.Fatalf("decoded items = %d, want 3", len(decoded))
 	}
 }

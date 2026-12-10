@@ -26,6 +26,10 @@ type ToolRegistry struct {
 	version    atomic.Uint64 // 在 Register/RegisterHidden 时自增，用于缓存失效
 	mediaStore media.MediaStore
 	allowlist  map[string]struct{}
+	// resultLimiter 在 normalizeToolResult 之后统一限制所有工具结果的
+	// 模型可见体积（含 MCP/未知工具）。默认 4000 token，可通过
+	// SetResultLimits 配置，并通过 SetResultSpillWriter 注入 spill 存储。
+	resultLimiter *ToolResultLimiter
 }
 
 type mediaStoreAware interface {
@@ -34,8 +38,37 @@ type mediaStoreAware interface {
 
 func NewToolRegistry() *ToolRegistry {
 	return &ToolRegistry{
-		tools: make(map[string]*ToolEntry),
+		tools:         make(map[string]*ToolEntry),
+		resultLimiter: NewToolResultLimiter(DefaultResultLimits()),
 	}
+}
+
+// SetResultLimits 替换工具结果限长策略（默认 4000 token/结果）。
+// 配置接线（tools.result_limits.max_tokens 等）由 Lead 负责调用。
+func (r *ToolRegistry) SetResultLimits(limits ResultLimits) {
+	if r.resultLimiter == nil {
+		r.resultLimiter = NewToolResultLimiter(limits)
+		return
+	}
+	r.resultLimiter.SetLimits(limits)
+}
+
+// SetResultSpillWriter 注入 spill 写入器（例如 agent.SpillStore.Save）。
+// 注入后超限结果的完整内容会被落盘，模型可见结果会带可读定位符；
+// 传 nil 表示禁用 spill，限长层降级为 head+tail 截断。
+func (r *ToolRegistry) SetResultSpillWriter(writer SpillWriter) {
+	if r.resultLimiter == nil {
+		r.resultLimiter = NewToolResultLimiter(DefaultResultLimits())
+	}
+	r.resultLimiter.SetSpillWriter(writer)
+}
+
+// ResultLimits 返回当前结果限长策略的深拷贝。
+func (r *ToolRegistry) ResultLimits() ResultLimits {
+	if r.resultLimiter == nil {
+		return DefaultResultLimits()
+	}
+	return r.resultLimiter.Limits()
 }
 
 // SetAllowlist 把工具注册限制在给定的运行时工具名内。
@@ -342,6 +375,12 @@ func (r *ToolRegistry) ExecuteWithContext(
 
 	result = normalizeToolResult(result, name, r.mediaStore, channel, chatID)
 
+	// 统一限制模型可见体积：所有工具（含 MCP/未知工具）在离开注册表前
+	// 都经过同一限长层。只改写 ForLLM 文本，保持结构/错误语义不变。
+	if r.resultLimiter != nil {
+		result = r.resultLimiter.LimitResult(result, tool, name, ToolSessionKey(ctx))
+	}
+
 	duration := time.Since(start)
 
 	// 按结果类型记录日志
@@ -483,6 +522,13 @@ func (r *ToolRegistry) Clone() *ToolRegistry {
 	clone := &ToolRegistry{
 		tools:      make(map[string]*ToolEntry, len(r.tools)),
 		mediaStore: r.mediaStore,
+	}
+	// 子代理继承父级的结果限长策略（含 spill writer），但使用独立配置，
+	// 父级之后调整上限不会影响已派生的子代理。
+	if r.resultLimiter != nil {
+		clone.resultLimiter = NewToolResultLimiter(r.resultLimiter.Limits())
+	} else {
+		clone.resultLimiter = NewToolResultLimiter(DefaultResultLimits())
 	}
 	if r.allowlist != nil {
 		clone.allowlist = make(map[string]struct{}, len(r.allowlist))
