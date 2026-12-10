@@ -823,9 +823,8 @@ func (t *SubagentTool) executeAsync(
 		// 仅把“取消导致的失败/无结果”标记为 canceled。
 		if taskCtx.Err() != nil && (result == nil || result.IsError) {
 			status = SubagentStatusCanceled
-			if summary == "" {
-				summary = "任务已取消：" + taskCtx.Err().Error()
-			}
+			// 取消导致的错误不应以“派生失败/LLM 失败”呈现，统一为用户可理解的中断结果。
+			summary = "任务已取消：收到中断请求或执行上下文已取消"
 		}
 		tracked.Finish(status, summary)
 
