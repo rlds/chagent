@@ -1302,7 +1302,7 @@ class Scenario:
             f"技能目录以 durable context 注入（kinds={kinds}，summarize 竞态下自愈={self_healed}）",
             self.evidence("workspace/sessions"),
         )
-        skills = self.arun(self.pc().command("/list skills", needle="Installed Skills", timeout=60))
+        skills = self.arun(self.pc().command("/list skills", needle="已安装技能", timeout=60))
         self.results.ok("P5.4", "e2e-skill" in skills, f"/list skills 包含 e2e-skill：{skills[:160]!r}", self.evidence("gateway.log"))
 
     # -- P6: 循环保护 -----------------------------------------------------
