@@ -69,6 +69,14 @@ type AgentLoop struct {
 	notifyMu    sync.Mutex
 	notifyQueue *notificationQueue
 
+	// T-FLOW-02：每 workspace 一个的非阻断维护调度器（懒启动）。
+	// hot path 只置脏（原子指针读取 + scheduler 内存标记），维护在空闲后的
+	// 独立 goroutine 中执行；workspace 为空时不创建。
+	maintenance       atomic.Pointer[MaintenanceScheduler]
+	memoryCapture     atomic.Pointer[MemoryCapture]
+	maintenanceOnce   sync.Once
+	maintenanceClosed atomic.Bool
+
 	// activeTurnStates 跟踪每个会话的活动轮次，防止重复。
 	activeTurnStates sync.Map
 	subTurnCounter   atomic.Int64
@@ -156,6 +164,10 @@ const (
 func (al *AgentLoop) Run(ctx context.Context) error {
 	al.running.Store(true)
 	defer al.running.Store(false)
+
+	// T-FLOW-02：按当前 workspace 初始化非阻断维护调度器（不启动 goroutine；
+	// 首次置脏时懒启动）。workspace 为空时为空操作。
+	al.ensureMemoryMaintenance()
 
 	// Hooks 与 MCP 是可选子系统。它们的初始化失败必须让循环降级
 	// （记录日志并继续），而不是提前返回：提前返回会让 gateway 保持健康，
@@ -353,12 +365,17 @@ func (al *AgentLoop) Stop() {
 	al.running.Store(false)
 	// 关闭/停止时停止通知 worker 并清空队列；不等待慢回合（Run 的 defer 负责回收）。
 	al.stopNotificationWorker()
+	// T-FLOW-02：取消并等待维护 goroutine 退出；不阻塞（受 job deadline 约束）。
+	al.stopMemoryMaintenance()
 	// 排队的自主轮次不得在关闭/停止请求后存活。
 	al.cancelAllAutonomyRounds(AutonomyRoundReasonUserStop)
 }
 
 // Close 释放 agent 会话存储持有的资源。应在 Stop 之后调用。
 func (al *AgentLoop) Close() {
+	// T-FLOW-02：先停止维护调度器，避免其在工具注册表/MCP 关闭后仍执行作业。
+	al.stopMemoryMaintenance()
+
 	// 先停掉通知 worker，避免其在 runtime event bus / 工具注册表关闭后仍执行回合。
 	al.shutdownNotificationWorker()
 
@@ -465,6 +482,10 @@ func (al *AgentLoop) ReloadProviderAndConfig(
 	al.fallback = providers.NewFallbackChain(providers.NewCooldownTracker(), newRL)
 
 	al.mu.Unlock()
+
+	// T-FLOW-02：配置重载可能切换 workspace；按新 registry 重建维护调度器
+	// （旧调度器停止并等待退出）。未启动的调度器没有 goroutine，重建成本为 0。
+	al.refreshMemoryMaintenance()
 
 	// 终止上一 agent 代际拥有的后台任务；
 	// 新一代以空的任务 registry 启动。
