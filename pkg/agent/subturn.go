@@ -175,6 +175,8 @@ type SubTurnConfig struct {
 	// 此时使用目标 agent 的工作区、模型、工具和 system prompt，
 	// 而不是调用方的。若为空，子回合以父 agent 的身份运行。
 	TargetAgentID string
+	// CancelCtx 仅传递取消信号（async subagent 中断），不承载父回合生命周期。
+	CancelCtx context.Context
 }
 
 // ====================== 上下文键 ======================
@@ -233,6 +235,7 @@ func (s *AgentLoopSpawner) SpawnSubTurn(
 		Timeout:            cfg.Timeout,
 		MaxContextRunes:    cfg.MaxContextRunes,
 		TargetAgentID:      cfg.TargetAgentID,
+		CancelCtx:          cfg.CancelCtx,
 	}
 
 	return spawnSubTurn(ctx, s.al, parentTS, agentCfg)
@@ -331,6 +334,11 @@ func spawnSubTurn(
 	// 子上下文有自己的超时，用于自我保护。
 	childCtx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
+	// 中断信号独立于父回合生命周期：只取消子回合，不影响 Critical 的后台存活语义。
+	if cfg.CancelCtx != nil {
+		stopCancel := context.AfterFunc(cfg.CancelCtx, cancel)
+		defer stopCancel()
+	}
 
 	childID := al.generateSubTurnID()
 

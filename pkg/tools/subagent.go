@@ -35,6 +35,9 @@ type SubTurnConfig struct {
 	InitialMessages    []providers.Message
 	InitialTokenBudget *atomic.Int64 // 团队成员共享的 token 预算；无预算时为 nil
 	TargetAgentID      string        // 若设置，则以该 agent 身份运行（使用其 workspace、模型与工具）
+	// CancelCtx 仅用于传递取消信号（如 interrupt_agent），不承载父回合生命周期。
+	// 非 nil 时，子回合会随该 ctx 取消而中止；nil 表示不可中断。
+	CancelCtx context.Context
 }
 
 type SubagentTask struct {
@@ -383,7 +386,8 @@ func (sm *SubagentManager) TrackSpawn(
 	if parent == nil {
 		parent = context.Background()
 	}
-	taskCtx, cancel := context.WithCancel(parent)
+	// 异步任务需要独立于父回合生命周期（Critical），只接受 CancelTask 的显式取消。
+	taskCtx, cancel := context.WithCancel(context.WithoutCancel(parent))
 
 	sm.mu.Lock()
 	taskID := fmt.Sprintf("subagent-%d", sm.nextID)
@@ -799,6 +803,7 @@ func (t *SubagentTool) executeAsync(
 			Critical:      true, // 后台派生应能在父回合结束后继续存活
 			Timeout:       timeout,
 			TargetAgentID: targetAgentID,
+			CancelCtx:     taskCtx,
 		})
 		if err != nil {
 			result = ErrorResult(fmt.Sprintf("派生 subagent 失败：%v", err)).WithError(err)

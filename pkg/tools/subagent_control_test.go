@@ -188,3 +188,29 @@ func TestSubagentManager_LegacySpawnIsInterruptible(t *testing.T) {
 	task, _ := mgr.GetTaskCopy(tasks[0].ID)
 	t.Fatalf("legacy task status = %q, want canceled", task.Status)
 }
+
+// TestSubagentManager_TrackSpawnDetachesParentCancel 验证异步任务上下文
+// 不随父回合结束而取消，但 CancelTask 能显式取消（用于 interrupt_agent）。
+func TestSubagentManager_TrackSpawnDetachesParentCancel(t *testing.T) {
+	mgr := NewSubagentManager(&MockLLMProvider{}, "test-model", t.TempDir())
+	parent, cancelParent := context.WithCancel(context.Background())
+	handle, err := mgr.TrackSpawn(parent, "task", "", "", "pico", "chat-a")
+	if err != nil {
+		t.Fatalf("TrackSpawn: %v", err)
+	}
+	cancelParent()
+	select {
+	case <-handle.Ctx.Done():
+		t.Fatal("async task context must not be canceled by parent turn end")
+	case <-time.After(50 * time.Millisecond):
+	}
+
+	if _, err := mgr.CancelTask(handle.ID); err != nil {
+		t.Fatalf("CancelTask: %v", err)
+	}
+	select {
+	case <-handle.Ctx.Done():
+	case <-time.After(time.Second):
+		t.Fatal("CancelTask must cancel async task context")
+	}
+}
