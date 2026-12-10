@@ -34,7 +34,7 @@ func DefaultConfig() *Config {
 				SummarizeMessageThreshold: 20,
 				SummarizeTokenPercent:     75,
 				SteeringMode:              "all",
-				MaxParallelTurns:          20,
+				MaxParallelTurns:          100,
 				ToolFeedback: ToolFeedbackConfig{
 					Enabled:          false,
 					SeparateMessages: false,

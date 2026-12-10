@@ -79,7 +79,7 @@ CHAGENT_WORKSPACE=/path/workspace \
       "allow_read_outside_workspace": false,
       "max_tool_iterations": 300,
       "steering_mode": "all",
-      "max_parallel_turns": 20,
+      "max_parallel_turns": 100,
       "workspace_context": {
         "enabled": true,
         "user_global": false,

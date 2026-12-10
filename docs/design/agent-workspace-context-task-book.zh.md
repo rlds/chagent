@@ -2056,7 +2056,7 @@ go build ./cmd/chagent
 4. **api_key 兼容**：v2 加载时把 `model_list[*].api_key` 归一化为 `api_keys`（同时接受 `api_keys`）；保留已有 `api_keys` 不覆盖。
 5. **channels 兼容**：`channels` 与 `channel_list` 都可读；记录输入键风格；`SaveConfig` 若在 chess 场景被调用，写回同一风格（默认保留 `channels`），避免 chess client 读不到 token。
 6. **环境变量**：仅 `CHAGENT_HOME/CONFIG/WORKSPACE/BUILTIN_SKILLS/GATEWAY_HOST`；旧 `PICOCLAW_*`/`DDMCCLAW_*` 不支持。
-7. **默认值**：按计划 §6.13.2 设置 `max_tool_iterations=300`、`steering_mode=all`、`max_parallel_turns=20`、`session.dm_scope=per-peer`、`gateway.host=127.0.0.1`、`port=0`、`log_level=fatal`、`hot_reload=false`、pico 默认参数、tools 默认开关、heartbeat/hooks 默认。
+7. **默认值**：按计划 §6.13.2 设置 `max_tool_iterations=300`、`steering_mode=all`、`max_parallel_turns=100`、`session.dm_scope=per-peer`、`gateway.host=127.0.0.1`、`port=0`、`log_level=fatal`、`hot_reload=false`、pico 默认参数、tools 默认开关、heartbeat/hooks 默认。
 8. **新增上下文/自主字段**：`workspace_context`、`runtime_context`、`autonomy` 默认按 §6.13.2；全部可选，不写也有默认。
 9. **错误诊断**：pico token 为空时返回明确错误（“channels.pico.token is required for chess client”），不要启动无认证 WS。
 10. **配置写回保护**：在 `LoadConfig` 路径中禁止自动 `SaveConfig`；v2→v3 迁移只内存进行；加测试断言磁盘文件字节不变。

@@ -1956,3 +1956,9 @@ func TestLoadConfig_UnknownCronFieldIgnored(t *testing.T) {
 		t.Fatal("legacy tools.cron must not enable a chagent cron tool")
 	}
 }
+
+func TestDefaultConfig_MaxParallelTurns(t *testing.T) {
+	if got := DefaultConfig().Agents.Defaults.MaxParallelTurns; got != 100 {
+		t.Fatalf("MaxParallelTurns = %d, want 100", got)
+	}
+}

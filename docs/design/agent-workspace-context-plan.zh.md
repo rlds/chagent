@@ -1096,7 +1096,7 @@ type ContextContribution struct {
 | `agents.defaults.max_tokens` | `32768` | 轻量默认；chess 可覆盖为 166000 |
 | `agents.defaults.max_tool_iterations` | `300` | 面向长任务；配合 autonomy 轮次/无进展守卫 |
 | `agents.defaults.steering_mode` | `"all"` | 与 chess 生成配置一致 |
-| `agents.defaults.max_parallel_turns` | `20` | 与 chess 生成配置一致；按设备可下调 |
+| `agents.defaults.max_parallel_turns` | `100` | 与 chess 生成配置一致；按设备可下调 |
 | `agents.defaults.restrict_to_workspace` | `true` | 安全默认 |
 | `agents.defaults.allow_read_outside_workspace` | `false` | 安全默认 |
 | `session.dm_scope` | `per-peer` | 与 chess 生成配置一致 |
