@@ -229,7 +229,7 @@ func (t *ExecTool) Parameters() map[string]any {
 			"action": map[string]any{
 				"type":        "string",
 				"enum":        []string{"run", "list", "poll", "read", "write", "kill", "send-keys"},
-				"description": "run 执行、list 列表、poll 等待、read 读输出、write 输入、kill 终止、send-keys 按键",
+				"description": "run 执行、list 列表、poll 等待、read 读输出、write 输入、kill 终止、send-keys 按键；仅执行 command 时可省略，默认 run。",
 			},
 			"command": map[string]any{
 				"type":        "string",
@@ -286,7 +286,25 @@ func (t *ExecTool) Parameters() map[string]any {
 				"description": "poll/read 等待完成或新输出；上限配置超时（默认 30s）。",
 			},
 		},
-		"required": []string{"action"},
+	}
+}
+
+// resolveExecAction 解析 action；未提供且带 command 时默认 run，兼容“只给 command”的常见调用。
+func resolveExecAction(args map[string]any) (string, error) {
+	raw, _ := args["action"].(string)
+	action := strings.ToLower(strings.TrimSpace(raw))
+	if action == "" {
+		command, _ := args["command"].(string)
+		if strings.TrimSpace(command) != "" {
+			return "run", nil
+		}
+		return "", fmt.Errorf("action 参数必填；仅执行命令时可省略 action 并默认 run")
+	}
+	switch action {
+	case "run", "list", "poll", "read", "write", "kill", "send-keys":
+		return action, nil
+	default:
+		return "", fmt.Errorf("action 参数无效：%s", action)
 	}
 }
 
@@ -297,7 +315,7 @@ func (t *ExecTool) Execute(ctx context.Context, args map[string]any) *ToolResult
 // ExecuteAsync 实现 AsyncExecutor：仅对 background run 注册完成通知回调，
 // 其余 action 与前台执行直接走 Execute（行为不变）。
 func (t *ExecTool) ExecuteAsync(ctx context.Context, args map[string]any, cb AsyncCallback) *ToolResult {
-	action, _ := args["action"].(string)
+	action, _ := resolveExecAction(args)
 	if cb == nil || action != "run" || !getBoolArg(args, "background") {
 		return t.Execute(ctx, args)
 	}
@@ -305,9 +323,9 @@ func (t *ExecTool) ExecuteAsync(ctx context.Context, args map[string]any, cb Asy
 }
 
 func (t *ExecTool) execute(ctx context.Context, args map[string]any, completion AsyncCallback) *ToolResult {
-	action, _ := args["action"].(string)
-	if action == "" {
-		return ErrorResult("action 参数必填")
+	action, err := resolveExecAction(args)
+	if err != nil {
+		return ErrorResult(err.Error())
 	}
 
 	switch action {

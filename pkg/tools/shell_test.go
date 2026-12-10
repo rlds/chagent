@@ -335,6 +335,21 @@ func TestShellTool_PicoChannelExecAllowed(t *testing.T) {
 	}
 }
 
+// TestShellTool_DefaultActionRun 验证仅传 command 时 action 默认 run。
+func TestShellTool_DefaultActionRun(t *testing.T) {
+	tool, err := NewExecTool("", false)
+	if err != nil {
+		t.Fatalf("NewExecTool() error: %v", err)
+	}
+	result := tool.Execute(context.Background(), map[string]any{"command": "echo default-action"})
+	if result.IsError {
+		t.Fatalf("expected default action=run to succeed, got: %s", result.ForLLM)
+	}
+	if !strings.Contains(result.ForLLM, "default-action") {
+		t.Fatalf("expected command output, got: %s", result.ForLLM)
+	}
+}
+
 // TestShellTool_RestrictToWorkspace verifies workspace restriction
 func TestShellTool_RestrictToWorkspace(t *testing.T) {
 	tmpDir := t.TempDir()

@@ -121,7 +121,7 @@ func pathToolPolicyPrompt(allowedTools []string, includeToolUse, askUserQuestion
 		}
 		if toolAllowed(allowedTools, "json_query") {
 			toolLines = append(toolLines, "- 读取 .json、.artifacts/mcp/*.txt 或 MCP/工具生成的 JSON 文件时，第一步用 json_query，不要先全量 read_file，也不要写 Python/jq 解析；结果含 artifact 路径时优先读取。")
-			toolLines = append(toolLines, "- json_query 查询语法：`a.b`、`a[0]`、`a[*].b`；`$` 可省略，空 query 返回整个 JSON；支持跳过前置非 JSON 文本。")
+			toolLines = append(toolLines, "- json_query 语法：a.b、a[0]、a[*].b；空 query 返回整个 JSON；不支持 ?()/@ 表达式。")
 			toolLines = append(toolLines, "- json_query 字段不存在或类型错误时，先用空 query 查看整体结构，或 read_file 核对结构；不要直接改用 Python。非 JSON 文件（YAML/日志/文本）用 read_file/grep。")
 		}
 		if toolAllowed(allowedTools, "memory_search") {
