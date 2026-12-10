@@ -298,6 +298,11 @@ func newBudgetTestLoop(
 		ContextWindow:     contextWindow,
 	}}}
 	al := NewAgentLoop(cfg, bus.NewMessageBus(), provider)
+	// 本用例验证“请求预算裁剪/强压”逻辑本身；关闭工具结果限长层的默认截断，
+	// 否则超大工具结果会先被 T-TOOL-02 的 4k token 上限截断，预算路径不再触发。
+	if defaultAgent := al.registry.GetDefaultAgent(); defaultAgent != nil {
+		defaultAgent.Tools.SetResultLimits(agenttools.ResultLimits{MaxTokens: 1_000_000})
+	}
 	tool := &budgetBigTool{payload: budgetPayload()}
 	al.RegisterTool(tool)
 	return al, tool
@@ -415,7 +420,7 @@ func TestRequestBudgetPrunesMemoryViewOnly(t *testing.T) {
 // 小窗口下强压必须考虑系统提示等固定开销，深度裁剪工具结果并保护当前回合，
 // 使每一次请求都回到预算内。
 func TestRequestBudgetEscalatesToStrongCompression(t *testing.T) {
-	const window = 13_000
+	const window = 11_000
 	const maxTokens = 4096
 	provider := &budgetScriptProvider{}
 	al, _ := newBudgetTestLoop(t, window, maxTokens, provider)
