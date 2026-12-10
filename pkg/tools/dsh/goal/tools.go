@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"math"
-	"strings"
 
 	"github.com/rlds/chagent/pkg/tools"
 	toolshared "github.com/rlds/chagent/pkg/tools/shared"
@@ -198,19 +197,7 @@ func (t *CreateGoalTool) Execute(_ context.Context, args map[string]any) *toolsh
 	if t == nil || t.manager == nil || t.manager.Dir() == "" {
 		return managerError(t.Name())
 	}
-	objective, _, err := getStringArg(args, "objective")
-	if err != nil {
-		return toolError(t.Name(), err)
-	}
-	note, _, err := getStringArg(args, "note")
-	if err != nil {
-		return toolError(t.Name(), err)
-	}
-	goal, err := t.manager.Create(objective, note)
-	if err != nil {
-		return toolError("create_goal 失败", err)
-	}
-	return marshalResult(goalEnvelope{Goal: toGoalView(goal)})
+	return NewGoalTool(t.manager).executeCreate(args)
 }
 
 // GetGoalTool 实现 `get_goal`：读取单个目标或列出目标。
@@ -254,39 +241,7 @@ func (t *GetGoalTool) Execute(_ context.Context, args map[string]any) *toolshare
 	if t == nil || t.manager == nil || t.manager.Dir() == "" {
 		return managerError(t.Name())
 	}
-	id, hasID, err := getStringArg(args, "id")
-	if err != nil {
-		return toolError(t.Name(), err)
-	}
-	if hasID && strings.TrimSpace(id) != "" {
-		goal, getErr := t.manager.Get(id)
-		if getErr != nil {
-			return toolError("get_goal 失败", getErr)
-		}
-		return marshalResult(goalEnvelope{Goal: toGoalView(goal)})
-	}
-	limit, hasLimit, err := getIntArg(args, "limit")
-	if err != nil {
-		return toolError(t.Name(), err)
-	}
-	if !hasLimit || limit <= 0 {
-		limit = defaultListLimit
-	}
-	if limit > ListLimit {
-		limit = ListLimit
-	}
-	goals, skipped := t.manager.LoadAll()
-	total := len(goals)
-	if total > limit {
-		goals = goals[:limit]
-	}
-	return marshalResult(goalListEnvelope{
-		Goals:     Summaries(goals),
-		Count:     total,
-		Limit:     limit,
-		Truncated: total > limit,
-		Skipped:   skipped,
-	})
+	return NewGoalTool(t.manager).executeGet(args)
 }
 
 // UpdateGoalTool 实现 `update_goal`：迁移状态、替换备注、
@@ -345,33 +300,7 @@ func (t *UpdateGoalTool) Execute(_ context.Context, args map[string]any) *toolsh
 	if t == nil || t.manager == nil || t.manager.Dir() == "" {
 		return managerError(t.Name())
 	}
-	id, _, err := getStringArg(args, "id")
-	if err != nil {
-		return toolError(t.Name(), err)
-	}
-	if strings.TrimSpace(id) == "" {
-		return toolshared.ErrorResult("错误：update_goal 需要非空 id")
-	}
-	status, hasStatus, err := getStringArg(args, "status")
-	if err != nil {
-		return toolError(t.Name(), err)
-	}
-	note, hasNote, err := getStringArg(args, "note")
-	if err != nil {
-		return toolError(t.Name(), err)
-	}
-	evidence, hasEvidence, err := getStringSliceArg(args, "evidence")
-	if err != nil {
-		return toolError(t.Name(), err)
-	}
-	if err := ValidateUpdateInput(status, note, evidence, hasStatus, hasNote, hasEvidence); err != nil {
-		return toolError("update_goal 参数无效", err)
-	}
-	goal, updateErr := t.manager.Update(id, status, note, evidence, hasStatus, hasNote, hasEvidence)
-	if updateErr != nil {
-		return toolError("update_goal 失败", updateErr)
-	}
-	return marshalResult(goalEnvelope{Goal: toGoalView(goal)})
+	return NewGoalTool(t.manager).executeUpdate(args)
 }
 
 // NewManagerWithTools 是便捷构造器，同时返回 manager 及其三个工具

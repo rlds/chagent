@@ -3,15 +3,19 @@
 //
 // 该实现是用 Go 重写的 DSH `packages/goal/tool-goal` 中面向模型的部分，
 // 以及 `packages/goal/goal` 中的持久化 goal 领域逻辑，范围收窄为
-// chess 所需的三个工具：
+// chess 所需的单个合并工具：
 //
-//	create_goal{objective, note?}
-//	get_goal{id?, limit?}
-//	update_goal{id, status?, note?, evidence?}
+//	goal{action:"create", objective, note?}
+//	goal{action:"get", id?, limit?}
+//	goal{action:"update", id, status?, note?, evidence?}
+//	goal{action:"list", limit?}
 //
 // Goal 存放于 <workspace>/state/goals/<goal_id>.json，从而能跨轮次、
 // 进程重启和会话压缩存活。写入是原子的（临时文件 + fsync + rename），
 // 目录权限为 0700，文件权限为 0600。只会触及配置的工作区。
+//
+// 旧的三工具类型（create_goal/get_goal/update_goal）仍保留并委托到
+// 合并实现，供需要兼容旧注册的调用方使用。
 package goal
 
 import (
