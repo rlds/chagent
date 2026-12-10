@@ -41,11 +41,11 @@ func TestGlobTool_Metadata(t *testing.T) {
 	}
 	params := tool.Parameters()
 	required, _ := params["required"].([]string)
-	if len(required) != 1 || required[0] != "pattern" {
+	if len(required) != 0 {
 		t.Errorf("Parameters required = %v", params["required"])
 	}
 	props, _ := params["properties"].(map[string]any)
-	for _, key := range []string{"pattern", "path"} {
+	for _, key := range []string{"pattern", "path", "max_results"} {
 		if _, ok := props[key]; !ok {
 			t.Errorf("Parameters missing %q", key)
 		}
@@ -241,11 +241,14 @@ func TestGlobTool_ArgumentErrors(t *testing.T) {
 		args map[string]any
 		want string
 	}{
-		{"missing pattern", map[string]any{}, "pattern 不能为空"},
-		{"blank pattern", map[string]any{"pattern": "   "}, "pattern 不能为空"},
+		{"blank pattern", map[string]any{"pattern": "   "}, "pattern 不能为空字符串"},
 		{"wrong pattern type", map[string]any{"pattern": 42}, "pattern 必须是字符串"},
 		{"blank path", map[string]any{"pattern": "*.go", "path": " "}, "path 不能为空字符串"},
 		{"wrong path type", map[string]any{"pattern": "*.go", "path": 7}, "path 必须是字符串"},
+		{"zero max_results", map[string]any{"max_results": 0}, "max_results 必须 > 0"},
+		{"negative max_results", map[string]any{"max_results": -1}, "max_results 必须 > 0"},
+		{"fractional max_results", map[string]any{"max_results": 1.5}, "max_results 必须是整数"},
+		{"wrong max_results type", map[string]any{"max_results": true}, "max_results 参数不支持类型"},
 		{"absolute pattern", map[string]any{"pattern": "/etc/*"}, "相对路径"},
 		{"bad pattern", map[string]any{"pattern": "[oops"}, "无效的 glob"},
 		{"unbalanced brace", map[string]any{"pattern": "{a,b"}, "未闭合的 {"},
@@ -338,4 +341,135 @@ func TestGlobTool_EmptyWorkspace(t *testing.T) {
 	if !res.IsError || !strings.Contains(res.ForLLM, "workspace 未配置") {
 		t.Fatalf("expected workspace error, got: %s", res.ForLLM)
 	}
+}
+
+// --- glob 吸收 list_dir：目录列举语义 ----------------------------------
+
+// buildListDirTree 构造一个用于“等价旧 list_dir”断言的目录树。
+func buildListDirTree(t *testing.T) string {
+	t.Helper()
+	ws := newTestWorkspace(t)
+	writeTestFile(t, ws, ".hidden.txt", "hidden\n")
+	writeTestFile(t, ws, "a.txt", "a\n")
+	writeTestFile(t, ws, "sub/inner.txt", "inner\n")
+	writeTestFile(t, ws, ".git/config", "git\n")
+	writeTestFile(t, ws, "node_modules/pkg/index.js", "module\n")
+	if err := os.Mkdir(filepath.Join(ws, "zdir"), 0o755); err != nil {
+		t.Fatalf("mkdir zdir: %v", err)
+	}
+	return ws
+}
+
+// legacyListDirOutput 是旧 list_dir 对 buildListDirTree 根目录的完整输出：
+// 目录/文件前缀、按名称升序、包含隐藏项（含 .git/node_modules）。
+const legacyListDirOutput = "目录：.git\n" +
+	"文件：.hidden.txt\n" +
+	"文件：a.txt\n" +
+	"目录：node_modules\n" +
+	"目录：sub\n" +
+	"目录：zdir\n"
+
+func TestGlobTool_ListDirectoryMatchesLegacyListDir(t *testing.T) {
+	ws := buildListDirTree(t)
+	tool := NewGlobTool(ws, true, nil)
+
+	// 省略 pattern 且 path 为目录 → 目录列举。
+	res := execTool(t, tool, map[string]any{"path": ws})
+	if res.IsError {
+		t.Fatalf("unexpected error: %s", res.ForLLM)
+	}
+	if res.ForLLM != legacyListDirOutput {
+		t.Fatalf("directory listing not equivalent to legacy list_dir:\nwant %q\ngot  %q", legacyListDirOutput, res.ForLLM)
+	}
+
+	// 显式 pattern=* 且 path 为目录 → 同样的目录列举。
+	res = execTool(t, tool, map[string]any{"path": ws, "pattern": "*"})
+	if res.ForLLM != legacyListDirOutput {
+		t.Fatalf("pattern=* listing mismatch:\nwant %q\ngot  %q", legacyListDirOutput, res.ForLLM)
+	}
+
+	// 省略 path → 默认工作区根目录。
+	res = execTool(t, tool, map[string]any{})
+	if res.IsError {
+		t.Fatalf("unexpected error for default path: %s", res.ForLLM)
+	}
+	if res.ForLLM != legacyListDirOutput {
+		t.Fatalf("default path listing mismatch:\nwant %q\ngot  %q", legacyListDirOutput, res.ForLLM)
+	}
+
+	// 相对路径只列一级条目，不递归进入子目录。
+	res = execTool(t, tool, map[string]any{"path": "sub"})
+	if strings.TrimSpace(res.ForLLM) != "文件：inner.txt" {
+		t.Fatalf("expected only immediate entries of sub, got: %q", res.ForLLM)
+	}
+}
+
+func TestGlobTool_ListDirectoryMaxResults(t *testing.T) {
+	ws := buildListDirTree(t)
+	tool := NewGlobTool(ws, true, nil)
+
+	res := execTool(t, tool, map[string]any{"path": ws, "max_results": 2})
+	if res.IsError {
+		t.Fatalf("unexpected error: %s", res.ForLLM)
+	}
+	if !strings.HasPrefix(res.ForLLM, "目录：.git\n文件：.hidden.txt\n") {
+		t.Fatalf("expected first two name-sorted entries, got: %q", res.ForLLM)
+	}
+	assertContains(t, res, "共 6 个条目", "仅显示前 2 个")
+
+	// max_results 也覆盖工具默认值；工具默认 100 时不截断。
+	tool.MaxResults = 3
+	res = execTool(t, tool, map[string]any{"path": ws})
+	if strings.Count(res.ForLLM, "：") != 3 {
+		t.Fatalf("expected 3 listed entries with tool MaxResults=3, got: %q", res.ForLLM)
+	}
+	assertContains(t, res, "共 6 个条目", "仅显示前 3 个")
+}
+
+func TestGlobTool_ListDirectoryEmpty(t *testing.T) {
+	ws := newTestWorkspace(t)
+	if err := os.Mkdir(filepath.Join(ws, "empty"), 0o755); err != nil {
+		t.Fatalf("mkdir empty: %v", err)
+	}
+	tool := NewGlobTool(ws, true, nil)
+	res := execTool(t, tool, map[string]any{"path": "empty"})
+	if res.IsError {
+		t.Fatalf("unexpected error: %s", res.ForLLM)
+	}
+	if res.ForLLM != "目录为空" {
+		t.Fatalf("empty listing = %q, want %q", res.ForLLM, "目录为空")
+	}
+}
+
+func TestGlobTool_ListDirectoryErrors(t *testing.T) {
+	ws := buildListDirTree(t)
+	outside := newTestWorkspace(t)
+	tool := NewGlobTool(ws, true, nil)
+
+	res := execTool(t, tool, map[string]any{"path": "missing-dir"})
+	if !res.IsError || !strings.Contains(res.ForLLM, "路径不存在") {
+		t.Fatalf("expected not-found error, got: %s", res.ForLLM)
+	}
+
+	res = execTool(t, tool, map[string]any{"path": outside})
+	if !res.IsError || !strings.Contains(res.ForLLM, "拒绝访问") {
+		t.Fatalf("expected access denied for outside listing, got: %s", res.ForLLM)
+	}
+}
+
+func TestGlobTool_MaxResultsParamOverridesSearchDefault(t *testing.T) {
+	ws := newTestWorkspace(t)
+	for i := 0; i < 4; i++ {
+		writeTestFile(t, ws, filepath.ToSlash(filepath.Join("d", "f"+string(rune('a'+i))+".txt")), "x")
+	}
+	tool := NewGlobTool(ws, true, nil)
+
+	res := execTool(t, tool, map[string]any{"pattern": "*.txt", "max_results": 2})
+	if res.IsError {
+		t.Fatalf("unexpected error: %s", res.ForLLM)
+	}
+	if got := strings.Count(res.ForLLM, "d/f"); got != 2 {
+		t.Fatalf("expected max_results=2 to limit search output, got %d:\n%s", got, res.ForLLM)
+	}
+	assertContains(t, res, "共找到 4 个文件", "仅显示前 2 个")
 }

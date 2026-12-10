@@ -52,11 +52,9 @@ func TestDefaultChessToolPromptsAreChinese(t *testing.T) {
 		tool Tool
 	}{
 		{"read_file", NewReadFileTool(workspace, false, 0)},
-		{"read_file_lines", NewReadFileLinesTool(workspace, false, 0)},
 		{"write_file", NewWriteFileTool(workspace, false, nil)},
 		{"edit_file", NewEditFileTool(workspace, false)},
 		{"append_file", NewAppendFileTool(workspace, false)},
-		{"list_dir", NewListDirTool(workspace, false)},
 		{"exec", execTool},
 		{"spawn", NewSpawnTool(nil)},
 		{"spawn_status", NewSpawnStatusTool(nil)},
@@ -100,7 +98,6 @@ func TestLegacyEnglishToolDescriptionsGone(t *testing.T) {
 		{"write_file", NewWriteFileTool(workspace, false, nil), "Write content to a file"},
 		{"edit_file", NewEditFileTool(workspace, false), "Edit a file by replacing"},
 		{"append_file", NewAppendFileTool(workspace, false), "Append content to the end"},
-		{"list_dir", NewListDirTool(workspace, false), "List files and directories"},
 		{"exec", execTool, "Execute shell commands"},
 		{"spawn", NewSpawnTool(nil), "Spawn a subagent to handle a task"},
 		{"spawn_status", NewSpawnStatusTool(nil), "Get the status of spawned subagents"},
