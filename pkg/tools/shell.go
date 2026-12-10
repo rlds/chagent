@@ -1405,7 +1405,7 @@ func (t *ExecTool) guardCommand(command, cwd string) string {
 	if !explicitlyAllowed {
 		for _, pattern := range t.denyPatterns {
 			if pattern.MatchString(lower) {
-				return "命令被安全护栏拦截（检测到危险模式）"
+				return "命令被安全护栏拦截（检测到危险模式；查环境变量用 printenv/command -v，读文件用 read_file/grep）"
 			}
 		}
 	}
@@ -1539,7 +1539,7 @@ func (t *ExecTool) guardCommand(command, cwd string) string {
 				if lexicalRel, lexicalErr := filepath.Rel(cwdPath, p); lexicalErr == nil && !strings.HasPrefix(lexicalRel, "..") {
 					continue
 				}
-				return "命令被安全护栏拦截（路径位于工作目录之外；若为 awk/sed 的 /正则/，请改用 grep/read_file）"
+				return "命令被安全护栏拦截（路径位于工作目录之外；若为 awk/sed 的 /正则/，请改用 grep/read_file；工作区外路径请改用 MCP/技能工具）"
 			}
 		}
 	}

@@ -94,7 +94,7 @@ func pathToolPolicyPrompt(allowedTools []string, includeToolUse, askUserQuestion
 		if toolAllowed(allowedTools, "exec") {
 			toolLines = append(toolLines, "- 需要执行操作时必须调用工具；没有工具结果不得声称已完成。")
 			toolLines = append(toolLines, "- 读取工作区文件优先用 read_file 或 grep，不要用 exec+awk/sed 读取；exec 只执行必要的命令。")
-			toolLines = append(toolLines, "- exec 命令使用工作区相对路径；不要写 `cd /绝对工作区路径`，当前工作目录已经是工作区；不要用 awk/sed 的 `/正则/` 形式，路径护栏可能把它误判为工作区外绝对路径。")
+			toolLines = append(toolLines, "- exec 的 cwd 已是工作区：优先用工作区根相对路径，不要 `cd /绝对工作区路径`；技能脚本要求绝对路径参数时直接传，不要用 `../` 绕行；不要用 awk/sed 的 `/正则/`；env|grep、ls /usr 可能被护栏拦截。")
 			toolLines = append(toolLines, "- 每条命令检查 exit code 与错误输出，失败要调查原因；长时间任务用 exec{background:true} 后台运行并记录 sessionId，完成会通知、无需轮询，用 list/read/kill 管理。")
 			toolLines = append(toolLines, "- 临时文件清理一次完成；不要写“删除脚本”再用另一个脚本删除它；同一任务/请求重复派发时先复用已有结果，只做必要的轻量复核，不重复全量脚本。")
 		}
@@ -120,7 +120,7 @@ func pathToolPolicyPrompt(allowedTools []string, includeToolUse, askUserQuestion
 			toolLines = append(toolLines, "- 需要用户确认/选择且无法从上下文或工作区判定时，用 ask_user_question 提问（纯文本编号选项 2~6；允许自由回答）；可从证据判断的问题不要问，同一目标已有 pending 时不要重复提问；等待期间用户 /stop 会取消。")
 		}
 		if toolAllowed(allowedTools, "json_query") {
-			toolLines = append(toolLines, "- 读取 .json、.artifacts/mcp/*.txt 或 MCP/工具生成的 JSON 文件时，第一步用 json_query，不要先全量 read_file，也不要写 Python/jq 解析。")
+			toolLines = append(toolLines, "- 读取 .json、.artifacts/mcp/*.txt 或 MCP/工具生成的 JSON 文件时，第一步用 json_query，不要先全量 read_file，也不要写 Python/jq 解析；结果含 artifact 路径时优先读取。")
 			toolLines = append(toolLines, "- json_query 查询语法：`a.b`、`a[0]`、`a[*].b`；`$` 可省略，空 query 返回整个 JSON；支持跳过前置非 JSON 文本。")
 			toolLines = append(toolLines, "- json_query 字段不存在或类型错误时，先用空 query 查看整体结构，或 read_file 核对结构；不要直接改用 Python。非 JSON 文件（YAML/日志/文本）用 read_file/grep。")
 		}

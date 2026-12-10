@@ -1005,6 +1005,7 @@ func TestReadFileLinesTool_RejectsOffset(t *testing.T) {
 	tool := NewReadFileToolWithMode(tmpDir, false, MaxReadFileSize, ReadFileModeLines)
 	result := tool.Execute(context.Background(), map[string]any{
 		"path":       testFile,
+		"mode":       "lines",
 		"start_line": 1,
 		"offset":     1,
 	})
@@ -1028,6 +1029,7 @@ func TestReadFileLinesTool_RejectsLength(t *testing.T) {
 	tool := NewReadFileToolWithMode(tmpDir, false, MaxReadFileSize, ReadFileModeLines)
 	result := tool.Execute(context.Background(), map[string]any{
 		"path":       testFile,
+		"mode":       "lines",
 		"start_line": 1,
 		"length":     1,
 	})
@@ -1289,11 +1291,11 @@ func TestReadFileTool_RejectsCrossModePaginationParams(t *testing.T) {
 		args map[string]any
 		want string
 	}{
-		{linesTool, map[string]any{"path": testFile, "offset": 1}, "行模式不支持 offset"},
-		{linesTool, map[string]any{"path": testFile, "length": 1}, "行模式不支持 length"},
-		{linesTool, map[string]any{"path": testFile, "limit": 1}, "行模式不支持 limit"},
-		{bytesTool, map[string]any{"path": testFile, "start_line": 1}, "字节模式不支持 start_line"},
-		{bytesTool, map[string]any{"path": testFile, "max_lines": 1}, "字节模式不支持 max_lines"},
+		{linesTool, map[string]any{"path": testFile, "mode": "lines", "offset": 1}, "行模式不支持 offset"},
+		{linesTool, map[string]any{"path": testFile, "mode": "lines", "length": 1}, "行模式不支持 length"},
+		{linesTool, map[string]any{"path": testFile, "mode": "lines", "limit": 1}, "行模式不支持 limit"},
+		{bytesTool, map[string]any{"path": testFile, "mode": "bytes", "start_line": 1}, "字节模式不支持 start_line"},
+		{bytesTool, map[string]any{"path": testFile, "mode": "bytes", "max_lines": 1}, "字节模式不支持 max_lines"},
 	}
 	for _, tc := range cases {
 		result := tc.tool.Execute(context.Background(), tc.args)
@@ -1310,6 +1312,34 @@ func TestReadFileTool_RejectsCrossModePaginationParams(t *testing.T) {
 // toolIface 让上面的用例表同时容纳两种默认模式下的同一工具类型。
 type toolIface interface {
 	Execute(ctx context.Context, args map[string]any) *ToolResult
+}
+
+func TestReadFileTool_InfersModeFromPagination(t *testing.T) {
+	tmpDir, testFile := writeModeTestFile(t)
+	tool := NewReadFileTool(tmpDir, false, MaxReadFileSize)
+
+	lineResult := tool.Execute(context.Background(), map[string]any{"path": testFile, "start_line": 2})
+	if lineResult.IsError {
+		t.Fatalf("start_line should infer lines mode: %s", lineResult.ForLLM)
+	}
+	if !strings.Contains(lineResult.ForLLM, "2|line 2") {
+		t.Fatalf("expected inferred lines content, got: %s", lineResult.ForLLM)
+	}
+
+	byteResult := tool.Execute(context.Background(), map[string]any{"path": testFile, "offset": 0, "length": 6})
+	if byteResult.IsError {
+		t.Fatalf("offset/length should infer bytes mode: %s", byteResult.ForLLM)
+	}
+	if !strings.Contains(byteResult.ForLLM, "字节 0-") {
+		t.Fatalf("expected inferred bytes header, got: %s", byteResult.ForLLM)
+	}
+
+	conflict := tool.Execute(context.Background(), map[string]any{
+		"path": testFile, "start_line": 1, "offset": 0,
+	})
+	if !conflict.IsError || !strings.Contains(conflict.ForLLM, "不能同时使用") {
+		t.Fatalf("expected conflict error, got: %s", conflict.ForLLM)
+	}
 }
 
 func TestReadFileTool_ParametersExposeModeAndBothPaginationSets(t *testing.T) {

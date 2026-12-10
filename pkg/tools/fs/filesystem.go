@@ -331,7 +331,7 @@ func (t *ReadFileTool) Name() string {
 }
 
 func (t *ReadFileTool) Description() string {
-	return fmt.Sprintf("读取工作区文件。mode=lines 输出 `行号|内容`（start_line/max_lines 分页）；mode=bytes 输出原始字节（offset/length 分页）。mode 缺省用配置默认值（%q）。", t.defaultMode)
+	return fmt.Sprintf("读取工作区文件。mode=lines 输出 `行号|内容`（start_line/max_lines 分页）；mode=bytes 输出原始字节（offset/length 分页）。mode 缺省按分页参数推断，否则用默认值（%q）。", t.defaultMode)
 }
 
 func (t *ReadFileTool) Parameters() map[string]any {
@@ -344,7 +344,7 @@ func (t *ReadFileTool) Parameters() map[string]any {
 			},
 			"mode": map[string]any{
 				"type":        "string",
-				"description": fmt.Sprintf("读取模式：lines=带行号文本，bytes=原始字节；省略时使用配置默认值（当前为 %q）。", t.defaultMode),
+				"description": fmt.Sprintf("lines=带行号文本，bytes=原始字节；省略时按分页参数推断，否则用默认值（%q）。", t.defaultMode),
 				"enum":        []string{ReadFileModeLines, ReadFileModeBytes},
 				"default":     t.defaultMode,
 			},
@@ -372,12 +372,13 @@ func (t *ReadFileTool) Parameters() map[string]any {
 	}
 }
 
-// resolveMode 解析本次调用的模式：显式 mode 优先，否则使用配置默认值；
+// resolveMode 解析本次调用的模式：显式 mode 优先；未显式提供时按分页参数推断
+// （start_line/max_lines → lines，offset/length → bytes）；都没有才使用配置默认值。
 // 空字符串等同于未提供。
 func (t *ReadFileTool) resolveMode(args map[string]any) (string, error) {
 	raw, exists := args["mode"]
 	if !exists || raw == nil {
-		return t.defaultMode, nil
+		return t.inferMode(args)
 	}
 	value, ok := raw.(string)
 	if !ok {
@@ -386,12 +387,32 @@ func (t *ReadFileTool) resolveMode(args map[string]any) (string, error) {
 	mode := strings.ToLower(strings.TrimSpace(value))
 	switch mode {
 	case "":
-		return t.defaultMode, nil
+		return t.inferMode(args)
 	case ReadFileModeLines, ReadFileModeBytes:
 		return mode, nil
 	default:
 		return "", fmt.Errorf("mode 参数必须是 %q 或 %q", ReadFileModeLines, ReadFileModeBytes)
 	}
+}
+
+func hasArg(args map[string]any, key string) bool {
+	value, ok := args[key]
+	return ok && value != nil
+}
+
+func (t *ReadFileTool) inferMode(args map[string]any) (string, error) {
+	hasLines := hasArg(args, "start_line") || hasArg(args, "max_lines")
+	hasBytes := hasArg(args, "offset") || hasArg(args, "length")
+	if hasLines && hasBytes {
+		return "", fmt.Errorf("不能同时使用 lines 分页参数 start_line/max_lines 与 bytes 分页参数 offset/length")
+	}
+	if hasLines {
+		return ReadFileModeLines, nil
+	}
+	if hasBytes {
+		return ReadFileModeBytes, nil
+	}
+	return t.defaultMode, nil
 }
 
 func (t *ReadFileTool) Execute(ctx context.Context, args map[string]any) *ToolResult {
@@ -693,19 +714,19 @@ func (t *ReadFileTool) executeLines(ctx context.Context, args map[string]any) *T
 	case byteBudgetTruncated:
 		if limit > 0 {
 			header += fmt.Sprintf(
-				"\n[已截断 - 达到字节预算。请再次调用 read_file 并设置 start_line=%d、max_lines=%d 从下一行继续。]",
+				"\n[已截断 - 达到字节预算。请再次调用 read_file（mode=\"lines\"）并设置 start_line=%d、max_lines=%d 从下一行继续。]",
 				startLine+linesRead,
 				limit,
 			)
 		} else {
 			header += fmt.Sprintf(
-				"\n[已截断 - 达到字节预算。请再次调用 read_file 并设置 start_line=%d 从下一行继续。]",
+				"\n[已截断 - 达到字节预算。请再次调用 read_file（mode=\"lines\"）并设置 start_line=%d 从下一行继续。]",
 				startLine+linesRead,
 			)
 		}
 	case !reachedEOF && limit > 0 && linesRead >= limit:
 		header += fmt.Sprintf(
-			"\n[部分内容 - 还有更多内容。请再次调用 read_file 并设置 start_line=%d、max_lines=%d 继续。]",
+			"\n[部分内容 - 还有更多内容。请再次调用 read_file（mode=\"lines\"）并设置 start_line=%d、max_lines=%d 继续。]",
 			startLine+linesRead,
 			limit,
 		)

@@ -15,7 +15,7 @@ Server，chagent 不再注册本地 `cron` 工具。
 
 | 组 | 工具 | 说明 |
 |---|---|---|
-| 文件 | `read_file` | 单实现、单一工具：`mode=lines` 输出 `行号\|内容`（`start_line`/`max_lines` 分页）；`mode=bytes` 输出原始字节（`offset`/`length` 分页）。`mode` 省略时用配置默认值（当前 `bytes`）。单次读取上限由 `tools.read_file.max_read_file_size`（默认 64 KiB）与结果限长层共同约束。 |
+| 文件 | `read_file` | 单实现、单一工具：`mode=lines` 输出 `行号\|内容`（`start_line`/`max_lines` 分页）；`mode=bytes` 输出原始字节（`offset`/`length` 分页）。`mode` 省略时按 `start_line`/`max_lines` 或 `offset`/`length` 推断；无分页参数时用配置默认值（当前 `bytes`）。单次读取上限由 `tools.read_file.max_read_file_size`（默认 64 KiB）与结果限长层共同约束。 |
 | 文件 | `write_file` | 写文件；覆盖已存在文件需 `overwrite=true`。 |
 | 文件 | `edit_file` | 编辑文件：`mode=replace`（默认）精确替换 `old_text`→`new_text`；`mode=patch` 用一份 `*** Begin Patch / Update File / Add File / Delete File / End Patch` 文本补丁一次修改多文件/多 hunk，路径护栏、memory 路径拒绝、写入失败整份回滚。 |
 | 文件 | `append_file` | 追加内容到文件末尾。 |
@@ -77,6 +77,8 @@ chess 投影三条路径都恒注册**，并被子代理克隆继承。`ask_user
   无可用工作区时降级为 head+tail 截断（标记说明无法回读）。
 - **首方工具字节上限**在调大 token 上限后仍然生效：`read_file` 单次 64 KiB、`exec` 输出缓冲 1 MiB、
   MCP 内联文本 16 KiB。
+- **MCP structuredContent/JSON 文本**达到 1 KiB 即落盘 `<workspace>/.artifacts/mcp/`，
+  结果中给出 artifact 路径；超过 7 天的 artifact 会自动清理。
 - **执行超时**：每个工具默认执行超时 **300 秒**（`tools.execute_timeout_seconds` 可改，0=使用内核默认）；
   工具自身更短的超时（如 `exec.timeout`）仍然生效。超时返回明确错误，不静默成功。
 - `read_file` 分页、`exec` 的 `tail_lines`/`max_bytes`、`json_query` 的 `limit` 是主动控制结果体积的首选方式。
