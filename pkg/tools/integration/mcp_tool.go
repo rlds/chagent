@@ -88,7 +88,15 @@ func (t *MCPTool) AdditionalPropertiesAllowed() bool {
 	return true
 }
 
-const maxMCPInlineTextRunes = 16 * 1024
+const (
+	// maxMCPInlineTextRunes 是 MCP 文本结果默认保留在模型上下文中的上限。
+	// 超过该上限时完整文本会落盘为 artifact，模型只看到摘要与路径。
+	maxMCPInlineTextRunes = 16 * 1024
+	// structuredMCPArtifactMinRunes 是结构化/JSON MCP 结果强制落盘 artifact 的
+	// 最小规模。结构化结果常被 skill 当作文件输入（如告警上下文 JSON），
+	// 即使未超过内联上限也应提供可读取的 artifact 路径，避免模型手工重建。
+	structuredMCPArtifactMinRunes = 4 * 1024
+)
 
 // sanitizeIdentifierComponent 规范化字符串，使其可安全用作下游
 // 提供方的工具/函数标识符的一部分。
@@ -463,7 +471,11 @@ func (t *MCPTool) normalizeResultContent(
 
 	forLLM := strings.Join(compactStrings(llmParts), "\n")
 	rawText := strings.Join(compactStrings(rawTextParts), "\n")
-	if artifactResult := t.persistLargeTextArtifact(rawText); artifactResult != nil {
+	// 结构化结果即使未超过内联上限，也按较小阈值落盘 artifact：
+	// skill 直接消费 JSON 文件时不需要再手工重建；超过内联上限时同样落盘。
+	forceArtifact := structuredContent != nil &&
+		utf8.RuneCountInString(rawText) >= structuredMCPArtifactMinRunes
+	if artifactResult := t.persistTextArtifact(rawText, forceArtifact); artifactResult != nil {
 		artifactResult.Media = mediaRefs
 		return artifactResult
 	}
@@ -502,14 +514,22 @@ func structuredContentLLMPart(value any, existingLLMText string) (llmPart, rawJS
 	return "[MCP 结构化内容] " + sanitizeToolLLMContent(compact), compact
 }
 
-func (t *MCPTool) persistLargeTextArtifact(text string) *ToolResult {
+// persistTextArtifact 把较大的 MCP 文本保存到工作区 artifact。
+// force 为 true 时忽略内联上限，仅按结构化阈值决定是否落盘。
+func (t *MCPTool) persistTextArtifact(text string, force bool) *ToolResult {
 	text = strings.TrimSpace(text)
 	limit := t.maxInlineTextRunes
 	if limit <= 0 {
 		limit = maxMCPInlineTextRunes
 	}
 	size := utf8.RuneCountInString(text)
-	if text == "" || size <= limit || t.workspace == "" {
+	if text == "" || t.workspace == "" {
+		return nil
+	}
+	if !force && size <= limit {
+		return nil
+	}
+	if force && size < structuredMCPArtifactMinRunes {
 		return nil
 	}
 

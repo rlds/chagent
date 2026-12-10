@@ -7,6 +7,8 @@ import (
 	"io/fs"
 	"regexp"
 	"strings"
+
+	"github.com/rlds/chagent/pkg/memorywrite"
 )
 
 // EditFileTool 通过把 old_text 替换为 new_text 来编辑文件。
@@ -270,6 +272,11 @@ func editMemoryFile(workspace, resolvedPath, oldText, newText string) ([]byte, [
 // appendMemoryFile 在 memory 路径上追加内容，并在 memory 写锁内原子写回
 // （密钥/体积校验、.bak 备份、原子写）。读-改-写同锁完成，避免并发追加丢更新。
 func appendMemoryFile(workspace, resolvedPath, appendContent string) error {
+	// 日报文件按 DailyMaxBytes 拆分分片，与运行时自动 capture 的语义保持一致；
+	// 其它 memory 文件继续使用 FactMaxBytes 的整文件上限。
+	if memorywrite.IsDailyNotePath(resolvedPath) {
+		return memorywrite.AppendDaily(workspace, resolvedPath, appendContent, memorywrite.Options{Backup: true})
+	}
 	_, _, err := updateMemoryGuarded(workspace, resolvedPath, func(current []byte) ([]byte, error) {
 		next := make([]byte, 0, len(current)+len(appendContent))
 		next = append(next, current...)

@@ -34,9 +34,8 @@ const (
 	// IndexMaxBytes 是索引文件 MEMORY.md 的体积上限。
 	IndexMaxBytes = 8 * 1024
 
-	// FactMaxBytes 是其余 memory Markdown 文件（事实/经验/日记）的体积上限。
+	// FactMaxBytes 是其余 memory Markdown 文件（事实/经验）的体积上限。
 	FactMaxBytes = 32 * 1024
-
 	// DefaultPerm 是 memory 文件及其备份的默认权限（仅属主可读写）。
 	DefaultPerm os.FileMode = 0o600
 

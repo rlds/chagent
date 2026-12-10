@@ -114,6 +114,21 @@ func TestValidateFileContent_FactLimit(t *testing.T) {
 	}
 }
 
+func TestFileLimit_DailyNoteUsesRollingLimit(t *testing.T) {
+	if got := FileLimit("memory/202612/20261210.md"); got != DailyMaxBytes {
+		t.Fatalf("daily FileLimit = %d, want %d", got, DailyMaxBytes)
+	}
+	if got := FileLimit("memory/topics/fact.md"); got != FactMaxBytes {
+		t.Fatalf("fact FileLimit = %d, want %d", got, FactMaxBytes)
+	}
+	if !IsDailyNotePath("memory/202612/20261210.md") {
+		t.Fatal("daily path not recognized")
+	}
+	if IsDailyNotePath("memory/topics/202612/20261210.md") {
+		t.Fatal("non-daily path incorrectly recognized")
+	}
+}
+
 func TestValidateFileContent_RejectsSecret(t *testing.T) {
 	err := ValidateFileContent(filepath.Join("memory", "topics", "x.md"), "token=abcdef")
 	if !IsSecretError(err) {
@@ -125,7 +140,10 @@ func TestFileLimit(t *testing.T) {
 	if got := FileLimit(filepath.Join("memory", IndexFile)); got != IndexMaxBytes {
 		t.Fatalf("index limit = %d, want %d", got, IndexMaxBytes)
 	}
-	if got := FileLimit(filepath.Join("memory", "202612", "20261210.md")); got != FactMaxBytes {
+	if got := FileLimit(filepath.Join("memory", "202612", "20261210.md")); got != DailyMaxBytes {
+		t.Fatalf("daily limit = %d, want %d", got, DailyMaxBytes)
+	}
+	if got := FileLimit(filepath.Join("memory", "topics", "fact.md")); got != FactMaxBytes {
 		t.Fatalf("fact limit = %d, want %d", got, FactMaxBytes)
 	}
 }

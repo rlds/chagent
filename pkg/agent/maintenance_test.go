@@ -3,7 +3,7 @@ package agent
 // T-FLOW-02 / T-MEM-06 测试：
 //   - 调度器：并发置脏单飞合并、活动回合延后、数据阈值、deadline/失败告警、
 //     Stop/Close 取消与等待退出（无 goroutine 泄漏）、job 串行、workspace 单飞；
-//   - capture：20 会话并行追加零丢失/无交错、队列有界、滚动保留最新；
+//   - capture：20 会话并行追加零丢失/无交错、队列有界、超限拆分保留历史；
 //   - consolidate：并发触发单飞、输入/调用有界、阈值跳过、CAS 冲突回退、
 //     revision 原子应用；
 //   - AgentLoop 接线：初始化、capture 执行器注册、Stop 清理。
@@ -355,12 +355,12 @@ func TestMaintenanceSchedulerWorkspaceSingleFlight(t *testing.T) {
 func readDailyNoteLines(t *testing.T, workspace string) []string {
 	t.Helper()
 	path := dailyNotePath(workspace, time.Now())
-	data, err := os.ReadFile(path)
-	if err != nil {
-		t.Fatalf("read daily note %s: %v", path, err)
+	data := memorywrite.ReadDailyParts(path)
+	if data == "" {
+		t.Fatalf("read daily note %s: empty", path)
 	}
 	var lines []string
-	for _, line := range strings.Split(string(data), "\n") {
+	for _, line := range strings.Split(data, "\n") {
 		if line == "" || strings.HasPrefix(line, "# ") {
 			continue
 		}
@@ -515,34 +515,6 @@ func TestMemoryCaptureQueueBoundedAndNoop(t *testing.T) {
 	}
 }
 
-func TestTrimDailyKeepNewest(t *testing.T) {
-	unchanged := "line-a\nline-b\n"
-	if got := trimDailyKeepNewest(unchanged, 1024); got != unchanged {
-		t.Fatalf("under-limit content changed: %q", got)
-	}
-
-	content := strings.Repeat("a", 100) + "\n" + strings.Repeat("b", 100) + "\n" + strings.Repeat("c", 100) + "\n"
-	trimmed := trimDailyKeepNewest(content, 250)
-	if len(trimmed) > 250 {
-		t.Fatalf("trimmed length = %d, want <= 250", len(trimmed))
-	}
-	if !strings.Contains(trimmed, strings.Repeat("c", 100)) {
-		t.Fatal("trimmed content lost the newest line")
-	}
-	if strings.Contains(trimmed, strings.Repeat("a", 100)) {
-		t.Fatal("trimmed content kept the oldest line")
-	}
-
-	hugeLine := strings.Repeat("z", 1000)
-	single := trimDailyKeepNewest(hugeLine, 400)
-	if len(single) > 400 {
-		t.Fatalf("single-line trim length = %d, want <= 400", len(single))
-	}
-	if !strings.HasSuffix(hugeLine, single) {
-		t.Fatal("single-line trim must keep the newest tail")
-	}
-}
-
 func TestAppendDailyLineRolloverKeepsNewest(t *testing.T) {
 	workspace := t.TempDir()
 	const limit = 600
@@ -554,18 +526,25 @@ func TestAppendDailyLineRolloverKeepsNewest(t *testing.T) {
 		}
 	}
 	path := dailyNotePath(workspace, time.Now())
-	data, err := os.ReadFile(path)
-	if err != nil {
-		t.Fatalf("read daily note: %v", err)
+	parts := memorywrite.DailyPartPaths(path)
+	if len(parts) < 2 {
+		t.Fatalf("daily parts = %v, want multiple files", parts)
 	}
-	if len(data) > limit {
-		t.Fatalf("daily note size = %d, want <= %d", len(data), limit)
+	for _, part := range parts {
+		info, err := os.Stat(part)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if info.Size() > limit {
+			t.Fatalf("daily part %s size = %d, want <= %d", part, info.Size(), limit)
+		}
 	}
-	if !strings.Contains(string(data), lastLine) {
-		t.Fatal("rollover dropped the newest line")
+	combined := memorywrite.ReadDailyParts(path)
+	if !strings.Contains(combined, lastLine) {
+		t.Fatal("split daily lost the newest line")
 	}
-	if strings.Contains(string(data), "line-0") {
-		t.Fatal("rollover kept the oldest line")
+	if !strings.Contains(combined, "line-0") {
+		t.Fatal("split daily should preserve history in earlier parts")
 	}
 }
 
@@ -580,14 +559,20 @@ func TestMemoryStoreAppendTodayRollingKeepsNewest(t *testing.T) {
 		t.Fatalf("AppendTodayRolling(new) failed: %v", err)
 	}
 	content := store.ReadToday()
-	if len(content) > memoryDailyMax {
-		t.Fatalf("daily content size = %d, want <= %d", len(content), memoryDailyMax)
-	}
 	if !strings.HasSuffix(content, newestContent) {
-		t.Fatal("rolling append must keep the newest content intact")
+		t.Fatal("daily append must keep newest content intact")
 	}
-	if strings.Contains(content, oldContent) {
-		t.Fatal("rolling append must drop the oldest content")
+	if !strings.Contains(content, oldContent) {
+		t.Fatal("daily split must preserve old content")
+	}
+	for _, part := range memorywrite.DailyPartPaths(store.getTodayFile()) {
+		info, err := os.Stat(part)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if info.Size() > memoryDailyMax {
+			t.Fatalf("daily part %s size = %d, want <= %d", part, info.Size(), memoryDailyMax)
+		}
 	}
 }
 

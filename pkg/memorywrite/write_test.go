@@ -14,6 +14,55 @@ import (
 	"testing"
 )
 
+func TestAppendDaily_RollsToNewestWithinLimit(t *testing.T) {
+	ws := t.TempDir()
+	path := filepath.Join(ws, "memory", "202612", "20261210.md")
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	// 模拟历史遗留的超大日报。
+	old := strings.Repeat("old-line\n", DailyMaxBytes/5)
+	if err := os.WriteFile(path, []byte(old), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	suffix := "NEWEST_LINE\n"
+	if err := AppendDaily(ws, "memory/202612/20261210.md", suffix, Options{Backup: true}); err != nil {
+		t.Fatalf("AppendDaily error = %v", err)
+	}
+	parts := DailyPartPaths(path)
+	if len(parts) < 2 {
+		t.Fatalf("daily parts = %v, want split into multiple files", parts)
+	}
+	for _, part := range parts {
+		info, err := os.Stat(part)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if info.Size() > DailyMaxBytes {
+			t.Fatalf("daily part %s size = %d, want <= %d", part, info.Size(), DailyMaxBytes)
+		}
+	}
+	if combined := ReadDailyParts(path); !strings.HasSuffix(combined, suffix) {
+		t.Fatalf("combined daily content must keep newest line, tail = %q", combined[max(0, len(combined)-80):])
+	}
+}
+
+func TestAppendDaily_SplitsWithoutBreakingUTF8(t *testing.T) {
+	ws := t.TempDir()
+	suffix := strings.Repeat("中文记录", 80) // 960 字节，超过分片上限 100。
+	if err := AppendDailyWithLimit(ws, "memory/202612/20261210.md", suffix, 100, Options{}); err != nil {
+		t.Fatalf("AppendDailyWithLimit error = %v", err)
+	}
+	base := filepath.Join(ws, "memory", "202612", "20261210.md")
+	parts := DailyPartPaths(base)
+	if len(parts) < 2 {
+		t.Fatalf("parts = %v, want multiple files", parts)
+	}
+	if got := ReadDailyParts(base); got != suffix {
+		t.Fatalf("split content mismatch: got %q, want %q", got, suffix)
+	}
+}
+
 func TestWrite_CreatesNestedMemoryFile(t *testing.T) {
 	ws := t.TempDir()
 	content := "# Fact\n\nWhy: 单元测试。\n"

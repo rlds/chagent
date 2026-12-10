@@ -421,6 +421,46 @@ func TestMCPTool_Execute_StructuredContentSpilledAsArtifact(t *testing.T) {
 	}
 }
 
+// TestMCPTool_Execute_StructuredContentBelowInlineThresholdStillArtifact
+// 结构化 MCP 结果即使低于 16KiB 内联上限，也应在 4KiB 结构化阈值后落盘 artifact，
+// 保证 skill 能直接读取 JSON 文件而不是由模型手工重建。
+func TestMCPTool_Execute_StructuredContentBelowInlineThresholdStillArtifact(t *testing.T) {
+	workspace := t.TempDir()
+	blob := strings.Repeat("x", 6000)
+	manager := &MockMCPManager{
+		callToolFunc: func(context.Context, string, string, map[string]any) (*mcp.CallToolResult, error) {
+			return &mcp.CallToolResult{
+				Content:           []mcp.Content{&mcp.TextContent{Text: "summary"}},
+				StructuredContent: map[string]any{"blob": blob},
+			}, nil
+		},
+	}
+	mcpTool := NewMCPTool(manager, "srv", &mcp.Tool{Name: "structured_6k"})
+	mcpTool.SetWorkspace(workspace)
+	// 使用默认 16KiB 内联上限，验证 6KiB 结构化结果仍会落盘。
+	result := mcpTool.Execute(context.Background(), map[string]any{})
+	if result == nil || result.IsError {
+		t.Fatalf("unexpected result: %+v", result)
+	}
+	if !strings.Contains(result.ForLLM, "较大的文本结果") {
+		t.Fatalf("ForLLM = %q, want artifact notice", result.ForLLM)
+	}
+	if len(result.ArtifactTags) != 1 || !strings.HasPrefix(result.ArtifactTags[0], "[file:") {
+		t.Fatalf("ArtifactTags = %v, want one [file:...] tag", result.ArtifactTags)
+	}
+	path := strings.TrimSuffix(strings.TrimPrefix(result.ArtifactTags[0], "[file:"), "]")
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("read artifact %q: %v", path, err)
+	}
+	if !strings.Contains(string(data), blob[:100]) {
+		t.Fatalf("artifact does not contain structured content")
+	}
+	if !strings.Contains(result.ContentForLLM(), "本地工件路径") {
+		t.Fatalf("ContentForLLM = %q, want local artifact path", result.ContentForLLM())
+	}
+}
+
 // TestMCPTool_Execute_UnmarshalableStructuredContentSkipped ensures a structured
 // value that cannot be JSON-marshaled does not fail the tool call.
 func TestMCPTool_Execute_UnmarshalableStructuredContentSkipped(t *testing.T) {

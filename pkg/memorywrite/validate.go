@@ -66,7 +66,7 @@ func ValidateContent(content string) error {
 
 // ValidateFileContent 校验写入后的整文件内容：
 // 不命中密钥特征且不超过该文件适用的体积上限（MEMORY.md 为 IndexMaxBytes，
-// 其余 memory Markdown 为 FactMaxBytes）。
+// 日报为 DailyMaxBytes，其余 memory Markdown 为 FactMaxBytes）。
 func ValidateFileContent(path, content string) error {
 	limit := FileLimit(path)
 	if len(content) > limit {
@@ -82,6 +82,9 @@ func ValidateFileContent(path, content string) error {
 func FileLimit(path string) int {
 	if filepath.Base(path) == IndexFile {
 		return IndexMaxBytes
+	}
+	if IsDailyNotePath(path) {
+		return DailyMaxBytes
 	}
 	return FactMaxBytes
 }

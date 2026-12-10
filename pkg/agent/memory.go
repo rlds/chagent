@@ -29,7 +29,7 @@ const (
 	memoryExperiences  = "experiences"
 	memoryIndexMax     = memorywrite.IndexMaxBytes
 	memoryFactMax      = memorywrite.FactMaxBytes
-	memoryDailyMax     = 64 * 1024
+	memoryDailyMax     = memorywrite.DailyMaxBytes
 	memoryInjectMax    = 10 * 1024
 	memoryIndexInject  = 4 * 1024
 	memoryRecentInject = 2 * 1024
@@ -180,17 +180,13 @@ func (ms *MemoryStore) WriteLongTerm(content string) error {
 	return fileutil.WriteFileAtomic(ms.memoryFile, []byte(content), 0o600)
 }
 
-// ReadToday 读取今天每日笔记。
+// ReadToday 读取今天每日笔记（基础文件 + 全部分片）。
 func (ms *MemoryStore) ReadToday() string {
-	if data, err := os.ReadFile(ms.getTodayFile()); err == nil {
-		return string(data)
-	}
-	return ""
+	return memorywrite.ReadDailyParts(ms.getTodayFile())
 }
 
 // AppendToday 追加今天的每日笔记；保留 append-only 语义。
-// 超限时与 AppendTodayRolling 一致，滚动保留**最新**内容（修正旧实现保留
-// 最旧头部、丢掉新内容的截断方向，任务书 T-MEM-06）。
+// 单个文件超限时自动拆分为多个日报分片，历史内容不裁剪。
 func (ms *MemoryStore) AppendToday(content string) error {
 	return ms.AppendTodayRolling(content)
 }
@@ -203,15 +199,15 @@ func (ms *MemoryStore) GetRecentDailyNotes(days int) string {
 		date := time.Now().AddDate(0, 0, -i)
 		dateStr := date.Format("20060102")
 		monthDir := dateStr[:6]
-		filePath := filepath.Join(ms.memoryDir, monthDir, dateStr+".md")
-		data, err := os.ReadFile(filePath)
-		if err != nil {
+		basePath := filepath.Join(ms.memoryDir, monthDir, dateStr+".md")
+		content := memorywrite.ReadDailyParts(basePath)
+		if strings.TrimSpace(content) == "" {
 			continue
 		}
 		if !first {
 			sb.WriteString("\n\n---\n\n")
 		}
-		sb.Write(data)
+		sb.WriteString(content)
 		first = false
 	}
 	return sb.String()

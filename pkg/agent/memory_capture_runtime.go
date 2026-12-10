@@ -10,16 +10,15 @@ package agent
 //
 // 本文件是 memory_capture.go（候选事实捕获）的**运行期执行器**补充：
 //   - hot path 只 Enqueue 一个 CaptureEvent（有界队列、非阻塞）；
-//   - cold path 的 capture 维护作业把队列 drain 成 memory/YYYYMM/YYYYMMDD.md
-//     的单行追加（O_APPEND 单次 write，跨进程不交错；进程内短锁做滚动裁剪）；
+//   - cold path 的 capture 维护作业把队列 drain 成 memory/YYYYMM/YYYYMMDD*.md
+//     的单行追加；单文件超过上限时自动拆分为 YYYYMMDD-2.md、YYYYMMDD-3.md……
 //   - 失败只告警，绝不阻塞/回滚用户回合；
-//   - 超限滚动保留**最新**内容（修正旧 AppendToday 保留最旧头部的截断方向）。
+//   - 日报分片保留全部历史内容，不裁剪旧记录。
 
 import (
 	"context"
 	"errors"
 	"fmt"
-	"os"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -27,7 +26,6 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"github.com/rlds/chagent/pkg/fileutil"
 	"github.com/rlds/chagent/pkg/logger"
 	"github.com/rlds/chagent/pkg/memorywrite"
 )
@@ -41,7 +39,7 @@ const (
 	captureSummaryMax = 2 * 1024
 	// captureTagMax 是 session/turn/agent 标识的最大字节数。
 	captureTagMax = 256
-	// dailyNoteMaxBytes 是每日笔记的滚动上限（与 MemoryStore 侧一致）。
+	// dailyNoteMaxBytes 是单个日报分片的字节上限（与 MemoryStore 侧一致）。
 	dailyNoteMaxBytes = memoryDailyMax
 )
 
@@ -114,7 +112,7 @@ func FormatCaptureLine(ev CaptureEvent) string {
 type CaptureExecutor struct {
 	// Workspace 是目标 workspace 根目录。
 	Workspace string
-	// MaxBytes 是当日笔记的滚动上限；<=0 使用默认 64 KiB。
+	// MaxBytes 是单个日报分片的字节上限；<=0 使用默认 64 KiB。
 	MaxBytes int
 	// AppendLine 是可选写入回调；nil 时使用 AppendDailyLineWithMax。
 	AppendLine func(workspace, line string) error
@@ -179,7 +177,7 @@ func NewMemoryCapture(workspace string) *MemoryCapture {
 	return &MemoryCapture{executor: NewCaptureExecutor(workspace)}
 }
 
-// NewMemoryCaptureWithOptions 创建可配置当日笔记滚动上限的 capture 队列。
+// NewMemoryCaptureWithOptions 创建可配置当日笔记分片上限的 capture 队列。
 // maxBytes<=0 时使用默认 64KiB（memory.maintenance.capture_max_bytes）。
 func NewMemoryCaptureWithOptions(workspace string, maxBytes int) *MemoryCapture {
 	executor := NewCaptureExecutor(workspace)
@@ -309,15 +307,15 @@ func (mc *MemoryCapture) Executor() MaintenanceExecutor {
 	}
 }
 
-// AppendDailyLine 以 O_APPEND 单行写追加到当日笔记（默认 64 KiB 滚动上限）。
+// AppendDailyLine 追加单行到当日笔记（默认每个分片 64 KiB）。
 //
-// 单次 write 保证并发追加的行不交错（POSIX O_APPEND）；进程内再以短锁串行化
-// header 判定与滚动裁剪，避免读-改-写竞争。失败返回错误，调用方只告警即可。
+// 单个分片超过上限时自动拆分到下一个分片，历史内容不裁剪。失败返回错误，
+// 调用方只告警即可。
 func AppendDailyLine(workspace, line string) error {
 	return AppendDailyLineWithMax(workspace, line, dailyNoteMaxBytes)
 }
 
-// AppendDailyLineWithMax 与 AppendDailyLine 相同，但可指定滚动上限（测试/接线）。
+// AppendDailyLineWithMax 与 AppendDailyLine 相同，但可指定单个分片的字节上限。
 func AppendDailyLineWithMax(workspace, line string, maxBytes int) error {
 	workspace = strings.TrimSpace(workspace)
 	if workspace == "" {
@@ -336,62 +334,21 @@ func AppendDailyLineWithMax(workspace, line string, maxBytes int) error {
 
 	now := time.Now()
 	path := dailyNotePath(workspace, now)
-	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
-		return err
-	}
-
-	lock := dailyNoteLock(path)
-	lock.Lock()
-	defer lock.Unlock()
-
-	empty := true
-	if info, err := os.Stat(path); err == nil {
-		empty = info.Size() == 0
-	}
-
-	file, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
-	if err != nil {
-		return err
-	}
-
+	hasContent := strings.TrimSpace(memorywrite.ReadDailyParts(path)) != ""
 	var payload strings.Builder
-	if empty {
+	if !hasContent {
 		payload.WriteString("# ")
 		payload.WriteString(now.Format("2006-01-02"))
 		payload.WriteString("\n\n")
 	}
 	payload.WriteString(line)
 	payload.WriteString("\n")
-
-	_, writeErr := file.WriteString(payload.String())
-	closeErr := file.Close()
-	if writeErr != nil {
-		return writeErr
-	}
-	if closeErr != nil {
-		return closeErr
-	}
-
-	info, err := os.Stat(path)
-	if err != nil || info.Size() <= int64(maxBytes) {
-		return nil
-	}
-	data, err := os.ReadFile(path)
-	if err != nil {
-		return err
-	}
-	trimmed := trimDailyKeepNewest(string(data), maxBytes)
-	if trimmed == string(data) {
-		return nil
-	}
-	return fileutil.WriteFileAtomic(path, []byte(trimmed), 0o600)
+	return memorywrite.AppendDailyWithLimit(workspace, path, payload.String(), maxBytes, memorywrite.Options{})
 }
 
-// AppendTodayRolling 与 MemoryStore.AppendToday 语义相同，但超限时保留**最新**
-// 内容（滚动丢弃最旧的头部），而不是保留最旧、丢掉最新。
+// AppendTodayRolling 追加今日笔记；单文件超限时自动拆分为多个分片。
 //
-// capture/维护链路使用本方法；它定义在新文件里（本任务约定不改 memory.go），
-// 行为向后兼容，Lead 可据此替换旧 AppendToday 的截断方向。
+// capture/维护链路与 MemoryStore.AppendToday 共用该方法，历史内容不裁剪。
 func (ms *MemoryStore) AppendTodayRolling(content string) error {
 	if ms == nil || strings.TrimSpace(ms.memoryDir) == "" {
 		return errors.New("memory store 为空")
@@ -405,25 +362,11 @@ func (ms *MemoryStore) AppendTodayRolling(content string) error {
 	}
 
 	path := ms.getTodayFile()
-	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
-		return err
+	hasContent := strings.TrimSpace(memorywrite.ReadDailyParts(path)) != ""
+	if !hasContent {
+		content = fmt.Sprintf("# %s\n\n%s", time.Now().Format("2006-01-02"), content)
 	}
-	lock := dailyNoteLock(path)
-	lock.Lock()
-	defer lock.Unlock()
-
-	existing := ""
-	if data, err := os.ReadFile(path); err == nil {
-		existing = string(data)
-	}
-	var newContent string
-	if existing == "" {
-		newContent = fmt.Sprintf("# %s\n\n%s", time.Now().Format("2006-01-02"), content)
-	} else {
-		newContent = existing + "\n" + content
-	}
-	newContent = trimDailyKeepNewest(newContent, memoryDailyMax)
-	return fileutil.WriteFileAtomic(path, []byte(newContent), 0o600)
+	return memorywrite.AppendDailyWithLimit(ms.workspace, path, content, memoryDailyMax, memorywrite.Options{})
 }
 
 // dailyNotePath 返回 memory/YYYYMM/YYYYMMDD.md（与 MemoryStore 布局一致）。
@@ -434,19 +377,6 @@ func dailyNotePath(workspace string, t time.Time) string {
 		t.Format("200601"),
 		t.Format("20060102")+".md",
 	)
-}
-
-// dailyNoteLocks 是进程内 per-file 短锁，串行化 header 判定与滚动裁剪。
-var dailyNoteLocks sync.Map // map[string]*sync.Mutex
-
-func dailyNoteLock(path string) *sync.Mutex {
-	key := filepath.Clean(path)
-	if existing, ok := dailyNoteLocks.Load(key); ok {
-		return existing.(*sync.Mutex)
-	}
-	created := &sync.Mutex{}
-	actual, _ := dailyNoteLocks.LoadOrStore(key, created)
-	return actual.(*sync.Mutex)
 }
 
 // normalizeDailyLine 把任意内容压成单行（append-only 日记的一行一条）。
@@ -470,30 +400,4 @@ func truncateUTF8ToBytes(s string, maxBytes int) string {
 		cut--
 	}
 	return s[:cut]
-}
-
-// trimDailyKeepNewest 在超限时保留**最新**内容：从字节上限处向后对齐到行首，
-// 丢弃更旧的头部。单行本身超限时退化为保留末尾 maxBytes 字节，保证不丢最新。
-func trimDailyKeepNewest(content string, maxBytes int) string {
-	if maxBytes <= 0 || len(content) <= maxBytes {
-		return content
-	}
-	start := len(content) - maxBytes
-	if start <= 0 {
-		return content
-	}
-	if content[start-1] == '\n' {
-		return content[start:]
-	}
-	if idx := strings.IndexByte(content[start:], '\n'); idx >= 0 {
-		start += idx + 1
-		return content[start:]
-	}
-	// 单行超过上限：保留最新末尾字节（不切坏 UTF-8）。
-	tail := content[len(content)-maxBytes:]
-	tail = truncateUTF8ToBytes(tail, maxBytes)
-	for len(tail) > 0 && !utf8.RuneStart(tail[0]) {
-		tail = tail[1:]
-	}
-	return tail
 }

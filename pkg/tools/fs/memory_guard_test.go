@@ -12,6 +12,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/rlds/chagent/pkg/memorywrite"
 )
 
 func writeFileForTest(t *testing.T, path, content string) {
@@ -232,13 +234,39 @@ func TestMemoryGuard_AppendFileBackupAndLimits(t *testing.T) {
 		t.Fatalf("追加密钥内容应被拒绝：%q", res.ContentForLLM())
 	}
 
-	// 追加后超过事实文件上限拒绝。
+	// 非日报 memory 文件仍按 FactMaxBytes 拒绝超过 32KiB 的追加。
 	res = tool.Execute(context.Background(), map[string]any{
-		"path":    "memory/202612/20261210.md",
-		"content": strings.Repeat("x", 32*1024),
+		"path":    "memory/topics/fact.md",
+		"content": strings.Repeat("x", 33*1024),
 	})
 	if !res.IsError || !strings.Contains(res.ContentForLLM(), "过大") {
-		t.Fatalf("追加后超限应被拒绝：%q", res.ContentForLLM())
+		t.Fatalf("非日报超限应被拒绝：%q", res.ContentForLLM())
+	}
+
+	// 日报文件按 DailyMaxBytes 滚动：超限时保留最新内容，不报错。
+	res = tool.Execute(context.Background(), map[string]any{
+		"path":    "memory/202612/20261210.md",
+		"content": strings.Repeat("y\n", 80*1024/2) + "TAIL_MARKER\n",
+	})
+	if res.IsError {
+		t.Fatalf("日报追加应滚动而非失败：%s", res.ContentForLLM())
+	}
+	parts := memorywrite.DailyPartPaths(path)
+	if len(parts) < 2 {
+		t.Fatalf("日报应拆分为多个文件，parts = %v", parts)
+	}
+	for _, part := range parts {
+		info, err := os.Stat(part)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if info.Size() > memorywrite.DailyMaxBytes {
+			t.Fatalf("日报分片 %s 大小 = %d，超过上限", part, info.Size())
+		}
+	}
+	combined := memorywrite.ReadDailyParts(path)
+	if !strings.Contains(combined, "TAIL_MARKER\n") {
+		t.Fatalf("日报拆分后应保留最新内容")
 	}
 }
 
