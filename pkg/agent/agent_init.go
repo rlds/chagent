@@ -102,41 +102,6 @@ func NewAgentLoop(
 	return al
 }
 
-// removedToolNameReplacements 是已删除/合并的 15 个工具名到替代用法的映射。
-// 用于旧 AGENT.md allowlist 的启动 WARN，避免用户误以为旧工具仍生效。
-var removedToolNameReplacements = map[string]string{
-	"spawn":                  "subagent{async:true}",
-	"spawn_status":           "list_agents / wait_agent",
-	"delegate":               "subagent{agent_id}",
-	"job_run":                "exec{action:\"run\",background:true}",
-	"job_list":               "exec{action:\"list\"}",
-	"job_output":             "exec{action:\"read\"}",
-	"job_kill":               "exec{action:\"kill\"}",
-	"todo_write":             "task_update{todos}",
-	"list_dir":               "glob{path}",
-	"message":                "自动最终回复 + send_file",
-	"create_goal":            "goal{action:\"create\"}",
-	"get_goal":               "goal{action:\"get\"}",
-	"update_goal":            "goal{action:\"update\"}",
-	"tool_search_tool_bm25":  "tool_search{mode:\"bm25\"}",
-	"tool_search_tool_regex": "tool_search{mode:\"regex\"}",
-}
-
-// warnRemovedToolAllowlist 对 AGENT.md allowlist 中仍出现的已删除工具名输出 WARN。
-func warnRemovedToolAllowlist(names []string) {
-	for _, name := range names {
-		name = strings.ToLower(strings.TrimSpace(name))
-		replacement, ok := removedToolNameReplacements[name]
-		if !ok {
-			continue
-		}
-		logger.WarnCF("agent", "removed tool name in allowlist ignored; use replacement instead", map[string]any{
-			"tool":        name,
-			"replacement": replacement,
-		})
-	}
-}
-
 // logToolInventory 在启动时输出默认 agent 的工具清单（不标注工具来源）。
 func logToolInventory(agent *AgentInstance) {
 	if agent == nil || agent.Tools == nil {

@@ -24,7 +24,7 @@ Chagent 支持两类“不阻塞主回合”的异步执行：
 
 - Report current time
 
-## Long Tasks (delegate, non-blocking)
+## 长任务（委派，非阻塞）
 
 - Search the web for AI news and summarize
 - Check email and report important messages

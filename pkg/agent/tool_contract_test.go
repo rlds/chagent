@@ -10,15 +10,6 @@ import (
 	"github.com/rlds/chagent/pkg/tokenizer"
 )
 
-// removedToolNames 是合并/删除后不再注册的工具名（15 个）。
-var removedToolNames = []string{
-	"spawn", "spawn_status", "delegate",
-	"job_run", "job_list", "job_output", "job_kill",
-	"todo_write", "list_dir", "message",
-	"create_goal", "get_goal", "update_goal",
-	"tool_search_tool_bm25", "tool_search_tool_regex",
-}
-
 func newContractAgent(t *testing.T, tweak func(*config.Config)) *AgentLoop {
 	t.Helper()
 	cfg := config.DefaultConfig()
@@ -60,13 +51,6 @@ func TestDefaultToolContract(t *testing.T) {
 	sort.Strings(want)
 	if strings.Join(names, ",") != strings.Join(want, ",") {
 		t.Fatalf("default tools = %v, want %v", names, want)
-	}
-	for _, removed := range removedToolNames {
-		for _, name := range names {
-			if name == removed {
-				t.Fatalf("removed tool %q must not be registered", removed)
-			}
-		}
 	}
 }
 
@@ -148,19 +132,4 @@ func TestAskUserQuestionOptInContract(t *testing.T) {
 	if tokens > 7750 {
 		t.Fatalf("enabled tool definition tokens = %d, want <= 7750", tokens)
 	}
-}
-
-// TestRemovedToolNameReplacementsCoverContract 保证启动 WARN 映射覆盖全部 15 个旧名。
-func TestRemovedToolNameReplacementsCoverContract(t *testing.T) {
-	if len(removedToolNameReplacements) != 15 {
-		t.Fatalf("removedToolNameReplacements has %d entries, want 15", len(removedToolNameReplacements))
-	}
-	for _, name := range removedToolNames {
-		if _, ok := removedToolNameReplacements[name]; !ok {
-			t.Fatalf("removed tool %q missing replacement mapping", name)
-		}
-	}
-	// nil/空 allowlist 不应 panic。
-	warnRemovedToolAllowlist(nil)
-	warnRemovedToolAllowlist([]string{})
 }

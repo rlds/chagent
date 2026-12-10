@@ -76,7 +76,7 @@
 - **参数 description**：全量扫描无英文（脚本对 `Parameters()` 中 `"description"` 值检查）。
 - **`Description()`**：全量工具 Description 均为中文。
 - 其余工具 Description 均中文（脚本仅列出该 1 处）。
-- **工具结果/包装标记仍有英文**（72 条扫描候选，非本任务写域）：`pkg/tools/normalization.go:18-237`、`pkg/tools/integration/helpers.go:20-21`、`pkg/tools/shared/diff_result.go:14-17`、`pkg/tools/integration/mcp_tool.go:474`、`pkg/tools/integration/web.go:2285`、`pkg/tools/toolloop.go:177,193`、`pkg/tools/delegate.go:67-100`、`pkg/tools/goal/**`、`pkg/tools/mcpresources/tools.go:218` 等。
+- **工具结果/包装标记仍有英文**（72 条扫描候选，非本任务写域）：`pkg/tools/normalization.go:18-237`、`pkg/tools/integration/helpers.go:20-21`、`pkg/tools/shared/diff_result.go:14-17`、`pkg/tools/integration/mcp_tool.go:474`、`pkg/tools/integration/web.go:2285`、`pkg/tools/toolloop.go:177,193`、`pkg/tools/goal/**`、`pkg/tools/mcpresources/tools.go:218` 等。
 
 ## 3. 合理例外清单（允许英文）
 

@@ -50,7 +50,7 @@ out/
 
 - `skills/` 属于平台托管目录，平台侧为 **download-only**：Server→Agent 下载，本地修改不回传；
 - 不要通过 .syncignore 排除需要 Agent 读取的技能文件；
-- 技能安装/更新由平台工作区链路完成，chagent 本地 `install_skill` 写入的技能不会上传 Server。
+- 技能安装/更新由平台工作区链路完成，chagent 本地技能目录中的内容不会上传 Server。
 
 ## 6. 模型提示
 
