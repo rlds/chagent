@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -213,7 +214,7 @@ func (t *ExecTool) Name() string {
 }
 
 func (t *ExecTool) Description() string {
-	return `执行 shell 命令。读取工作区文件优先用 read_file/grep；exec 只执行必要命令。命令使用工作区相对路径，不要写 cd /绝对工作区路径，当前工作目录已经是工作区；不要用 awk/sed 的 /正则/ 形式，路径护栏可能把它误判为绝对路径。长时间运行的命令用 background=true（返回 sessionId）。交互式命令用 pty=true（可与 background=true 组合）。用 sessionId 配合 poll/read/write/send-keys/kill 管理后台会话。进程退出 30 分钟后会话自动清理；可提前用 kill 终止。输出缓冲上限 1MB。`
+	return `执行 shell 命令。读取工作区文件优先用 read_file/grep；exec 只执行必要命令。命令使用工作区相对路径，不要写 cd /绝对工作区路径，当前工作目录已经是工作区；不要用 awk/sed 的 /正则/ 形式，路径护栏可能把它误判为绝对路径。长时间运行的命令用 background=true（返回 sessionId）。交互式命令用 pty=true（可与 background=true 组合）。用 sessionId 配合 poll/read/write/send-keys/kill 管理后台会话。同步执行可用 timeout 指定超时秒数（0 表示不超时，缺省沿用配置的 exec 超时；background 运行时忽略）。进程退出 30 分钟后会话自动清理；可提前用 kill 终止。输出缓冲上限 1MB。`
 }
 
 //nolint:dupl // 工具参数 schema 有意使用相似的 JSON-schema map 字面量。
@@ -243,12 +244,12 @@ func (t *ExecTool) Parameters() map[string]any {
 				"description": "写入 stdin 的数据（write 时必填）",
 			},
 			"background": map[string]any{
-				"type":        "string",
-				"description": "立即在后台运行",
+				"type":        "boolean",
+				"description": "是否在后台运行。置为 true 时立即返回 sessionId，用 poll/read/write/kill 管理。",
 			},
 			"pty": map[string]any{
-				"type":        "string",
-				"description": "可用时在伪终端（PTY）中运行",
+				"type":        "boolean",
+				"description": "是否在伪终端（PTY）中运行，交互式命令设为 true（可与 background 组合）。",
 			},
 			"cwd": map[string]any{
 				"type":        "string",
@@ -256,7 +257,8 @@ func (t *ExecTool) Parameters() map[string]any {
 			},
 			"timeout": map[string]any{
 				"type":        "integer",
-				"description": "超时秒数（0 表示不超时）",
+				"minimum":     0,
+				"description": "同步执行的超时秒数；0 表示不超时；缺省沿用配置的 exec 超时。仅对前台同步执行生效，background 运行时忽略。",
 			},
 		},
 		"required": []string{"action"},
@@ -364,15 +366,49 @@ func (t *ExecTool) executeRun(ctx context.Context, args map[string]any) *ToolRes
 		return t.runBackground(ctx, command, cwd, isPty)
 	}
 
-	return t.runSync(ctx, command, cwd)
+	timeout, err := t.resolveTimeout(args)
+	if err != nil {
+		return ErrorResult(err.Error())
+	}
+
+	return t.runSync(ctx, command, cwd, timeout)
 }
 
-func (t *ExecTool) runSync(ctx context.Context, command, cwd string) *ToolResult {
+// resolveTimeout 解析 args["timeout"]（秒）。缺省时沿用配置的 exec 超时；
+// 显式传 0 表示不超时。仅作用于前台同步执行路径。
+func (t *ExecTool) resolveTimeout(args map[string]any) (time.Duration, error) {
+	raw, exists := args["timeout"]
+	if !exists || raw == nil {
+		return t.timeout, nil
+	}
+
+	var seconds float64
+	switch v := raw.(type) {
+	case float64:
+		seconds = v
+	case int:
+		seconds = float64(v)
+	case int64:
+		seconds = float64(v)
+	default:
+		return 0, fmt.Errorf("timeout 参数必须是数字（秒），实际为 %T", raw)
+	}
+	if seconds < 0 {
+		return 0, fmt.Errorf("timeout 参数不能为负数：%v", seconds)
+	}
+	// 防止超大值在转换为 time.Duration 时溢出。
+	if seconds > float64(math.MaxInt64)/float64(time.Second) {
+		return 0, fmt.Errorf("timeout 参数过大：%v 秒", seconds)
+	}
+	return time.Duration(seconds * float64(time.Second)), nil
+}
+
+func (t *ExecTool) runSync(ctx context.Context, command, cwd string, timeout time.Duration) *ToolResult {
 	// timeout == 0 表示不超时
 	var cmdCtx context.Context
 	var cancel context.CancelFunc
-	if t.timeout > 0 {
-		cmdCtx, cancel = context.WithTimeout(ctx, t.timeout)
+	if timeout > 0 {
+		cmdCtx, cancel = context.WithTimeout(ctx, timeout)
 	} else {
 		cmdCtx, cancel = context.WithCancel(ctx)
 	}
@@ -446,7 +482,7 @@ func (t *ExecTool) runSync(ctx context.Context, command, cwd string) *ToolResult
 
 	if err != nil {
 		if errors.Is(cmdCtx.Err(), context.DeadlineExceeded) {
-			msg := fmt.Sprintf("命令超时（%v）", t.timeout)
+			msg := fmt.Sprintf("命令超时（%v）", timeout)
 			if output != "" {
 				msg += "\n\n超时前的部分输出：\n" + output
 			}

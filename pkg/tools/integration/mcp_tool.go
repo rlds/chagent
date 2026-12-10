@@ -78,6 +78,16 @@ func (t *MCPTool) SetEventPublisher(eventBus runtimeevents.Bus) {
 	t.runtimeEvents = eventBus
 }
 
+// AdditionalPropertiesAllowed 让注册表对 MCP/第三方工具采用 JSON Schema 的
+// 默认语义：schema 未显式声明 "additionalProperties" 时允许未知属性。
+// MCP 服务端的 inputSchema 通常省略该键，且可能随服务端升级新增字段，
+// 因此不应按首方工具的"缺省拒绝"规则拦截。
+//
+// 它对应 pkg/tools 中的 AdditionalPropertiesAllowed 可选接口（结构化实现）。
+func (t *MCPTool) AdditionalPropertiesAllowed() bool {
+	return true
+}
+
 const maxMCPInlineTextRunes = 16 * 1024
 
 // sanitizeIdentifierComponent 规范化字符串，使其可安全用作下游
