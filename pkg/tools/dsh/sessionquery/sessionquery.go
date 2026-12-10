@@ -371,8 +371,11 @@ type lineSink func(line scanLine) bool
 // scanSessionFile 逐行读取一个会话文件并把合法消息交给 sink。
 //
 // 诊断语义（与 pkg/memory.readMessages 对齐）：
-//   - meta.skip 之前的物理行属于逻辑上已被截断的历史，直接跳过但仍计行号；
-//   - 空行忽略；无法解析的 JSON 行计入 CorruptLines 后跳过（不中断整次扫描）；
+//   - meta.skip 是“非空物理行”的偏移量（pkg/memory 的 TruncateHistory/readMessages
+//     只对非空行计数，崩溃恢复补的分隔换行是空行）。因此 skip 比较必须用非空行
+//     序号，而返回给模型的 Line 仍是文件物理行号（含空行），便于 `path:line` 定位；
+//   - 空行忽略且不占用 skip 序号；无法解析的 JSON 行计入 CorruptLines 后跳过
+//     （不中断整次扫描）；超长行同样占用 skip 序号；
 //   - 超过 MaxLineBytes 的行计入 OversizeLines 后跳过（不保留超大内存）；
 //   - 超时通过 HitTimeLimit 报告（调用方决定是硬错误还是部分结果）。
 func scanSessionFile(
@@ -396,7 +399,8 @@ func scanSessionFile(
 	}
 
 	reader := bufio.NewReaderSize(f, 64*1024)
-	lineNo := 0
+	physicalLine := 0 // 文件物理行号（1 起，含空行）：返回给模型的 line。
+	logicalLine := 0  // 非空物理行序号（1 起）：与 meta.skip 的口径一致。
 	for {
 		if err := ctx.Err(); err != nil {
 			diags.HitTimeLimit = true
@@ -407,33 +411,36 @@ func scanSessionFile(
 			diags.UnreadableFiles = append(diags.UnreadableFiles, sf.RelPath)
 			return fmt.Errorf("读取会话文件失败: %w", readErr)
 		}
-		if readErr == nil || len(raw) > 0 || oversize {
-			lineNo++
-			diags.BytesScanned += int64(len(raw))
-		}
-		if readErr != nil && errors.Is(readErr, io.EOF) && lineNo == 0 && len(raw) == 0 {
+		eof := errors.Is(readErr, io.EOF)
+		if eof && len(raw) == 0 && !oversize {
+			// 正常的文件结尾（没有更多行）；不会为幻影空行增加行号。
 			break
 		}
+		physicalLine++
+		diags.BytesScanned += int64(len(raw))
 		if oversize {
-			if lineNo > skip {
+			logicalLine++
+			if logicalLine > skip {
 				diags.OversizeLines++
 			}
-			if readErr != nil {
-				break
-			}
-			continue
-		}
-		if lineNo > skip {
-			if diags.BytesScanned >= opts.MaxTotalBytes {
-				diags.HitByteLimit = true
-				return nil
-			}
-			if trimmed := bytes.TrimSpace(raw); len(trimmed) > 0 {
-				var msg providers.Message
-				if unmarshalErr := json.Unmarshal(trimmed, &msg); unmarshalErr != nil {
-					diags.CorruptLines++
-				} else if !sink(scanLine{Line: lineNo, Msg: msg}) {
+		} else if len(raw) > 0 {
+			// 只有完全空的物理行（例如崩溃恢复补的分隔换行）不占 skip 序号。
+			logicalLine++
+			if logicalLine > skip {
+				if diags.BytesScanned >= opts.MaxTotalBytes {
+					diags.HitByteLimit = true
 					return nil
+				}
+				if trimmed := bytes.TrimSpace(raw); len(trimmed) > 0 {
+					var msg providers.Message
+					if unmarshalErr := json.Unmarshal(trimmed, &msg); unmarshalErr != nil {
+						diags.CorruptLines++
+					} else if !sink(scanLine{Line: physicalLine, Msg: msg}) {
+						return nil
+					}
+				} else {
+					// 仅空白字符的行：计入 skip 序号，但内容不可解析。
+					diags.CorruptLines++
 				}
 			}
 		}
