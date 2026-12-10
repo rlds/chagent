@@ -2,15 +2,12 @@ package agent
 
 import (
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
+	"errors"
 	"fmt"
 	"os"
-	"path/filepath"
-	"regexp"
 	"strings"
 
-	"github.com/rlds/chagent/pkg/fileutil"
+	"github.com/rlds/chagent/pkg/memorywrite"
 	toolshared "github.com/rlds/chagent/pkg/tools/shared"
 )
 
@@ -18,14 +15,6 @@ const (
 	memorySearchToolName = "memory_search"
 	memoryEditToolName   = "memory_edit"
 )
-
-var memorySecretPatterns = []*regexp.Regexp{
-	regexp.MustCompile(`AKIA[0-9A-Z]{16}`),
-	regexp.MustCompile(`(?i)bearer\s+[a-z0-9._\-]{16,}`),
-	regexp.MustCompile(`sk-[a-zA-Z0-9]{16,}`),
-	regexp.MustCompile(`(?i)(password|passwd|secret|token)\s*[:=]\s*\S+`),
-	regexp.MustCompile(`-----BEGIN [A-Z ]*PRIVATE KEY-----`),
-}
 
 // MemorySearchTool 只读检索 memory/topics 与 memory/experiences。
 type MemorySearchTool struct {
@@ -143,10 +132,9 @@ func (t *MemoryEditTool) Execute(_ context.Context, args map[string]any) *toolsh
 	currentText := string(current)
 
 	if rev, ok := args["expected_revision"].(string); ok && strings.TrimSpace(rev) != "" {
-		sum := sha256.Sum256(current)
-		if "sha256:"+hex.EncodeToString(sum[:]) != strings.TrimSpace(rev) {
+		if err := memorywrite.CheckRevision(current, rev); err != nil {
 			t.store.editConflicts.Add(1)
-			return toolshared.ErrorResult("memory revision 冲突：文件已被其他操作修改，请重新读取后再写。")
+			return toolshared.ErrorResult(err.Error())
 		}
 	}
 
@@ -164,12 +152,11 @@ func (t *MemoryEditTool) Execute(_ context.Context, args map[string]any) *toolsh
 		return toolshared.SilentResult(truncateMemoryText(body, memoryFactMax))
 	}
 
-	if len(content) > memoryFactMax {
-		return toolshared.ErrorResult(fmt.Sprintf("content 过大：%d bytes，上限 %d", len(content), memoryFactMax))
-	}
-	if re := findMemorySecret(content); re != "" {
-		t.store.secretRejected.Add(1)
-		return toolshared.ErrorResult(fmt.Sprintf("拒绝写入疑似密钥/凭据（匹配 %s）", re))
+	if err := memorywrite.ValidateContent(content); err != nil {
+		if memorywrite.IsSecretError(err) {
+			t.store.secretRejected.Add(1)
+		}
+		return toolshared.ErrorResult(err.Error())
 	}
 
 	var updated string
@@ -194,78 +181,34 @@ func (t *MemoryEditTool) Execute(_ context.Context, args map[string]any) *toolsh
 		return toolshared.ErrorResult(fmt.Sprintf("未知 action %q", action))
 	}
 
-	limit := memoryFactMax
-	if filepath.Base(resolved) == memoryIndexFile {
-		limit = memoryIndexMax
+	if err := memorywrite.ValidateFileContent(resolved, updated); err != nil {
+		return toolshared.ErrorResult(err.Error())
 	}
-	if len(updated) > limit {
-		return toolshared.ErrorResult(fmt.Sprintf("写入后文件过大：%d bytes，上限 %d", len(updated), limit))
-	}
-	if err := t.backupBeforeWrite(resolved, current); err != nil {
-		return toolshared.ErrorResult(fmt.Sprintf("备份 memory 文件失败：%v", err))
-	}
-	if err := fileutil.WriteFileAtomic(resolved, []byte(updated), 0o600); err != nil {
-		return toolshared.ErrorResult(fmt.Sprintf("写入 memory 文件失败：%v", err))
+	if err := memorywrite.Write(t.store.workspace, resolved, updated, memorywrite.Options{Backup: true}); err != nil {
+		return toolshared.ErrorResult(err.Error())
 	}
 
 	t.store.editCount.Add(1)
-	return toolshared.SilentResult(fmt.Sprintf("memory_edit ok: action=%s path=%s section=%s old_bytes=%d new_bytes=%d revision=sha256:%s",
-		action, path, section, len(current), len(updated), fileRevision(updated)))
+	return toolshared.SilentResult(fmt.Sprintf("memory_edit ok: action=%s path=%s section=%s old_bytes=%d new_bytes=%d revision=%s",
+		action, path, section, len(current), len(updated), memorywrite.Revision([]byte(updated))))
 }
 
 func (t *MemoryEditTool) resolveMemoryPath(path string) (string, error) {
-	root, err := filepath.Abs(t.store.MemoryDir())
+	resolved, err := memorywrite.ResolveMemoryPath(t.store.workspace, path)
 	if err != nil {
-		return "", err
-	}
-	rootResolved := root
-	if resolved, err := filepath.EvalSymlinks(root); err == nil {
-		rootResolved = resolved
-	}
-	var candidate string
-	if filepath.IsAbs(path) {
-		candidate = filepath.Clean(path)
-	} else {
-		candidate = filepath.Clean(filepath.Join(t.store.workspace, path))
-	}
-	rel, err := filepath.Rel(root, candidate)
-	if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) || filepath.IsAbs(rel) {
-		return "", fmt.Errorf("拒绝访问：只能编辑 memory 目录内的文件")
-	}
-	if !strings.HasSuffix(strings.ToLower(candidate), ".md") {
-		return "", fmt.Errorf("拒绝访问：只允许 Markdown 文件")
-	}
-	// 已存在文件解析 symlink，避免逃逸；root 也使用解析后的路径，
-	// 兼容 macOS /var -> /private/var 等系统级符号链接。
-	if resolved, err := filepath.EvalSymlinks(candidate); err == nil {
-		if r, err := filepath.Rel(rootResolved, resolved); err != nil || r == ".." || strings.HasPrefix(r, ".."+string(filepath.Separator)) {
+		if errors.Is(err, memorywrite.ErrPathEscape) {
 			return "", fmt.Errorf("拒绝访问：符号链接指向 memory 目录之外")
 		}
-	} else if !os.IsNotExist(err) {
-		return "", err
+		return "", fmt.Errorf("拒绝访问：只能编辑 memory 目录内的文件")
 	}
-	return candidate, nil
-}
-
-func (t *MemoryEditTool) backupBeforeWrite(path string, current []byte) error {
-	if len(current) == 0 {
-		return nil
+	if !strings.HasSuffix(strings.ToLower(resolved), ".md") {
+		return "", fmt.Errorf("拒绝访问：只允许 Markdown 文件")
 	}
-	return fileutil.WriteFileAtomic(path+".bak", current, 0o600)
-}
-
-func fileRevision(content string) string {
-	sum := sha256.Sum256([]byte(content))
-	return hex.EncodeToString(sum[:])
+	return resolved, nil
 }
 
 func findMemorySecret(content string) string {
-	for _, re := range memorySecretPatterns {
-		if re.MatchString(content) {
-			return re.String()
-		}
-	}
-	return ""
+	return memorywrite.SecretPattern(content)
 }
 
 func formatMemorySections(content string) string {

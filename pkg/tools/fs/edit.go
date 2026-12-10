@@ -12,7 +12,8 @@ import (
 // EditFileTool 通过把 old_text 替换为 new_text 来编辑文件。
 // old_text 必须与文件中的内容完全一致。
 type EditFileTool struct {
-	fs fileSystem
+	fs        fileSystem
+	workspace string
 }
 
 // NewEditFileTool 创建一个带可选目录限制的新 EditFileTool。
@@ -21,7 +22,7 @@ func NewEditFileTool(workspace string, restrict bool, allowPaths ...[]*regexp.Re
 	if len(allowPaths) > 0 {
 		patterns = allowPaths[0]
 	}
-	return &EditFileTool{fs: buildFs(workspace, restrict, patterns)}
+	return &EditFileTool{fs: buildFs(workspace, restrict, patterns), workspace: workspace}
 }
 
 func (t *EditFileTool) Name() string {
@@ -69,6 +70,19 @@ func (t *EditFileTool) Execute(ctx context.Context, args map[string]any) *ToolRe
 		return ErrorResult("new_text 参数必填")
 	}
 
+	// memory 路径统一走写入护栏；非 memory 路径行为不变。
+	memoryPath, isMemory, guardErr := resolveMemoryGuardPath(t.workspace, path)
+	if guardErr != nil {
+		return ErrorResult(guardErr.Error())
+	}
+	if isMemory {
+		beforeContent, afterContent, err := editMemoryFile(t.fs, memoryPath, t.workspace, oldText, newText)
+		if err != nil {
+			return ErrorResult(err.Error())
+		}
+		return DiffResult(path, beforeContent, afterContent)
+	}
+
 	beforeContent, afterContent, err := editFile(t.fs, path, oldText, newText)
 	if err != nil {
 		return ErrorResult(err.Error())
@@ -77,7 +91,8 @@ func (t *EditFileTool) Execute(ctx context.Context, args map[string]any) *ToolRe
 }
 
 type AppendFileTool struct {
-	fs fileSystem
+	fs        fileSystem
+	workspace string
 }
 
 func NewAppendFileTool(workspace string, restrict bool, allowPaths ...[]*regexp.Regexp) *AppendFileTool {
@@ -85,7 +100,7 @@ func NewAppendFileTool(workspace string, restrict bool, allowPaths ...[]*regexp.
 	if len(allowPaths) > 0 {
 		patterns = allowPaths[0]
 	}
-	return &AppendFileTool{fs: buildFs(workspace, restrict, patterns)}
+	return &AppendFileTool{fs: buildFs(workspace, restrict, patterns), workspace: workspace}
 }
 
 func (t *AppendFileTool) Name() string {
@@ -124,6 +139,18 @@ func (t *AppendFileTool) Execute(ctx context.Context, args map[string]any) *Tool
 		return ErrorResult("content 参数必填")
 	}
 
+	// memory 路径统一走写入护栏；非 memory 路径行为不变。
+	memoryPath, isMemory, guardErr := resolveMemoryGuardPath(t.workspace, path)
+	if guardErr != nil {
+		return ErrorResult(guardErr.Error())
+	}
+	if isMemory {
+		if err := appendMemoryFile(t.fs, memoryPath, t.workspace, content); err != nil {
+			return ErrorResult(err.Error())
+		}
+		return SilentResult(fmt.Sprintf("已追加到 %s", path))
+	}
+
 	if err := appendFile(t.fs, path, content); err != nil {
 		return ErrorResult(err.Error())
 	}
@@ -159,6 +186,37 @@ func appendFile(sysFs fileSystem, path, appendContent string) error {
 
 	newContent := append(content, []byte(appendContent)...)
 	return sysFs.WriteFile(path, newContent)
+}
+
+// editMemoryFile 在 memory 路径上执行查找替换，并通过统一护栏写回
+// （密钥/体积校验、.bak 备份、原子写）。
+func editMemoryFile(sysFs fileSystem, resolvedPath, workspace, oldText, newText string) ([]byte, []byte, error) {
+	content, err := sysFs.ReadFile(resolvedPath)
+	if err != nil {
+		return nil, nil, err
+	}
+
+	newContent, err := replaceEditContent(content, oldText, newText)
+	if err != nil {
+		return nil, nil, err
+	}
+
+	if err := writeMemoryGuarded(workspace, resolvedPath, string(newContent)); err != nil {
+		return nil, nil, err
+	}
+	return content, newContent, nil
+}
+
+// appendMemoryFile 在 memory 路径上追加内容，并通过统一护栏写回
+// （密钥/体积校验、.bak 备份、原子写）。
+func appendMemoryFile(sysFs fileSystem, resolvedPath, workspace, appendContent string) error {
+	content, err := sysFs.ReadFile(resolvedPath)
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return err
+	}
+
+	newContent := append(content, []byte(appendContent)...)
+	return writeMemoryGuarded(workspace, resolvedPath, string(newContent))
 }
 
 // replaceEditContent 处理查找并替换 oldText 单次出现的核心逻辑。
