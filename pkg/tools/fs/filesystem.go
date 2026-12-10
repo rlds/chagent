@@ -861,7 +861,8 @@ func getInt64Arg(args map[string]any, key string, defaultVal int64) (int64, erro
 }
 
 type WriteFileTool struct {
-	fs fileSystem
+	fs        fileSystem
+	workspace string
 }
 
 func NewWriteFileTool(
@@ -873,7 +874,7 @@ func NewWriteFileTool(
 	if len(allowPaths) > 0 {
 		patterns = allowPaths[0]
 	}
-	return &WriteFileTool{fs: buildFs(workspace, restrict, patterns)}
+	return &WriteFileTool{fs: buildFs(workspace, restrict, patterns), workspace: workspace}
 }
 
 func (t *WriteFileTool) Name() string {
@@ -918,6 +919,26 @@ func (t *WriteFileTool) Execute(ctx context.Context, args map[string]any) *ToolR
 	}
 
 	overwrite, _ := args["overwrite"].(bool)
+
+	// memory 路径统一走写入护栏：密钥/体积拒绝、.bak 备份、原子写、逃逸拒绝。
+	// 非 memory 路径保持原有行为完全不变。
+	memoryPath, isMemory, guardErr := resolveMemoryGuardPath(t.workspace, path)
+	if guardErr != nil {
+		return ErrorResult(guardErr.Error())
+	}
+	if isMemory {
+		if !overwrite {
+			if _, err := t.fs.Open(memoryPath); err == nil {
+				return ErrorResult(
+					fmt.Sprintf("文件 %s 已存在。如需覆盖请设置 overwrite=true。", path),
+				)
+			}
+		}
+		if err := writeMemoryGuarded(t.workspace, memoryPath, content); err != nil {
+			return ErrorResult(err.Error())
+		}
+		return SilentResult(fmt.Sprintf("文件已写入：%s", path))
+	}
 
 	if !overwrite {
 		if _, err := t.fs.Open(path); err == nil {

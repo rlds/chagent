@@ -18,14 +18,16 @@ import (
 	"unicode/utf8"
 
 	"github.com/rlds/chagent/pkg/fileutil"
+	"github.com/rlds/chagent/pkg/memorywrite"
 )
 
 const (
-	memoryIndexFile    = "MEMORY.md"
+	// memory 文件体积/名称上限统一由 pkg/memorywrite 护栏定义，避免两处漂移。
+	memoryIndexFile    = memorywrite.IndexFile
 	memoryTopicsDir    = "topics"
 	memoryExperiences  = "experiences"
-	memoryIndexMax     = 8 * 1024
-	memoryFactMax      = 32 * 1024
+	memoryIndexMax     = memorywrite.IndexMaxBytes
+	memoryFactMax      = memorywrite.FactMaxBytes
 	memoryDailyMax     = 64 * 1024
 	memoryInjectMax    = 10 * 1024
 	memoryIndexInject  = 4 * 1024
