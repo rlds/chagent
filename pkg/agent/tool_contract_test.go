@@ -93,6 +93,12 @@ func TestToolDefinitionTokenBudget(t *testing.T) {
 		t.Fatalf("tool definition tokens = %d, want <= 7250", tokens)
 	}
 	t.Logf("tool definitions: %d tools, %d tokens", len(defs), tokens)
+
+	// 固定开销（静态系统提示词 + 工具定义）实测校准上限。
+	systemTokens := al.registry.GetDefaultAgent().ContextBuilder.EstimateSystemTokens("", nil)
+	if fixed := systemTokens + tokens; fixed > 11200 {
+		t.Fatalf("fixed request overhead = %d tokens (system %d + tools %d), want <= 11200", fixed, systemTokens, tokens)
+	}
 }
 
 // TestKernelToolsAlwaysRegistered 锁定恒注册内核工具（三路径之一：默认配置；
@@ -111,5 +117,37 @@ func TestKernelToolsAlwaysRegistered(t *testing.T) {
 		if !found {
 			t.Fatalf("kernel tool %q must be registered by default", kernel)
 		}
+	}
+}
+
+// TestAskUserQuestionOptInContract 锁定 ask_user_question 的默认关闭与显式启用语义：
+// 默认不注册（模型不可见、不会询问/阻塞）；enabled=true 后注册且 token 预算仍受控。
+func TestAskUserQuestionOptInContract(t *testing.T) {
+	off := newContractAgent(t, nil)
+	for _, name := range registeredToolNames(t, off) {
+		if name == "ask_user_question" {
+			t.Fatal("ask_user_question must not be registered by default")
+		}
+	}
+
+	on := newContractAgent(t, func(cfg *config.Config) {
+		cfg.Tools.AskUserQuestion.Enabled = true
+	})
+	names := registeredToolNames(t, on)
+	found := false
+	for _, name := range names {
+		if name == "ask_user_question" {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatal("ask_user_question must be registered when enabled")
+	}
+	if len(names) != 24 {
+		t.Fatalf("enabled tool count = %d (%v), want 24", len(names), names)
+	}
+	tokens := tokenizer.EstimateToolDefsTokens(on.registry.GetDefaultAgent().Tools.ToProviderDefs())
+	if tokens > 7700 {
+		t.Fatalf("enabled tool definition tokens = %d, want <= 7700", tokens)
 	}
 }

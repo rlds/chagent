@@ -77,6 +77,11 @@ type AgentLoop struct {
 	maintenanceOnce   sync.Once
 	maintenanceClosed atomic.Bool
 
+	// questionMu/questions 保护 T-INTERACT-01 的交互提问 pending。
+	// 只有显式启用 ask_user_question 并实际提问时才懒创建，默认关闭时零开销。
+	questionMu sync.Mutex
+	questions  *questionBroker
+
 	// activeTurnStates 跟踪每个会话的活动轮次，防止重复。
 	activeTurnStates sync.Map
 	subTurnCounter   atomic.Int64
@@ -205,6 +210,14 @@ func (al *AgentLoop) Run(ctx context.Context) error {
 		case msg, ok := <-al.bus.InboundChan():
 			if !ok {
 				return nil
+			}
+
+			// T-INTERACT-01：在会话占位/路由之前按入站消息的 channel+chatID
+			// 检查是否有等待回答的提问。命中则把消息内容作为答案交付给工具，
+			// 不新起回合、不重复写历史；/stop 优先取消等待并交回既有
+			// HardAbort 路径处理。
+			if al.handlePendingQuestionInbound(msg) {
+				continue
 			}
 
 			// 解析此消息的会话键
@@ -367,6 +380,9 @@ func (al *AgentLoop) Stop() {
 	al.stopNotificationWorker()
 	// T-FLOW-02：取消并等待维护 goroutine 退出；不阻塞（受 job deadline 约束）。
 	al.stopMemoryMaintenance()
+
+	// 取消所有等待中的交互提问：/stop 或关闭必须让 ask_user_question 立即返回 canceled。
+	al.cancelAllPendingQuestions()
 	// 排队的自主轮次不得在关闭/停止请求后存活。
 	al.cancelAllAutonomyRounds(AutonomyRoundReasonUserStop)
 }
@@ -378,6 +394,10 @@ func (al *AgentLoop) Close() {
 
 	// 先停掉通知 worker，避免其在 runtime event bus / 工具注册表关闭后仍执行回合。
 	al.shutdownNotificationWorker()
+	// 关闭 broker：唤醒所有等待中的提问（canceled），并拒绝新的 pending。
+	if broker := al.currentQuestionBroker(); broker != nil {
+		broker.close()
+	}
 
 	mcpManager := al.mcp.takeManager()
 
