@@ -420,3 +420,64 @@ func TestExecRead_UnknownSession(t *testing.T) {
 	require.True(t, result.IsError)
 	require.Contains(t, result.ForLLM, "会话不存在")
 }
+
+// TestExecReadAfterPollCompleted 回归：完成前多次 poll 不应消费输出，
+// 完成后首次 read 必须拿到完整输出（真实链路中曾出现 read 为空）。
+func TestExecReadAfterPollCompleted(t *testing.T) {
+	tool := newMergeExecTool(t)
+	sessionID := runMergeBackground(t, tool, "sleep 0.2; echo ONE")
+	// 连续 poll 直到 done（模拟真实 agent 的等待方式）。
+	for i := 0; i < 10; i++ {
+		res := tool.Execute(context.Background(), map[string]any{
+			"action":       "poll",
+			"sessionId":    sessionID,
+			"wait_seconds": 2,
+		})
+		require.False(t, res.IsError, "poll: %s", res.ForLLM)
+		var pollResp ExecResponse
+		require.NoError(t, json.Unmarshal([]byte(res.ForLLM), &pollResp))
+		if pollResp.Status == "done" {
+			break
+		}
+	}
+	read := tool.Execute(context.Background(), map[string]any{
+		"action":    "read",
+		"sessionId": sessionID,
+	})
+	require.False(t, read.IsError, "read: %s", read.ForLLM)
+	var resp ExecResponse
+	require.NoError(t, json.Unmarshal([]byte(read.ForLLM), &resp))
+	require.Equal(t, "ONE\n", resp.Output)
+	require.Equal(t, int64(4), resp.TotalBytes)
+}
+
+// TestExecReadWithWaitAfterBackgroundCompletion 回归：read 带 wait_seconds
+// 在后台完成时应返回本次输出，而不是空 output。
+func TestExecReadWithWaitAfterBackgroundCompletion(t *testing.T) {
+	tool := newMergeExecTool(t)
+	var callbackResult chan *ToolResult
+	callbackResult = make(chan *ToolResult, 1)
+	run := tool.ExecuteAsync(context.Background(), map[string]any{
+		"action":     "run",
+		"command":    "sleep 0.2; echo READTEST",
+		"background": true,
+	}, func(_ context.Context, r *ToolResult) { callbackResult <- r })
+	require.False(t, run.IsError, "run: %s", run.ForLLM)
+	var runResp ExecResponse
+	require.NoError(t, json.Unmarshal([]byte(run.ForLLM), &runResp))
+
+	// 模拟 agent 在完成通知前后调用 read 等待输出。
+	read := tool.Execute(context.Background(), map[string]any{
+		"action":       "read",
+		"sessionId":    runResp.SessionID,
+		"wait_seconds": 10,
+	})
+	require.False(t, read.IsError, "read: %s", read.ForLLM)
+	var resp ExecResponse
+	require.NoError(t, json.Unmarshal([]byte(read.ForLLM), &resp))
+	// read 的 wait_seconds 语义是“等待完成或新输出”：输出先到达时可能仍返回 running，
+	// 但本次读到的输出必须非空。
+	require.Contains(t, []string{"running", "done"}, resp.Status, "read 状态 = %q", resp.Status)
+	require.Contains(t, resp.Output, "READTEST", "read 输出 = %q", resp.Output)
+	require.Equal(t, int64(9), resp.TotalBytes)
+}

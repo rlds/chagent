@@ -407,7 +407,7 @@ func (t *ReadFileTool) Execute(ctx context.Context, args map[string]any) *ToolRe
 
 func (t *ReadFileTool) executeBytes(ctx context.Context, args map[string]any) *ToolResult {
 	path, ok := args["path"].(string)
-	if !ok {
+	if !ok || strings.TrimSpace(path) == "" {
 		return ErrorResult("path 参数必填")
 	}
 
@@ -554,7 +554,7 @@ func (t *ReadFileTool) executeBytes(ctx context.Context, args map[string]any) *T
 
 func (t *ReadFileTool) executeLines(ctx context.Context, args map[string]any) *ToolResult {
 	path, ok := args["path"].(string)
-	if !ok {
+	if !ok || strings.TrimSpace(path) == "" {
 		return ErrorResult("path 参数必填")
 	}
 

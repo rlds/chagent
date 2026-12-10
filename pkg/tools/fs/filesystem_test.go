@@ -70,6 +70,18 @@ func TestFilesystemTool_ReadFile_NotFound(t *testing.T) {
 }
 
 // TestFilesystemTool_ReadFile_MissingPath verifies error handling for missing path
+func TestFilesystemTool_ReadFile_EmptyPath(t *testing.T) {
+	tmpDir := t.TempDir()
+	tool := NewReadFileTool(tmpDir, true, MaxReadFileSize)
+	result := tool.Execute(context.Background(), map[string]any{"path": "   "})
+	if !result.IsError {
+		t.Fatal("empty path should be rejected")
+	}
+	if !strings.Contains(result.ForLLM, "path 参数必填") {
+		t.Fatalf("empty path error = %q", result.ForLLM)
+	}
+}
+
 func TestFilesystemTool_ReadFile_MissingPath(t *testing.T) {
 	tool := &ReadFileTool{}
 	ctx := context.Background()

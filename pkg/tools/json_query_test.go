@@ -56,6 +56,24 @@ func TestJSONQueryTool_ReturnsWholeDocumentAndRespectsLimit(t *testing.T) {
 	}
 }
 
+func TestJSONQueryTool_MissingFileErrorOmitsAbsoluteWorkspacePath(t *testing.T) {
+	workspace := t.TempDir()
+	tool := NewJSONQueryTool(workspace, true)
+	result := tool.Execute(context.Background(), map[string]any{
+		"path":  "missing.json",
+		"query": ".a",
+	})
+	if !result.IsError {
+		t.Fatal("missing file should error")
+	}
+	if strings.Contains(result.ForLLM, workspace) {
+		t.Fatalf("error leaks absolute workspace path: %q", result.ForLLM)
+	}
+	if !strings.Contains(result.ForLLM, "missing.json") {
+		t.Fatalf("error should mention caller path: %q", result.ForLLM)
+	}
+}
+
 func TestJSONQueryTool_RejectsPathOutsideWorkspace(t *testing.T) {
 	tool := NewJSONQueryTool(t.TempDir(), true)
 	res := tool.Execute(context.Background(), map[string]any{"path": "/etc/passwd"})

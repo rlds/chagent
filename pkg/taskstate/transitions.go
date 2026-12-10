@@ -110,6 +110,12 @@ func (s *State) Complete(evidence []string, now time.Time) error {
 	if s.Phase != PhaseActive {
 		return fmt.Errorf("只有 active 任务可以标记完成，当前阶段为 %s", phaseLabel(s.Phase))
 	}
+	// 终态 complete 不得留下 pending/in_progress 待办，避免“任务完成但待办进行中”的矛盾状态。
+	for _, todo := range s.Todos {
+		if todo.Status != TodoCompleted {
+			return fmt.Errorf("还有未完成待办（%q），请先将全部待办更新为 completed 或移除后再标记任务完成", todo.Content)
+		}
+	}
 	cleaned := make([]string, 0, len(evidence))
 	for _, item := range evidence {
 		item = strings.TrimSpace(item)

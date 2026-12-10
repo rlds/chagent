@@ -112,7 +112,9 @@ func (t *JSONQueryTool) Execute(_ context.Context, args map[string]any) *ToolRes
 	}
 	data, err := os.ReadFile(resolved)
 	if err != nil {
-		return ErrorResult(fmt.Sprintf("读取 JSON 文件失败：%v", err))
+		// 模型可见错误只展示调用方给出的相对路径，避免泄露工作区绝对路径。
+		detail := strings.ReplaceAll(err.Error(), resolved, path)
+		return ErrorResult(fmt.Sprintf("读取 JSON 文件失败：%s", detail))
 	}
 	if len(data) > jsonQueryMaxBytes {
 		return ErrorResult(fmt.Sprintf("JSON 文件过大：%d bytes，上限 %d bytes", len(data), jsonQueryMaxBytes))

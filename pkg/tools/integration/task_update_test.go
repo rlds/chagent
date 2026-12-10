@@ -138,6 +138,10 @@ func TestTaskUpdateTodosPhaseRules(t *testing.T) {
 			if result := env.execUpdate(t, env.humanCtx(), map[string]any{"action": "resume"}); result.IsError {
 				t.Fatalf("resume blocked: %s", result.ForLLM)
 			}
+			// complete 前必须收尾待办，避免 complete 阶段残留 in_progress。
+			if result := entry.exec(t, env, todoList("阻塞时更新", "completed")); result.IsError {
+				t.Fatalf("complete todo: %s", result.ForLLM)
+			}
 			if result := env.execUpdate(t, env.humanCtx(), map[string]any{
 				"action":   "complete",
 				"evidence": []any{"go test ./pkg/tools/integration/ 通过"},

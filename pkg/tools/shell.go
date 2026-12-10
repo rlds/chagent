@@ -1044,7 +1044,7 @@ func (t *ExecTool) notifyBackgroundCompletion(session *ProcessSession, cb AsyncC
 		} else {
 			b.WriteString("输出摘要：（无输出）\n")
 		}
-		fmt.Fprintf(&b, "可用 exec read/poll（sessionId=%s）查看会话输出。", session.ID)
+		fmt.Fprintf(&b, "输出摘要如上；poll 不消费输出，exec read 会消费缓冲，通常无需再读。")
 		message := b.String()
 
 		cb(context.Background(), &ToolResult{
