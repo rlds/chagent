@@ -8,9 +8,18 @@
 // 路径判定与逃逸拒绝、密钥/体积校验、revision（sha256）校验、
 // 变更前 .bak 备份与原子写入。
 //
-// 该包只依赖标准库与 pkg/fileutil，不导入 pkg/agent、pkg/tools，
-// 以便 memory_edit 与文件工具共用同一套写入护栏而不产生循环依赖。
-// 护栏只做校验与写盘，不做索引重建、不调用 LLM、不引入全局锁。
+// 该包只依赖标准库、pkg/fileutil 与 golang.org/x/sys/unix（仅 unix 平台的
+// flock 实现），不导入 pkg/agent、pkg/tools，以便 memory_edit 与文件工具
+// 共用同一套写入护栏而不产生循环依赖。
+//
+// 并发（T-CONC-01）：Write/Update/Append 在写入前获取 workspace 级 memory 写锁：
+// 进程内每 workspace 一把 keyed mutex，跨进程使用 flock(<workspace>/memory/.lock，
+// 0600；无 flock 的平台退化为仅进程内锁）。锁内只做校验、读当前内容、写 .bak
+// 与原子写盘，不做索引重建、不调用 LLM、不做全量扫描，也不跨 LLM 调用持锁。
+//
+// 全局锁序（T-CONC-01/T-CONC-05）：memory 写锁 → 会话分片锁（pkg/memory
+// JSONLStore.locks），禁止反向嵌套。当前没有任何路径同时持有两者；
+// 该约束用于防止未来引入反向嵌套导致死锁。
 package memorywrite
 
 import "os"

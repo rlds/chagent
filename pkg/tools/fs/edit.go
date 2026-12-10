@@ -76,7 +76,7 @@ func (t *EditFileTool) Execute(ctx context.Context, args map[string]any) *ToolRe
 		return ErrorResult(guardErr.Error())
 	}
 	if isMemory {
-		beforeContent, afterContent, err := editMemoryFile(t.fs, memoryPath, t.workspace, oldText, newText)
+		beforeContent, afterContent, err := editMemoryFile(t.workspace, memoryPath, oldText, newText)
 		if err != nil {
 			return ErrorResult(err.Error())
 		}
@@ -145,7 +145,7 @@ func (t *AppendFileTool) Execute(ctx context.Context, args map[string]any) *Tool
 		return ErrorResult(guardErr.Error())
 	}
 	if isMemory {
-		if err := appendMemoryFile(t.fs, memoryPath, t.workspace, content); err != nil {
+		if err := appendMemoryFile(t.workspace, memoryPath, content); err != nil {
 			return ErrorResult(err.Error())
 		}
 		return SilentResult(fmt.Sprintf("已追加到 %s", path))
@@ -188,35 +188,24 @@ func appendFile(sysFs fileSystem, path, appendContent string) error {
 	return sysFs.WriteFile(path, newContent)
 }
 
-// editMemoryFile 在 memory 路径上执行查找替换，并通过统一护栏写回
-// （密钥/体积校验、.bak 备份、原子写）。
-func editMemoryFile(sysFs fileSystem, resolvedPath, workspace, oldText, newText string) ([]byte, []byte, error) {
-	content, err := sysFs.ReadFile(resolvedPath)
-	if err != nil {
-		return nil, nil, err
-	}
-
-	newContent, err := replaceEditContent(content, oldText, newText)
-	if err != nil {
-		return nil, nil, err
-	}
-
-	if err := writeMemoryGuarded(workspace, resolvedPath, string(newContent)); err != nil {
-		return nil, nil, err
-	}
-	return content, newContent, nil
+// editMemoryFile 在 memory 路径上执行查找替换，并在 memory 写锁内原子写回
+// （密钥/体积校验、.bak 备份、原子写）。读-改-写同锁完成，避免并发编辑丢更新。
+func editMemoryFile(workspace, resolvedPath, oldText, newText string) ([]byte, []byte, error) {
+	return updateMemoryGuarded(workspace, resolvedPath, func(current []byte) ([]byte, error) {
+		return replaceEditContent(current, oldText, newText)
+	})
 }
 
-// appendMemoryFile 在 memory 路径上追加内容，并通过统一护栏写回
-// （密钥/体积校验、.bak 备份、原子写）。
-func appendMemoryFile(sysFs fileSystem, resolvedPath, workspace, appendContent string) error {
-	content, err := sysFs.ReadFile(resolvedPath)
-	if err != nil && !errors.Is(err, fs.ErrNotExist) {
-		return err
-	}
-
-	newContent := append(content, []byte(appendContent)...)
-	return writeMemoryGuarded(workspace, resolvedPath, string(newContent))
+// appendMemoryFile 在 memory 路径上追加内容，并在 memory 写锁内原子写回
+// （密钥/体积校验、.bak 备份、原子写）。读-改-写同锁完成，避免并发追加丢更新。
+func appendMemoryFile(workspace, resolvedPath, appendContent string) error {
+	_, _, err := updateMemoryGuarded(workspace, resolvedPath, func(current []byte) ([]byte, error) {
+		next := make([]byte, 0, len(current)+len(appendContent))
+		next = append(next, current...)
+		next = append(next, appendContent...)
+		return next, nil
+	})
+	return err
 }
 
 // replaceEditContent 处理查找并替换 oldText 单次出现的核心逻辑。
