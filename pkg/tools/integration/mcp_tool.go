@@ -519,10 +519,9 @@ func (t *MCPTool) normalizeResultContent(
 
 	forLLM := strings.Join(compactStrings(llmParts), "\n")
 	rawText := strings.Join(compactStrings(rawTextParts), "\n")
-	// 结构化结果即使未超过内联上限，也按较小阈值落盘 artifact：
+	// 结构化/JSON 结果即使未超过内联上限，也按较小阈值落盘 artifact：
 	// skill 直接消费 JSON 文件时不需要再手工重建；超过内联上限时同样落盘。
-	forceArtifact := structuredContent != nil &&
-		utf8.RuneCountInString(rawText) >= structuredMCPArtifactMinRunes
+	forceArtifact := shouldForceMCPArtifact(rawText, structuredContent != nil)
 	if artifactResult := t.persistTextArtifact(rawText, forceArtifact); artifactResult != nil {
 		artifactResult.Media = mediaRefs
 		return artifactResult
@@ -564,6 +563,23 @@ func structuredContentLLMPart(value any, existingLLMText string) (llmPart, rawJS
 
 // persistTextArtifact 把较大的 MCP 文本保存到工作区 artifact。
 // force 为 true 时忽略内联上限，仅按结构化阈值决定是否落盘。
+// shouldForceMCPArtifact 判断 MCP 结果是否应强制落盘 artifact。
+// 结构化结果及 JSON 文本结果在达到较小阈值后都落盘，避免 skill 需要文件输入时
+// 模型手工复制 JSON 产生截断/笔误；普通日志类文本仍沿用 16KiB 内联上限。
+func shouldForceMCPArtifact(rawText string, hasStructuredContent bool) bool {
+	if utf8.RuneCountInString(rawText) < structuredMCPArtifactMinRunes {
+		return false
+	}
+	if hasStructuredContent {
+		return true
+	}
+	trimmed := strings.TrimSpace(rawText)
+	if !strings.HasPrefix(trimmed, "{") && !strings.HasPrefix(trimmed, "[") {
+		return false
+	}
+	return json.Valid([]byte(trimmed))
+}
+
 func (t *MCPTool) persistTextArtifact(text string, force bool) *ToolResult {
 	text = strings.TrimSpace(text)
 	limit := t.maxInlineTextRunes

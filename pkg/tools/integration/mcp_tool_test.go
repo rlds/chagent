@@ -493,6 +493,29 @@ func TestMCPTool_Execute_SmallStructuredStillArtifact(t *testing.T) {
 	}
 }
 
+// TestMCPTool_Execute_JSONTextStillArtifact 验证没有 structuredContent、仅返回
+// JSON 文本的 1.6KiB MCP 结果也会落盘 artifact（白名单类工具常见形态）。
+func TestMCPTool_Execute_JSONTextStillArtifact(t *testing.T) {
+	workspace := t.TempDir()
+	payload := `{"complete":true,"results":[{"found":true,"count":2,"ip":"180.152.70.27","blob":"` + strings.Repeat("x", 1600) + `"}]}`
+	manager := &MockMCPManager{
+		callToolFunc: func(context.Context, string, string, map[string]any) (*mcp.CallToolResult, error) {
+			return &mcp.CallToolResult{
+				Content: []mcp.Content{&mcp.TextContent{Text: payload}},
+			}, nil
+		},
+	}
+	mcpTool := NewMCPTool(manager, "srv", &mcp.Tool{Name: "json_text_1_6k"})
+	mcpTool.SetWorkspace(workspace)
+	result := mcpTool.Execute(context.Background(), map[string]any{})
+	if result == nil || result.IsError {
+		t.Fatalf("unexpected result: %+v", result)
+	}
+	if len(result.ArtifactTags) != 1 || !strings.HasPrefix(result.ArtifactTags[0], "[file:") {
+		t.Fatalf("ArtifactTags = %v, want JSON text artifact", result.ArtifactTags)
+	}
+}
+
 // TestCleanupOldMCPArtifacts 验证 MCP artifact 生命周期清理只删除过期文件。
 func TestCleanupOldMCPArtifacts(t *testing.T) {
 	dir := filepath.Join(t.TempDir(), ".artifacts", "mcp")
