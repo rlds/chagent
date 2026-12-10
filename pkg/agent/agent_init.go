@@ -173,44 +173,6 @@ func registerSharedTools(
 			agent.Tools.Register(loadImageTool)
 		}
 
-		if cfg.Tools.IsToolEnabled("message") {
-			messageTool := tools.NewMessageTool()
-			messageTool.ConfigureLocalMedia(
-				agent.Workspace,
-				cfg.Agents.Defaults.RestrictToWorkspace,
-				cfg.Agents.Defaults.GetMaxMediaSize(),
-				allowReadPaths,
-			)
-			messageTool.SetSendCallback(func(
-				ctx context.Context,
-				channel, chatID, content, replyToMessageID string,
-				mediaParts []bus.MediaPart,
-			) error {
-				context := bus.NewOutboundContext(channel, chatID, replyToMessageID)
-				sessionKey := tools.ToolSessionKey(ctx)
-				if len(mediaParts) > 0 {
-					return msgBus.PublishOutboundMedia(ctx, bus.OutboundMediaMessage{
-						Channel:    channel,
-						ChatID:     chatID,
-						Context:    context,
-						AgentID:    agentID,
-						SessionKey: sessionKey,
-						Parts:      mediaParts,
-					})
-				}
-				return msgBus.PublishOutbound(ctx, bus.OutboundMessage{
-					Channel:          channel,
-					ChatID:           chatID,
-					Context:          context,
-					AgentID:          agentID,
-					SessionKey:       sessionKey,
-					Content:          content,
-					ReplyToMessageID: replyToMessageID,
-				})
-			})
-			agent.Tools.Register(messageTool)
-		}
-
 		// spawn 与 spawn_status 工具共享同一个 SubagentManager。
 		// 只要其中任一工具启用（两者都需要 subagent），就创建该管理器。
 		spawnEnabled := cfg.Tools.IsToolEnabled("spawn")

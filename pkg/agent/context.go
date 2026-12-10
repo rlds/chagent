@@ -56,11 +56,12 @@ type ContextBuilder struct {
 	skillFilesAtCache map[string]time.Time
 }
 
-func (cb *ContextBuilder) WithToolDiscovery(useBM25, useRegex bool) *ContextBuilder {
-	if useBM25 || useRegex {
+// WithToolDiscovery 在 MCP discovery 启用（且存在可发现的延迟加载服务器）
+// 时注入工具发现提示；发现的工具统一通过 tool_search 解锁。
+func (cb *ContextBuilder) WithToolDiscovery(enabled bool) *ContextBuilder {
+	if enabled {
 		if err := cb.RegisterPromptContributor(toolDiscoveryPromptContributor{
-			useBM25:  useBM25,
-			useRegex: useRegex,
+			enabled: enabled,
 		}); err != nil {
 			logger.WarnCF(
 				"agent",
@@ -239,22 +240,10 @@ func (cb *ContextBuilder) getIdentity(includeToolUseRule bool, allowedTools []st
 	)
 }
 
-func formatToolDiscoveryRule(useBM25, useRegex bool) string {
-	if !useBM25 && !useRegex {
-		return ""
-	}
-
-	var toolNames []string
-	if useBM25 {
-		toolNames = append(toolNames, `"tool_search_tool_bm25"`)
-	}
-	if useRegex {
-		toolNames = append(toolNames, `"tool_search_tool_regex"`)
-	}
-
+func formatToolDiscoveryRule() string {
 	return fmt.Sprintf(
-		`**工具发现** - 当前只显示少量工具。在因缺少工具而放弃前，先用 %s 搜索；发现的工具会在下一轮解锁。只要搜索仍有结果，就不要拒绝。`,
-		strings.Join(toolNames, " 或 "),
+		`**工具发现** - 当前只显示少量工具。在因缺少工具而放弃前，先用 %s 搜索（mode=bm25 按自然语言描述搜索，默认；mode=regex 按正则表达式匹配工具名或描述）；发现的工具会在下一轮解锁。只要搜索仍有结果，就不要拒绝。`,
+		`"tool_search"`,
 	)
 }
 

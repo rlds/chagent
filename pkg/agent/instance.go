@@ -210,10 +210,7 @@ func NewAgentInstance(
 		skillCatalogMode = config.SkillsCatalogModeSystem
 	}
 	contextBuilder := NewContextBuilder(workspace).
-		WithToolDiscovery(
-			mcpDiscoveryActive && cfg.Tools.MCP.Discovery.UseBM25,
-			mcpDiscoveryActive && cfg.Tools.MCP.Discovery.UseRegex,
-		).
+		WithToolDiscovery(mcpDiscoveryActive).
 		WithSplitOnMarker(cfg.Agents.Defaults.SplitOnMarker).
 		WithRuntimeContextMode(defaults.RuntimeContext.Mode).
 		WithPolicyPrompts(defaults.Autonomy.Enabled, defaults.WorkspaceContext.Enabled).

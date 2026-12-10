@@ -61,9 +61,7 @@ func TestDefaultChessToolPromptsAreChinese(t *testing.T) {
 		{"spawn", NewSpawnTool(nil)},
 		{"spawn_status", NewSpawnStatusTool(nil)},
 		{"subagent", NewSubagentTool(nil)},
-		{"message", NewMessageTool()},
-		{"tool_search_tool_regex", NewRegexSearchTool(nil, 0, 0)},
-		{"tool_search_tool_bm25", NewBM25SearchTool(nil, 0, 0)},
+		{"tool_search", NewToolSearchTool(nil, 0, 0)},
 		{"delegate", NewDelegateTool()},
 	}
 
@@ -105,9 +103,7 @@ func TestLegacyEnglishToolDescriptionsGone(t *testing.T) {
 		{"spawn", NewSpawnTool(nil), "Spawn a subagent to handle a task"},
 		{"spawn_status", NewSpawnStatusTool(nil), "Get the status of spawned subagents"},
 		{"subagent", NewSubagentTool(nil), "Execute a subagent task synchronously"},
-		{"message", NewMessageTool(), "Send a text message to the user"},
-		{"tool_search_tool_regex", NewRegexSearchTool(nil, 0, 0), "Search available hidden tools on-demand"},
-		{"tool_search_tool_bm25", NewBM25SearchTool(nil, 0, 0), "Search available hidden tools on-demand"},
+		{"tool_search", NewToolSearchTool(nil, 0, 0), "Search available hidden tools on-demand"},
 		{"delegate", NewDelegateTool(), "Delegate a task to another agent"},
 	}
 

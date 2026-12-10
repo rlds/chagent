@@ -156,7 +156,7 @@ func TestModelVisibleContributorPromptsAreChinese(t *testing.T) {
 	t.Setenv("CHAGENT_BUILTIN_SKILLS", t.TempDir())
 
 	cb := NewContextBuilder(t.TempDir()).
-		WithToolDiscovery(true, true).
+		WithToolDiscovery(true).
 		WithAgentDiscovery("main", func(string) []AgentDescriptor {
 			return []AgentDescriptor{{
 				ID:          "helper",
