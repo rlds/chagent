@@ -163,7 +163,7 @@ func NewAgentInstance(
 	}
 	if cfg.Tools.DSH.IsGoalEnabled() {
 		goalManager := dshgoal.NewManager(workspace)
-		dshgoal.Register(toolsRegistry, goalManager)
+		dshgoal.RegisterMerged(toolsRegistry, goalManager)
 	}
 
 	sessionsDir := filepath.Join(workspace, "sessions")
@@ -188,9 +188,6 @@ func NewAgentInstance(
 	if cfg.Tools.IsToolEnabled("task") {
 		toolsRegistry.Register(integrationtools.NewTaskGetTool(taskOpts))
 		toolsRegistry.Register(integrationtools.NewTaskUpdateTool(taskOpts))
-	}
-	if cfg.Tools.IsToolEnabled("todo") {
-		toolsRegistry.Register(integrationtools.NewTodoWriteTool(taskOpts))
 	}
 
 	mcpDiscoveryActive := agentHasDiscoverableMCPServers(cfg, agentMCPServerAllowlist)

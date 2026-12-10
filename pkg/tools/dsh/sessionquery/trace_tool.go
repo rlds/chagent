@@ -39,9 +39,7 @@ func (t *TraceTool) Name() string { return TraceToolName }
 
 // Description 返回模型可见的中文工具描述。
 func (t *TraceTool) Description() string {
-	return "读取 workspace 会话历史的时间线摘要：消息数、工具调用数、起止时间、" +
-		"meta 摘要，以及每个回合的行号范围与角色计数。只读且不跟随符号链接；" +
-		"默认查看当前会话，session=\"*\" 查看全部会话，turn=N 只看某个回合。"
+	return "读取 workspace 会话历史时间线摘要：消息数、工具调用数、起止时间、meta 摘要、每回合行号范围与角色计数。只读；默认当前会话，session=\"*\" 全部，turn=N 只看某回合。"
 }
 
 // PromptMetadata 返回 DSH 工具组的提示元数据。

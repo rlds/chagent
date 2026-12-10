@@ -69,9 +69,8 @@ func (t *GrepTool) Name() string { return ToolNameGrep }
 
 // Description 实现 toolshared.Tool。内容面向模型，使用中文。
 func (t *GrepTool) Description() string {
-	return "在工作区内按正则搜索文件内容，返回 `path:line: 文本` 形式的匹配行。" +
-		"支持大小写忽略、固定字符串、文件 glob 过滤；默认跳过 .git、node_modules 等目录、二进制文件与大于 1MiB 的文件，" +
-		fmt.Sprintf("最多返回 %d 条匹配，超长行只保留前 %d 字节预览。", t.maxMatches(), t.maxLineBytes())
+	return "在工作区按正则搜索文件内容，返回 `path:line: 文本`。支持忽略大小写、固定字符串、include glob；默认跳过 .git/node_modules、二进制与 >1MiB 文件，" +
+		fmt.Sprintf("最多 %d 条匹配，超长行保留前 %d 字节。", t.maxMatches(), t.maxLineBytes())
 }
 
 // Parameters 实现 toolshared.Tool。
@@ -81,24 +80,23 @@ func (t *GrepTool) Parameters() map[string]any {
 		"properties": map[string]any{
 			"pattern": map[string]any{
 				"type":        "string",
-				"description": "要搜索的正则表达式（Go regexp 语法）；fixed_strings=true 时按普通字符串匹配。",
+				"description": "正则（Go regexp）；fixed_strings=true 时按普通字符串。",
 			},
 			"path": map[string]any{
 				"type":        "string",
-				"description": "要搜索的文件或目录；默认为整个工作区，相对路径相对工作区解析。",
+				"description": "搜索文件或目录；默认整个工作区。",
 			},
 			"include": map[string]any{
-				"type": "string",
-				"description": "只搜索匹配该 glob 的文件（单个正向模式，例如 \"*.go\"、\"*.{js,ts}\"）；" +
-					"不支持以 ! 开头的排除模式或逗号分隔的多个模式。",
+				"type":        "string",
+				"description": "只搜索匹配该 glob 的文件（单个正向模式，如 *.go、*.{js,ts}）。",
 			},
 			"ignore_case": map[string]any{
 				"type":        "boolean",
-				"description": "是否忽略大小写（默认 false）。",
+				"description": "忽略大小写（默认 false）。",
 			},
 			"fixed_strings": map[string]any{
 				"type":        "boolean",
-				"description": "是否把 pattern 当作普通字符串而不是正则表达式（默认 false）。",
+				"description": "pattern 按普通字符串（默认 false）。",
 			},
 		},
 		"required": []string{"pattern"},

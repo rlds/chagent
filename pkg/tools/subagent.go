@@ -588,10 +588,7 @@ func (t *SubagentTool) Name() string {
 }
 
 func (t *SubagentTool) Description() string {
-	return "委派 / 派生 subagent 的统一入口。async=false（默认）同步执行并返回结果；" +
-		"async=true 在后台执行并立即返回 task_id，可用 list_agents/wait_agent/interrupt_agent 跟踪或中断。" +
-		"agent_id 可把任务交给指定 agent（使用其 workspace、模型与工具），受 allowlist 限制且禁止委托自身。" +
-		"timeout_seconds 设置本次执行的最长秒数。适用于可独立运行的复杂或耗时任务。"
+	return "委派/派生 subagent 的统一入口。async=false（默认）同步执行返回结果；async=true 后台执行并立即返回 task_id，可用 list_agents/wait_agent/interrupt_agent 跟踪或中断。agent_id 交给指定 agent（受 allowlist 限制、禁止委托自身）；timeout_seconds 设最长执行秒数。适用于可独立运行的复杂/耗时任务。"
 }
 
 func (t *SubagentTool) Parameters() map[string]any {
@@ -600,23 +597,23 @@ func (t *SubagentTool) Parameters() map[string]any {
 		"properties": map[string]any{
 			"task": map[string]any{
 				"type":        "string",
-				"description": "subagent 要完成的非空任务",
+				"description": "要完成的任务",
 			},
 			"label": map[string]any{
 				"type":        "string",
-				"description": "可选的短标签（用于展示）",
+				"description": "短标签（展示用）",
 			},
 			"async": map[string]any{
 				"type":        "boolean",
-				"description": "是否后台异步执行。默认 false（同步执行并返回结果）；true 时立即返回 task_id",
+				"description": "后台异步执行；默认 false（同步返回），true 立即返回 task_id",
 			},
 			"agent_id": map[string]any{
 				"type":        "string",
-				"description": "可选的目标 agent ID，用于把任务委派给它（使用其 workspace、模型与工具）",
+				"description": "目标 agent ID（使用其 workspace/模型/工具）",
 			},
 			"timeout_seconds": map[string]any{
 				"type":        "integer",
-				"description": "可选的最长执行秒数（大于 0；省略时使用默认超时）",
+				"description": "最长执行秒数（>0；省略用默认超时）",
 			},
 		},
 		"required": []string{"task"},

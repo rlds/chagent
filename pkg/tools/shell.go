@@ -218,7 +218,7 @@ func (t *ExecTool) Name() string {
 }
 
 func (t *ExecTool) Description() string {
-	return `执行 shell 命令并管理后台会话。读取工作区文件优先用 read_file/grep；exec 只执行必要命令。命令使用工作区相对路径，不要写 cd /绝对工作区路径，当前工作目录已经是工作区；不要用 awk/sed 的 /正则/ 形式，路径护栏可能把它误判为绝对路径。长时间运行的命令用 background=true（返回 sessionId），交互式命令用 pty=true（可与 background=true 组合）。后台会话用 list（可按 status 过滤 running/finished/failed 等）、poll（wait_seconds 有界等待完成或新输出）、read（默认最多 64KiB；tail_lines 取最后 N 行、max_bytes 限长）、write/send-keys/kill 管理；后台命令完成时系统会投递一次完成通知（sessionId/退出码/输出摘要），无需轮询。同步执行可用 timeout 指定超时秒数（0 表示不超时，缺省沿用配置的 exec 超时；background 运行时忽略）。进程退出 30 分钟后会话自动清理；可提前用 kill 终止。输出缓冲上限 1MB。`
+	return `执行 shell 命令并管理后台会话。读文件优先 read_file/grep；用工作区相对路径（勿绝对路径、勿用 awk/sed 的 /正则/）。后台运行 background=true；交互用 pty=true。用 list(status?)/poll(wait_seconds)/read(tail_lines,max_bytes)/write/send-keys/kill 管理后台会话；完成会投递一次通知，无需轮询。同步 timeout 秒（0=不超时）。缓冲 1MB，会话 30 分钟后清理。`
 }
 
 //nolint:dupl // 工具参数 schema 有意使用相似的 JSON-schema map 字面量。
@@ -229,19 +229,19 @@ func (t *ExecTool) Parameters() map[string]any {
 			"action": map[string]any{
 				"type":        "string",
 				"enum":        []string{"run", "list", "poll", "read", "write", "kill", "send-keys"},
-				"description": "操作：run（执行命令）、list（列出会话）、poll（检查状态）、read（获取输出）、write（发送输入）、kill（终止）、send-keys（向 PTY 发送按键）",
+				"description": "run 执行、list 列表、poll 等待、read 读输出、write 输入、kill 终止、send-keys 按键",
 			},
 			"command": map[string]any{
 				"type":        "string",
-				"description": "要执行的 shell 命令（run 时必填）。使用工作区相对路径，不要 cd 到绝对工作区路径，不要用 awk/sed 的 /正则/ 读取文件。",
+				"description": "run 必填；用相对路径，勿绝对路径、勿用 awk/sed 的 /正则/ 读文件。",
 			},
 			"sessionId": map[string]any{
 				"type":        "string",
-				"description": "会话 ID（poll/read/write/kill/send-keys 时必填）",
+				"description": "会话 ID（poll/read/write/kill/send-keys 必填）",
 			},
 			"keys": map[string]any{
 				"type":        "string",
-				"description": "send-keys 的按键名：up、down、left、right、enter、tab、escape、backspace、ctrl-c、ctrl-d、home、end、pageup、pagedown、f1-f12",
+				"description": "按键名：up/down/left/right/enter/tab/escape/backspace/ctrl-c/ctrl-d/home/end/pageup/pagedown/f1-f12",
 			},
 			"data": map[string]any{
 				"type":        "string",
@@ -249,11 +249,11 @@ func (t *ExecTool) Parameters() map[string]any {
 			},
 			"background": map[string]any{
 				"type":        "boolean",
-				"description": "是否在后台运行。置为 true 时立即返回 sessionId，用 poll/read/write/kill 管理。",
+				"description": "后台运行；true 时立即返回 sessionId。",
 			},
 			"pty": map[string]any{
 				"type":        "boolean",
-				"description": "是否在伪终端（PTY）中运行，交互式命令设为 true（可与 background 组合）。",
+				"description": "PTY 运行（交互式命令），可与 background 组合。",
 			},
 			"cwd": map[string]any{
 				"type":        "string",
@@ -262,28 +262,28 @@ func (t *ExecTool) Parameters() map[string]any {
 			"timeout": map[string]any{
 				"type":        "integer",
 				"minimum":     0,
-				"description": "同步执行的超时秒数；0 表示不超时；缺省沿用配置的 exec 超时。仅对前台同步执行生效，background 运行时忽略。",
+				"description": "同步执行超时秒数；0=不超时；缺省用配置；background 忽略。",
 			},
 			"status": map[string]any{
 				"type":        "string",
-				"description": "list 的状态过滤：running / done / finished（已结束）/ failed（退出码非 0）/ error。缺省返回全部会话。",
+				"description": "list 过滤：running/done/finished/failed/error；缺省全部。",
 			},
 			"tail_lines": map[string]any{
 				"type":        "integer",
 				"minimum":     0,
 				"maximum":     maxExecTailLines,
-				"description": "read 时只返回最后 N 行（最多 5000 行）；与普通读取一样会消费缓冲。",
+				"description": "read 只返回最后 N 行（≤5000），会消费缓冲。",
 			},
 			"max_bytes": map[string]any{
 				"type":        "integer",
 				"minimum":     1,
 				"maximum":     maxExecReadMaxBytes,
-				"description": "read 本次最多返回的字节数（默认 64KiB，上限 1MiB）。",
+				"description": "read 最多字节数（默认 64KiB，上限 1MiB）。",
 			},
 			"wait_seconds": map[string]any{
 				"type":        "integer",
 				"minimum":     0,
-				"description": "poll/read 有界等待秒数：等待会话结束或出现新输出；上限为配置的 exec 超时（未配置时 30 秒），超出会被截断。",
+				"description": "poll/read 等待完成或新输出；上限配置超时（默认 30s）。",
 			},
 		},
 		"required": []string{"action"},

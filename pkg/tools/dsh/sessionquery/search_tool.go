@@ -38,9 +38,7 @@ func (t *SearchTool) Name() string { return SearchToolName }
 
 // Description 返回模型可见的中文工具描述。
 func (t *SearchTool) Description() string {
-	return "在 workspace 的会话历史（sessions/*.jsonl）中检索关键词或正则，" +
-		"返回会话、回合、文件行号、角色与摘要片段。只读且不跟随符号链接；" +
-		"默认检索当前会话，session=\"*\" 检索全部会话。"
+	return "在 workspace 会话历史（sessions/*.jsonl）检索关键词/正则，返回会话、回合、行号、角色与摘要片段。只读；默认当前会话，session=\"*\" 全部。"
 }
 
 // PromptMetadata 返回 DSH 工具组的提示元数据。
@@ -56,24 +54,23 @@ func (t *SearchTool) Parameters() map[string]any {
 		"properties": map[string]any{
 			"query": map[string]any{
 				"type":        "string",
-				"description": "必填：要检索的关键词（字面子串匹配；regex=true 时按 Go 正则解释）",
+				"description": "关键词（字面匹配；regex=true 时按 Go 正则）",
 			},
 			"regex": map[string]any{
 				"type":        "boolean",
-				"description": "可选：true 时把 query 当作 Go 正则表达式，默认 false（字面匹配）",
+				"description": "query 按 Go 正则（默认 false）",
 			},
 			"case_sensitive": map[string]any{
 				"type":        "boolean",
-				"description": "可选：true 时区分大小写，默认 false",
+				"description": "区分大小写（默认 false）",
 			},
 			"session": map[string]any{
-				"type": "string",
-				"description": "可选：目标会话 key（也接受 sessions 文件名，可不含 .jsonl）；" +
-					"缺省检索当前会话，\"*\" 检索全部会话",
+				"type":        "string",
+				"description": "目标会话 key（可省略 .jsonl）；缺省当前会话，\"*\" 全部会话",
 			},
 			"limit": map[string]any{
 				"type":        "integer",
-				"description": fmt.Sprintf("可选：最多返回多少条命中，默认 %d，上限 %d", DefaultLimit, MaxLimit),
+				"description": fmt.Sprintf("命中上限（默认 %d，最大 %d）", DefaultLimit, MaxLimit),
 			},
 		},
 		"required": []string{"query"},

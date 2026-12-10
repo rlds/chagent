@@ -627,7 +627,7 @@ func TestTaskToolDescriptionsAndSchemas(t *testing.T) {
 		t.Fatalf("tool names = %q, %q, %q", env.get.Name(), env.update.Name(), env.todo.Name())
 	}
 	if !strings.Contains(env.get.Description(), "任务状态") ||
-		!strings.Contains(env.update.Description(), "至少 3 轮") ||
+		!strings.Contains(env.update.Description(), "≥3 轮") ||
 		!strings.Contains(env.todo.Description(), "任务清单") {
 		t.Fatalf("descriptions are not the Chinese prompt text: %q | %q | %q",
 			env.get.Description(), env.update.Description(), env.todo.Description())

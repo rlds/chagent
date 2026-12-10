@@ -331,10 +331,7 @@ func (t *ReadFileTool) Name() string {
 }
 
 func (t *ReadFileTool) Description() string {
-	return fmt.Sprintf(
-		"读取工作区文件内容。`mode` 选择读取模式：`lines` 输出带行号的文本，格式为 `LINE_NUMBER|LINE_CONTENT`（从 1 开始），可用 `start_line`/`max_lines` 分页；`bytes` 原样输出字节内容，可用 `offset`/`length` 分页。`mode` 缺省时使用配置默认值（当前为 %q）。",
-		t.defaultMode,
-	)
+	return fmt.Sprintf("读取工作区文件。mode=lines 输出 `行号|内容`（start_line/max_lines 分页）；mode=bytes 输出原始字节（offset/length 分页）。mode 缺省用配置默认值（%q）。", t.defaultMode)
 }
 
 func (t *ReadFileTool) Parameters() map[string]any {
@@ -353,21 +350,21 @@ func (t *ReadFileTool) Parameters() map[string]any {
 			},
 			"start_line": map[string]any{
 				"type":        "integer",
-				"description": "lines 模式的起始行号（从 1 开始，包含）。",
+				"description": "lines 起始行号（从 1 开始）。",
 				"default":     1,
 			},
 			"max_lines": map[string]any{
 				"type":        "integer",
-				"description": "lines 模式最多读取的行数；省略时读取到文件末尾或字节预算上限。",
+				"description": "lines 最多行数；省略读到末尾/字节预算。",
 			},
 			"offset": map[string]any{
 				"type":        "integer",
-				"description": "bytes 模式的起始字节偏移量。",
+				"description": "bytes 起始偏移。",
 				"default":     0,
 			},
 			"length": map[string]any{
 				"type":        "integer",
-				"description": "bytes 模式最多读取的字节数（不超过单次读取上限）。",
+				"description": "bytes 最多读取字节数。",
 				"default":     t.maxSize,
 			},
 		},

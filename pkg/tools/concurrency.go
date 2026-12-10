@@ -19,17 +19,17 @@ type ConcurrencySafe interface {
 // 任何有副作用的工具（write_file、edit_file、append_file、exec、spawn、message 等）
 // 都必须留在独占路径，除非其实现显式实现 ConcurrencySafe 并返回 true。
 var parallelSafeToolNames = map[string]struct{}{
-	"read_file":       {},
-	"read_file_lines": {},
-	"list_dir":        {},
-	"grep":            {},
-	"find_by_name":    {},
-	"web_search":      {},
-	"web_fetch":       {},
-	"skill":           {},
-	"skill_load":      {},
-	"task_get":        {},
-	"memory_search":   {},
+	"read_file":      {},
+	"glob":           {},
+	"grep":           {},
+	"json_query":     {},
+	"session_search": {},
+	"session_trace":  {},
+	"web_search":     {},
+	"web_fetch":      {},
+	"skill":          {},
+	"task_get":       {},
+	"memory_search":  {},
 }
 
 // IsParallelSafe 报告 toolName 是否在可在一个工具批次中并发运行的保守名称级允许列表中。

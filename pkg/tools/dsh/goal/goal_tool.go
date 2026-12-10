@@ -38,14 +38,7 @@ func (t *GoalTool) Name() string { return toolNameGoal }
 
 // Description 实现 toolshared.Tool。
 func (t *GoalTool) Description() string {
-	return "创建、读取、更新或列出持久化目标（goal），使其跨回合/重启存续。" +
-		"当直接用户请求是长期目标时使用（用户不一定说“目标”）；单回合小任务不要使用。" +
-		"action=create 需要 objective，返回新建目标的 id；" +
-		"action=get 给出 id 时返回该目标完整内容，省略 id 时返回最近更新目标的摘要列表；" +
-		"action=update 需要 id，可迁移状态（active/complete/blocked）、替换备注、追加证据；" +
-		"action=list 返回目标摘要列表（支持 limit）。" +
-		"标记 complete 或 blocked 时必须提供 note 或 evidence 说明结果/阻塞原因；" +
-		"blocked 只能在具体条件持续存在时使用。"
+	return "管理跨回合持久目标（长期目标；单回合小任务不用）。create 需 objective 并返回 id；get（id 可选）读取单个或列出摘要；update 需 id，可改状态/备注/证据；list 列出摘要。complete/blocked 需 note 或 evidence；blocked 仅限具体条件持续存在。"
 }
 
 // Parameters 实现 toolshared.Tool。
@@ -54,38 +47,37 @@ func (t *GoalTool) Parameters() map[string]any {
 		"type": "object",
 		"properties": map[string]any{
 			"action": map[string]any{
-				"type": "string",
-				"description": "要执行的操作：create 新建目标；get 读取单个目标（省略 id 时返回列表）；" +
-					"update 更新状态/备注/证据；list 列出目标摘要。",
-				"enum": []string{goalActionCreate, goalActionGet, goalActionUpdate, goalActionList},
+				"type":        "string",
+				"description": "create 新建；get 读取单个（省略 id 返回列表）；update 更新；list 列出摘要。",
+				"enum":        []string{goalActionCreate, goalActionGet, goalActionUpdate, goalActionList},
 			},
 			"id": map[string]any{
 				"type":        "string",
-				"description": "目标 id（create 或 get/list 返回）；get/update 使用。",
+				"description": "目标 id（get/update 用）。",
 			},
 			"objective": map[string]any{
 				"type":        "string",
-				"description": "目标的具体完成条件（来自直接用户请求的长期目标）；create 时必填。",
+				"description": "目标完成条件；create 必填。",
 			},
 			"note": map[string]any{
 				"type":        "string",
-				"description": "可选备注：create 时是范围/约束/计划摘要，update 时替换已有备注。",
+				"description": "备注/计划摘要；update 时替换。",
 			},
 			"status": map[string]any{
 				"type":        "string",
-				"description": "update 时的目标状态。active→complete/blocked 允许；blocked→active 表示重新打开；complete 为终态。",
+				"description": "update 状态：active/complete/blocked（complete 终态）。",
 				"enum":        []string{StatusActive, StatusComplete, StatusBlocked},
 			},
 			"evidence": map[string]any{
 				"type":        "array",
-				"description": "update 时追加的证据（文件路径、命令结果、测试输出、用户确认等）。",
+				"description": "追加证据（路径/命令/测试/用户确认）。",
 				"items": map[string]any{
 					"type": "string",
 				},
 			},
 			"limit": map[string]any{
 				"type":        "integer",
-				"description": fmt.Sprintf("get/list 列表模式下最多返回多少个目标（默认 %d，最大 %d）。", defaultListLimit, ListLimit),
+				"description": fmt.Sprintf("列表模式返回上限（默认 %d，最大 %d）。", defaultListLimit, ListLimit),
 			},
 		},
 		"required": []string{"action"},

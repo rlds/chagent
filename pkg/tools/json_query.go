@@ -57,8 +57,11 @@ func (t *JSONQueryTool) SetMaxOutputBytes(limit int) {
 
 func (t *JSONQueryTool) Name() string { return jsonQueryToolName }
 
+// ConcurrencySafe 声明该工具只读，可与其他只读工具并行执行。
+func (t *JSONQueryTool) ConcurrencySafe() bool { return true }
+
 func (t *JSONQueryTool) Description() string {
-	return "读取 JSON 文件并按路径查询结构化结果，优先用于 .json、.artifacts/mcp/*.txt 和 MCP/工具返回的 JSON。支持 `a.b`、`a[0]`、`a[*].b`，可跳过前置非 JSON 文本；不要为简单的 JSON 提取编写 Python/jq 脚本。"
+	return "读取 JSON 文件并按路径查询结构化结果（.json、.artifacts/mcp/*.txt、工具返回 JSON）。支持 a.b、a[0]、a[*].b，可跳过前置非 JSON 文本；简单提取不要写 Python/jq。"
 }
 
 func (t *JSONQueryTool) Parameters() map[string]any {
@@ -67,15 +70,15 @@ func (t *JSONQueryTool) Parameters() map[string]any {
 		"properties": map[string]any{
 			"path": map[string]any{
 				"type":        "string",
-				"description": "JSON 文件路径（工作区相对路径或允许的绝对路径）；支持 MCP artifact 带前置日志文本的文件。",
+				"description": "JSON 文件路径（相对/允许的绝对路径；支持带前置日志的 MCP artifact）。",
 			},
 			"query": map[string]any{
 				"type":        "string",
-				"description": "可选查询路径，例如 `nodes`、`nodes[0]`、`clusters[*].name`；`$` 可省略；为空返回整个 JSON。字段不存在时先查整体结构，不要直接改用 Python。",
+				"description": "查询路径（如 nodes、nodes[0]、clusters[*].name；$ 可省；空=整个 JSON）。",
 			},
 			"limit": map[string]any{
 				"type":        "integer",
-				"description": "数组结果最多返回多少项，默认 50，最大 500。",
+				"description": "数组结果上限（默认 50，最大 500）。",
 				"default":     jsonQueryDefaultLimit,
 			},
 		},

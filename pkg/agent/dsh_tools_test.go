@@ -39,7 +39,7 @@ func TestDSHToolGroupRegisteredByDefault(t *testing.T) {
 	for _, want := range []string{
 		"glob", "grep",
 		"session_search", "session_trace",
-		"create_goal", "get_goal", "update_goal",
+		"goal",
 	} {
 		if _, ok := names[want]; !ok {
 			t.Fatalf("DSH tool %q not registered; tools=%v", want, agent.Tools.List())
@@ -77,7 +77,7 @@ func TestDSHToolGroupSubGroupToggles(t *testing.T) {
 	t.Cleanup(func() { _ = agent.Close() })
 
 	names := toolNames(agent.Tools)
-	for _, unwanted := range []string{"glob", "grep", "create_goal", "get_goal", "update_goal"} {
+	for _, unwanted := range []string{"glob", "grep", "goal"} {
 		if _, ok := names[unwanted]; ok {
 			t.Fatalf("DSH sub-group tool %q must be absent; tools=%v", unwanted, agent.Tools.List())
 		}
