@@ -446,10 +446,6 @@ func (al *AgentLoop) ReloadProviderAndConfig(
 
 	al.mu.Unlock()
 
-	// 终止上一 agent 代际拥有的后台任务；
-	// 新一代以空的任务 registry 启动。
-	oldRegistry.CloseBackgroundJobs()
-
 	al.refreshRuntimeEventLogger(cfg)
 
 	oldMCPManager := al.mcp.reset()

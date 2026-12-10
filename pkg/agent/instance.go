@@ -21,7 +21,6 @@ import (
 	"github.com/rlds/chagent/pkg/tools"
 	dshfssearch "github.com/rlds/chagent/pkg/tools/dsh/fssearch"
 	dshgoal "github.com/rlds/chagent/pkg/tools/dsh/goal"
-	dshjobs "github.com/rlds/chagent/pkg/tools/dsh/jobs"
 	dshsessionquery "github.com/rlds/chagent/pkg/tools/dsh/sessionquery"
 	integrationtools "github.com/rlds/chagent/pkg/tools/integration"
 )
@@ -74,10 +73,6 @@ type AgentInstance struct {
 	// 实例。这让每个回退模型都能使用自己在 model_list 中的 api_base 和 api_key，
 	// 而不是继承主模型的 provider 配置。
 	CandidateProviders map[string]providers.LLMProvider
-
-	// DSHJobs 拥有由独立 DSH 工具组启动的后台任务。
-	// 除非 jobs 子组已启用，否则为 nil；Close() 会终止它们。
-	DSHJobs *dshjobs.Manager
 }
 
 // NewAgentInstance 根据配置创建 agent 实例。
@@ -154,7 +149,6 @@ func NewAgentInstance(
 	// 独立 DSH 工具组：这些工具与现有 Chagent 工具的功能并不等同，
 	// 从 DSH 移植而来并放在专属分组中（PromptMetadata slot "dsh"）。
 	// 该分组默认启用，并可通过 tools.dsh.* 按子组调整。
-	var dshJobsManager *dshjobs.Manager
 	if cfg.Tools.DSH.IsGlobEnabled() {
 		toolsRegistry.Register(dshfssearch.NewGlobTool(workspace, readRestrict, allowReadPaths))
 	}
@@ -168,10 +162,6 @@ func NewAgentInstance(
 	if cfg.Tools.DSH.IsGoalEnabled() {
 		goalManager := dshgoal.NewManager(workspace)
 		dshgoal.Register(toolsRegistry, goalManager)
-	}
-	if cfg.Tools.DSH.IsJobsEnabled() {
-		dshJobsManager = dshjobs.NewManager(workspace, dshjobs.Options{})
-		dshjobs.Register(toolsRegistry, dshJobsManager)
 	}
 
 	sessionsDir := filepath.Join(workspace, "sessions")
@@ -420,7 +410,6 @@ func NewAgentInstance(
 		SessionInitErr:            sessionInitErr,
 		ContextBuilder:            contextBuilder,
 		Tools:                     toolsRegistry,
-		DSHJobs:                   dshJobsManager,
 		WorkspaceContext:          workspaceContext,
 		RuntimeContextMode:        defaults.RuntimeContext.Mode,
 		RuntimeContextInterval:    time.Duration(defaults.RuntimeContext.RefreshIntervalSeconds) * time.Second,
@@ -611,16 +600,11 @@ func mediaTempDirPattern() string {
 	return "^" + regexp.QuoteMeta(filepath.Clean(media.TempDir())) + "(?:" + sep + "|$)"
 }
 
-// Close 释放 agent 持有的资源：先释放后台 DSH 任务，
-// 再释放会话存储。
+// Close 释放 agent 持有的资源（会话存储等）。
+// 后台 exec 会话由 SessionManager 的进程级看护与 30 分钟清理策略管理，
+// 不再有独立的 DSH jobs manager。
 func (a *AgentInstance) Close() error {
 	var firstErr error
-	if a.DSHJobs != nil {
-		if err := a.DSHJobs.Close(); err != nil {
-			firstErr = err
-		}
-		a.DSHJobs = nil
-	}
 	if a.Sessions != nil {
 		if err := a.Sessions.Close(); err != nil && firstErr == nil {
 			firstErr = err

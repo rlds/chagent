@@ -137,7 +137,6 @@ var autonomyProgressTools = map[string]struct{}{
 	"subagent":    {},
 	"spawn":       {},
 	"send_file":   {},
-	"job_run":     {},
 	"create_goal": {},
 	"update_goal": {},
 	"add_fact":    {},
