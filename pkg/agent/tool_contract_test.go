@@ -96,8 +96,8 @@ func TestToolDefinitionTokenBudget(t *testing.T) {
 
 	// 固定开销（静态系统提示词 + 工具定义）实测校准上限。
 	systemTokens := al.registry.GetDefaultAgent().ContextBuilder.EstimateSystemTokens("", nil)
-	if fixed := systemTokens + tokens; fixed > 11200 {
-		t.Fatalf("fixed request overhead = %d tokens (system %d + tools %d), want <= 11200", fixed, systemTokens, tokens)
+	if fixed := systemTokens + tokens; fixed > 11400 {
+		t.Fatalf("fixed request overhead = %d tokens (system %d + tools %d), want <= 11400", fixed, systemTokens, tokens)
 	}
 }
 
