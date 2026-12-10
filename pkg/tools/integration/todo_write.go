@@ -7,7 +7,10 @@ import (
 	"github.com/rlds/chagent/pkg/taskstate"
 )
 
-// TodoWriteTool 实现 `todo_write` 工具：替换整个会话的待办清单。
+// TodoWriteTool 是已合并的 `todo_write` 工具实现：不再注册到 registry
+// （能力已由 task_update{todos} 提供），仅保留共享执行逻辑供兼容测试使用。
+//
+// Deprecated: 使用 task_update{todos}。
 // 状态与并行进行中策略在执行时校验。
 type TodoWriteTool struct {
 	taskStateToolBase

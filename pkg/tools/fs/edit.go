@@ -69,14 +69,31 @@ func (t *EditFileTool) Parameters() map[string]any {
 }
 
 func (t *EditFileTool) Execute(ctx context.Context, args map[string]any) *ToolResult {
-	mode := "replace"
+	mode := ""
 	if raw, exists := args["mode"]; exists && raw != nil {
 		value, ok := raw.(string)
 		if !ok {
 			return ErrorResult("mode 参数必须是字符串（replace 或 patch）")
 		}
 		mode = strings.ToLower(strings.TrimSpace(value))
-		if mode == "" {
+	}
+	if mode == "" {
+		// mode 省略时按参数形状推断：仅 patch 参数 → patch；仅 replace 参数 → replace；
+		// 两者同时出现则要求显式 mode，避免静默走错路径。
+		_, hasPath := args["path"]
+		_, hasOld := args["old_text"]
+		_, hasNew := args["new_text"]
+		hasPatch := false
+		if raw, ok := args["patch"].(string); ok && strings.TrimSpace(raw) != "" {
+			hasPatch = true
+		}
+		hasReplace := hasPath || hasOld || hasNew
+		switch {
+		case hasPatch && !hasReplace:
+			mode = "patch"
+		case hasPatch && hasReplace:
+			return ErrorResult("同时提供 patch 与 path/old_text/new_text 时必须显式指定 mode（replace 或 patch）")
+		default:
 			mode = "replace"
 		}
 	}

@@ -201,6 +201,8 @@ type turnState struct {
 	skillContextTrace []SkillContextSnapshot
 	toolKinds         []string
 	toolExecutions    []ToolExecutionRecord
+	// memoryAuditBefore 是本回合首次 exec 前的 memory 文件指纹基线（T-MEM-02 回合末审计）。
+	memoryAuditBefore map[string]memoryFileFingerprint
 	turnCtx           *TurnContext
 
 	channel     string

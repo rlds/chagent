@@ -567,6 +567,9 @@ toolLoop:
 			})
 		}
 
+		if toolName == "exec" {
+			ts.captureMemoryAuditBaseline()
+		}
 		toolStart := time.Now()
 		execCtx := tools.WithToolInboundContext(
 			turnCtx,
@@ -1412,6 +1415,9 @@ func (p *Pipeline) executeToolCallForBatch(
 		fbCancel()
 	}
 
+	if toolName == "exec" {
+		ts.captureMemoryAuditBaseline()
+	}
 	asyncCallback := p.batchAsyncCallback(ts, iteration, toolName)
 	execCtx := tools.WithToolInboundContext(
 		callCtx,

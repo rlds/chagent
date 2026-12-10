@@ -274,3 +274,25 @@ func TestEditFilePatchPreservesCRLF(t *testing.T) {
 		t.Fatalf("CRLF content = %q", got)
 	}
 }
+
+func TestEditFilePatchModeOmittedInfersPatch(t *testing.T) {
+	tool, ws := newPatchTool(t)
+	writeWorkspaceFile(t, ws, "a.txt", "foo\n")
+	patch := "*** Begin Patch\n*** Update File: a.txt\n@@\n-foo\n+bar\n*** End Patch"
+	// schema 允许只给 patch；执行期也应推断为 patch（而不是误走 replace）。
+	result := tool.Execute(context.Background(), map[string]any{"patch": patch})
+	if result.IsError {
+		t.Fatalf("patch without mode failed: %s", result.ForLLM)
+	}
+	if got := readWorkspaceFile(t, ws, "a.txt"); got != "bar\n" {
+		t.Fatalf("a.txt = %q", got)
+	}
+
+	// patch 与 replace 参数同时出现且未指定 mode：要求显式选择，避免静默误用。
+	ambiguous := tool.Execute(context.Background(), map[string]any{
+		"patch": patch, "path": "a.txt", "old_text": "bar", "new_text": "baz",
+	})
+	if !ambiguous.IsError || !strings.Contains(ambiguous.ForLLM, "显式指定 mode") {
+		t.Fatalf("ambiguous inputs must require explicit mode, got %+v", ambiguous)
+	}
+}

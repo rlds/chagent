@@ -30,7 +30,7 @@ import (
 // 默认重复守卫策略值，与 DSH 默认值对齐。
 var (
 	defaultLoopGuardThresholds = []int{3, 5, 8}
-	defaultLoopGuardExcludes   = []string{"todo_write", "task_get", "task_update"}
+	defaultLoopGuardExcludes   = []string{"task_get", "task_update"}
 )
 
 // DefaultLoopGuardPreviewChars 限制详细提示中引用多少规范化参数 JSON。

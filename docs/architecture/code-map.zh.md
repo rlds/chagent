@@ -151,6 +151,8 @@ docs/                    本文档集（只保留有效中文文档）
 - `pkg/agent/memory.go`：`MemoryStore`（索引 `memory/MEMORY.md`、事实 `topics/`/`experiences/`、
   日记 `YYYYMM/YYYYMMDD.md`）、子串检索、写入计数。
 - `pkg/agent/memory_tool.go`：`memory_search`/`memory_edit` 工具（含 `add_fact`）。
+- `pkg/agent/memory_audit.go`：exec 回合末审计 memory 指纹/密钥/体积。
+- `pkg/agent/memory_consolidate_wiring.go`：consolidate 的 Snapshot/Generate/Apply 接线（可选 LLM）。
 - `pkg/agent/memory_index.go`：索引脏标记 + 去抖惰性重建、读缓存、自适应注入预算
   （`DefaultMemoryInjectMaxTokens=4096`、8% 窗口比例、超限“已省略”提示）。
 - `pkg/agent/memory_context_source.go`：把记忆索引 + 今日日记作为持久上下文消息注入
@@ -199,11 +201,13 @@ docs/                    本文档集（只保留有效中文文档）
 
 - `pkg/tools/registry.go`：工具注册表、启停、结果限长/执行超时注入。
 - `pkg/tools/resultlimit.go`：工具结果默认 4000 token 上限、head+tail 截断、spill 定位符。
+- `pkg/tools/toolloop.go`：legacy 子代理回退循环；工具按 `ConcurrencySafe` 分批（安全批并行、独占串行）。
 - `pkg/tools/shell.go`：`exec` 工具（run/list/poll/read/write/kill/send-keys、后台/PTY）。
 - `pkg/tools/session.go`：后台 shell/PTY 会话管理、输出缓冲与完成通知。
 - `pkg/tools/subagent.go`：委派族统一入口 `subagent`（async/agent_id/timeout）。
 - `pkg/tools/search_tool.go`：`tool_search{mode}`（合并旧 BM25/regex 发现工具）。
-- `pkg/tools/fs/`：`read_file`（lines/bytes 单实现）、`write_file`、`edit_file`、
+- `pkg/tools/fs/`：`read_file`（lines/bytes 单实现）、`write_file`、`edit_file`
+  （`mode=replace` 单文件替换 / `mode=patch` 多文件多 hunk 原子补丁，`patch.go`）、
   `append_file`、`load_image`、`send_file`、memory 写入护栏接线。
 - `pkg/tools/dsh/fssearch/`：`glob`（含目录列举）、`grep`。
 - `pkg/tools/dsh/goal/`：`goal`（create/get/update/list；旧 `create_goal`/`get_goal`/

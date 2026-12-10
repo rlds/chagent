@@ -4,6 +4,7 @@ import (
 	"context"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/rlds/chagent/pkg/bus"
 	"github.com/rlds/chagent/pkg/config"
@@ -160,4 +161,21 @@ func TestAskPromptOnlyWhenToolAvailable(t *testing.T) {
 	if strings.Contains(withoutAsk, "ask_user_question") {
 		t.Fatal("disabled ask tool must not be referenced in tool policy prompt")
 	}
+}
+
+// TestMaintenanceHotPathOverhead 以 1000 次置脏+入队近似验证 hot path 的微秒级开销，
+// 支撑“维护不阻塞回合/p95 增量 ≤5%”的验收口径（cold path 不在回合内执行）。
+func TestMaintenanceHotPathOverhead(t *testing.T) {
+	al := newMemoryConfigLoop(t, nil)
+	const n = 1000
+	start := time.Now()
+	for i := 0; i < n; i++ {
+		al.ScheduleMemoryCapture(CaptureEvent{SessionKey: "s", TurnID: "t", Summary: "x"})
+		al.ScheduleMemoryMaintenance()
+	}
+	perCall := time.Since(start) / n
+	if perCall > 200*time.Microsecond {
+		t.Fatalf("maintenance hot path = %v/call, want <= 200µs", perCall)
+	}
+	t.Logf("maintenance hot path = %v/call (%d iterations)", perCall, n)
 }

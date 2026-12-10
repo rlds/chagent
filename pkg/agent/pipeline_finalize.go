@@ -22,6 +22,9 @@ func (p *Pipeline) Finalize(
 	turnStatus TurnEndStatus,
 	finalContent string,
 ) (turnResult, error) {
+	// T-MEM-02：exec 回合末审计（低成本；未执行 exec 时基线为 nil）。
+	ts.auditMemoryAfterTurn()
+
 	al := p.al
 
 	// 当 allResponsesHandled=true 时，ExecuteTools 已完成收尾

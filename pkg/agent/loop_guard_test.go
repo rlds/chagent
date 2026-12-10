@@ -119,7 +119,7 @@ func TestRepeatToolGuardUntrackedTransparent(t *testing.T) {
 	loopGuardObserve(guard, "read_file", args) // count 1
 	loopGuardObserve(guard, "read_file", args) // count 2
 	// 默认排除项本身不得产生提示。
-	if msg := loopGuardObserve(guard, "todo_write", map[string]any{"todos": []any{}}); msg != nil {
+	if msg := loopGuardObserve(guard, "task_update", map[string]any{"todos": []any{}}); msg != nil {
 		t.Fatalf("excluded tool fired a reminder: %q", msg.Content)
 	}
 	// 被排除的调用也不得重置 read_file 链：下一次调用是连续第三次被跟踪调用，必须触发。
@@ -130,7 +130,7 @@ func TestRepeatToolGuardUntrackedTransparent(t *testing.T) {
 	// 无限重复被排除的工具始终保持沉默。
 	excluded := newRepeatToolGuard(DefaultLoopGuardConfig())
 	for call := 0; call < 10; call++ {
-		if msg := loopGuardObserve(excluded, "todo_write", nil); msg != nil {
+		if msg := loopGuardObserve(excluded, "task_update", nil); msg != nil {
 			t.Fatalf("excluded tool call %d fired a reminder: %q", call+1, msg.Content)
 		}
 		if msg := loopGuardObserve(excluded, "task_get", map[string]any{"id": "t1"}); msg != nil {
@@ -168,7 +168,7 @@ func TestRepeatToolGuardIncludeFilter(t *testing.T) {
 	allCfg := DefaultLoopGuardConfig()
 	allCfg.Include = []string{"*"}
 	allCfg.Exclude = []string{} // 非 nil 的空切片显式禁用默认排除项
-	if hits := loopGuardHitCounts(newRepeatToolGuard(allCfg), "todo_write", nil, 3); hits != 1 {
+	if hits := loopGuardHitCounts(newRepeatToolGuard(allCfg), "task_update", nil, 3); hits != 1 {
 		t.Fatalf("bare wildcard include fired %d reminders, want 1", hits)
 	}
 	emptyCfg := DefaultLoopGuardConfig()

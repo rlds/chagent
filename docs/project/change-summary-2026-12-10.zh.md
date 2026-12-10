@@ -19,7 +19,7 @@ session_trace skill subagent task_get task_update wait_agent web_fetch write_fil
   为恒注册内核工具，三路径都注册）。
 - `ask_user_question` **默认关闭、不注册**；显式 `tools.ask_user_question.enabled=true` 后才注册，
   启用后为第 24 项（chess 运行期 23）。问题/回答复用普通 assistant/user 消息，零协议改动。
-- 工具定义 token 实测 **7191**（23 tools；契约门禁 ≤7250）。
+- 工具定义 token 实测约 **7.24k**（23 tools；契约门禁 ≤7,250；启用 ask 约 7,706 ≤7,750）。
 
 ### 1.1 删除/合并（15 个旧工具名，不再注册）
 
@@ -100,7 +100,7 @@ session_trace skill subagent task_get task_update wait_agent web_fetch write_fil
 
 - `pkg/agent/prompt_policy.go`：长期记忆改用 `memory_edit{action:"add_fact"}`，明确不手工写
   `MEMORY.md`；`read_file` 说明 `mode` 分页；`exec` 说明后台会话 + 完成通知；补充
-  `task_update{todos}`、`goal`、`subagent` 使用边界；`ask_user_question` 仅在 allowlist 明确包含时
+  `task_update{todos}`、`goal`、`subagent` 使用边界；`ask_user_question` 仅在显式启用（tools.ask_user_question.enabled=true）时
   引用（不硬编码）；修正 memory 维护策略为“独立维护任务执行清理”。
 - 模型可见的旧工具引用清理：`pkg/agent/discovery.go`（spawn→subagent agent_id）、
   `pkg/tools/dsh/subagentctl`（list_agents 描述）、`pkg/heartbeat/service.go` 默认 HEARTBEAT 模板
@@ -123,7 +123,7 @@ session_trace skill subagent task_get task_update wait_agent web_fetch write_fil
 go test ./pkg/agent ./cmd/gen-tools-contract -count=1
 ```
 
-- `pkg/agent`：PASS（含工具契约 23/22、token 7191、prompt golden、预算/压缩回归）。
+- `pkg/agent`：PASS（含工具契约 23/22、token ≤7,250、prompt golden、预算/压缩回归）。
 - `cmd/gen-tools-contract`：PASS。
 - 文档引用的 `pkg/` 路径做存在性校验（见本轮提交说明）。
 
@@ -131,6 +131,19 @@ go test ./pkg/agent ./cmd/gen-tools-contract -count=1
 
 - `pkg/agent/loop_guard.go` 的重复工具排除名单仍含旧 `todo_write`（行为无影响，可后续清理）。
 - `pkg/config` 仍保留部分旧工具字段与扁平别名（只为安全忽略 + WARN，不影响注册）。
-- 子代理消息 steer（DSH `send_message`）、结构化 patch（`edit_file{mode:"patch"}`）仍为后续候选。
-- `memory.maintenance.*` / `memory.inject_max_tokens` 配置项尚未接线，当前用代码默认值
-  （维护调度默认启动；注入上限 4096 token / 8% 窗口）。
+- 子代理消息 steer（DSH `send_message`）仍为后续候选；结构化 patch 已实现 `edit_file{mode:"patch"}`。
+- `memory.maintenance.*` / `memory.inject_max_tokens` 已接线（默认维护开启、注入 4096 token /
+  8% 窗口；consolidate LLM 显式 `consolidate_llm:true` 才启用）。
+- 后台 exec 在回合结束后才完成的写入，回合末审计无法在本次回合捕获（下一回合首次 exec 基线可覆盖；
+  仍由 memorywrite 写锁/原子写与 prompt 禁令兜底）。
+
+## 8. 回滚步骤
+
+- **整体回滚**：`git revert <本轮提交>`（v3 上主要提交：`5757b9e` 并发、`f6cceb1` 记忆配置、
+  `255303f` 工具来源、`95f375e` patch；更早的合并提交见 `git log f9ec5c1..v3`），然后
+  `./scripts/build.sh && ./cp.sh`，按“先停 client → cp.sh → 启动 client”重启验证。
+- **单任务回滚**：按任务提交/合并提交 revert，重跑受影响包 `go test`；若涉及 schema/工具集，
+  重跑 `scripts/tool-contract.sh` 与 `cmd/gen-tools-contract` 测试。
+- **配置回滚**：删除新增 `memory` 段或把 `memory.maintenance.enabled`/`consolidate_llm` 设为 false
+  即恢复默认；旧工具键仍可加载（忽略 + WARN），删除即可。测试期备份 `config.json.bak.*` 用
+  `scripts/config-toggle-matrix.sh restore --case all` 或手工恢复，并重启生效。
