@@ -109,6 +109,9 @@ func NewAgentInstance(
 	if cfg != nil && cfg.Tools.ResultLimits.MaxTokens > 0 {
 		toolsRegistry.SetResultLimits(tools.ResultLimits{MaxTokens: cfg.Tools.ResultLimits.MaxTokens})
 	}
+	if cfg != nil && cfg.Tools.ExecuteTimeoutSeconds > 0 {
+		toolsRegistry.SetExecuteTimeout(time.Duration(cfg.Tools.ExecuteTimeoutSeconds) * time.Second)
+	}
 	if spill := NewSpillStore(workspace); spill != nil {
 		toolsRegistry.SetResultSpillWriter(spill.Save)
 	}

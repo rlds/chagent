@@ -932,6 +932,8 @@ type ToolsConfig struct {
 	AllowWritePaths []string `json:"allow_write_paths" yaml:"-"`
 	// ResultLimits 控制工具结果进入模型上下文前的体积上限。
 	ResultLimits ResultLimitConfig `json:"result_limits,omitempty" yaml:"-"`
+	// ExecuteTimeoutSeconds 是单次工具执行的默认超时秒数；0 使用内核默认（300s）。
+	ExecuteTimeoutSeconds int `json:"execute_timeout_seconds,omitempty" yaml:"-"`
 	// FilterSensitiveData 控制是否在把工具结果发送给 LLM 之前
 	// 过滤其中的敏感值（API 密钥、token、secret）。
 	// 默认：true（启用）
