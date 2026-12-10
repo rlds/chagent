@@ -25,7 +25,10 @@ func (t *TaskUpdateTool) Name() string { return "task_update" }
 
 // Description 实现 Tool（提示词 P-13，中文）。
 func (t *TaskUpdateTool) Description() string {
-	return "更新当前会话的任务状态。使用 start 从明确的人类或调度器请求创建任务；使用 pause/resume/complete/block 改变阶段；使用 defer 为下一次自主续跑设置等待（例如等待外部任务完成）。恢复 blocked 任务需要直接的人类请求。没有具体证据不要标记完成。同一个条件未连续持续至少 3 轮前不要标记阻塞。"
+	return "更新当前会话的任务状态。使用 start 从明确的人类或调度器请求创建任务；使用 pause/resume/complete/block 改变阶段；使用 defer 为下一次自主续跑设置等待（例如等待外部任务完成）。恢复 blocked 任务需要直接的人类请求。没有具体证据不要标记完成。同一个条件未连续持续至少 3 轮前不要标记阻塞。" +
+		"提供 todos 时替换整份任务清单（省略 action）：开始前为每个具体步骤添加一条待办；" +
+		"工作未完成时保持正在处理的任务为 in_progress，只有并行工作时才允许多个 in_progress；" +
+		"任务一完成就标记为 completed；没有任务状态时请先调用 action:\"start\"。"
 }
 
 // Parameters 实现 Tool（提示词 P-13）。
@@ -38,7 +41,8 @@ func (t *TaskUpdateTool) Parameters() map[string]any {
 				"description": "start、pause、resume、complete、block 或 defer。" +
 					"start 需要直接的人类或调度器请求；complete 需要证据；" +
 					"block 需要同一个具体条件连续至少 3 轮；" +
-					"defer 用于等待外部事件后再继续自主执行。",
+					"defer 用于等待外部事件后再继续自主执行；" +
+					"只更新任务清单时省略 action 并提供 todos。",
 				"enum": []string{"start", "pause", "resume", "complete", "block", "defer"},
 			},
 			"objective": map[string]any{
@@ -64,13 +68,23 @@ func (t *TaskUpdateTool) Parameters() map[string]any {
 					"type": "string",
 				},
 			},
+			"todos": todosParameter(),
 		},
-		"required": []string{"action"},
+		// action 与 todos 二选一：只更新任务清单时省略 action，
+		// 其余情况仍需 action。执行时校验两者至少出现一个。
+		"required": []string{},
 	}
 }
 
 // Execute 实现 Tool。
 func (t *TaskUpdateTool) Execute(ctx context.Context, args map[string]any) *ToolResult {
+	if hasTodoArg(args) {
+		if hasTaskActionArg(args) {
+			return ErrorResult("错误：`todos` 不能与 `action` 同时使用；更新任务清单时请省略 action")
+		}
+		return t.applyTodos(ctx, t.Name(), args)
+	}
+
 	sessionKey, store, errResult := t.resolve(ctx, t.Name())
 	if errResult != nil {
 		return errResult
@@ -97,12 +111,33 @@ func (t *TaskUpdateTool) Execute(ctx context.Context, args map[string]any) *Tool
 	case "defer":
 		return t.deferUpdate(store, sessionKey, state, found, args, now)
 	case "":
-		return ErrorResult("错误：无效参数：`action` 不能为空")
+		return ErrorResult("错误：无效参数：`action` 不能为空；或提供 `todos` 更新任务清单")
 	default:
 		return ErrorResult(fmt.Sprintf(
 			"错误：无效 action：%q；必须是 start、pause、resume、complete、block 或 defer", action,
 		))
 	}
+}
+
+// hasTodoArg 报告本次调用是否提供了 todos 键。显式 null 也算提供，
+// 由 getTodoArgs 给出与 todo_write 一致的“不能为空”诊断。
+func hasTodoArg(args map[string]any) bool {
+	_, exists := args["todos"]
+	return exists
+}
+
+// hasTaskActionArg 报告本次调用是否提供了非空 action 参数。
+// 非字符串的 action 也算已提供，由调用方给出冲突或参数错误。
+func hasTaskActionArg(args map[string]any) bool {
+	raw, exists := args["action"]
+	if !exists || raw == nil {
+		return false
+	}
+	action, ok := raw.(string)
+	if !ok {
+		return true
+	}
+	return action != ""
 }
 
 func (t *TaskUpdateTool) start(

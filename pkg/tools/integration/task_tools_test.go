@@ -3,6 +3,7 @@ package integrationtools
 import (
 	"context"
 	"encoding/json"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -634,14 +635,17 @@ func TestTaskToolDescriptionsAndSchemas(t *testing.T) {
 
 	updateSchema := env.update.Parameters()
 	required, _ := updateSchema["required"].([]string)
-	if len(required) != 1 || required[0] != "action" {
-		t.Fatalf("task_update required = %v", required)
+	if len(required) != 0 {
+		t.Fatalf("task_update must not hard-require action (todos-only calls): required = %v", required)
 	}
 	properties, _ := updateSchema["properties"].(map[string]any)
 	action, _ := properties["action"].(map[string]any)
 	enum, _ := action["enum"].([]string)
 	if len(enum) != 6 {
 		t.Fatalf("task_update action enum = %v", enum)
+	}
+	if !strings.Contains(env.update.Description(), "任务清单") {
+		t.Fatalf("task_update description should document todos: %q", env.update.Description())
 	}
 
 	todoSchema := env.todo.Parameters()
@@ -656,5 +660,14 @@ func TestTaskToolDescriptionsAndSchemas(t *testing.T) {
 	}
 	if _, ok := todoSchema["required"]; !ok {
 		t.Fatal("todo_write schema must require todos")
+	}
+
+	// task_update must expose the exact same todos contract as todo_write.
+	updateTodos, _ := properties["todos"].(map[string]any)
+	if updateTodos == nil {
+		t.Fatal("task_update schema must expose todos")
+	}
+	if !reflect.DeepEqual(updateTodos, todos) {
+		t.Fatalf("task_update todos schema differs from todo_write:\n%#v\n%#v", updateTodos, todos)
 	}
 }
