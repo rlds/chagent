@@ -61,8 +61,8 @@ type AgentLoop struct {
 	executionReports *executionReportSink
 	mu               sync.RWMutex
 
-	// workerSem 限制并发处理轮次的 worker 数量。
-	workerSem chan struct{}
+	// turnSlots 限制并发处理轮次的 worker 数量，并支持配置重载动态调整。
+	turnSlots *turnSlots
 
 	// notifyMu/notifyQueue 保护并持有 T-FLOW-01 的有界 system 通知队列。
 	// 通知由独立的后台 worker 消费，Run 主循环只做入队/分发，绝不等待回合执行。
@@ -280,10 +280,8 @@ func (al *AgentLoop) Run(ctx context.Context) error {
 			go func(m bus.InboundMessage, ph *turnState) {
 				var releaseSession bool
 				// 获取信号量槽位（容量满时阻塞）
-				select {
-				case al.workerSem <- struct{}{}:
-					// 拿到槽位，启动 worker
-				case <-ctx.Done():
+				releaseSlot, acquired := al.turnSlots.acquire(ctx)
+				if !acquired {
 					// 等待槽位期间上下文被取消——清理
 					// 占位符，以防止会话级死锁。
 					al.releaseSessionTurnState(sessionKey, nil)
@@ -326,7 +324,7 @@ func (al *AgentLoop) Run(ctx context.Context) error {
 							})
 					}
 				}()
-				defer func() { <-al.workerSem }() // 释放槽位
+				defer releaseSlot() // 释放槽位
 
 				if al.channelManager != nil {
 					defer al.channelManager.InvokeTypingStop(m.Channel, m.ChatID)
@@ -530,6 +528,9 @@ func (al *AgentLoop) ReloadProviderAndConfig(
 	al.fallback = providers.NewFallbackChain(providers.NewCooldownTracker(), newRL)
 
 	al.mu.Unlock()
+
+	// 配置重载可能改变并发轮次上限；动态替换槽位容量（在途轮次继续完成）。
+	al.turnSlots.SetLimit(cfg.Agents.Defaults.MaxParallelTurns)
 
 	// T-FLOW-02：配置重载可能切换 workspace；按新 registry 重建维护调度器
 	// （旧调度器停止并等待退出）。未启动的调度器没有 goroutine，重建成本为 0。

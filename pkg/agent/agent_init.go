@@ -61,11 +61,8 @@ func NewAgentLoop(
 		stateManager = state.NewManager(defaultAgent.Workspace)
 	}
 
-	// 根据配置确定工作池大小（默认值 1，表示按顺序执行）
+	// 根据配置确定工作池大小（默认 20；<=0 回退为 1，表示串行）。
 	workerPoolSize := cfg.Agents.Defaults.MaxParallelTurns
-	if workerPoolSize <= 0 {
-		workerPoolSize = 1
-	}
 
 	al := &AgentLoop{
 		bus:               msgBus,
@@ -75,7 +72,7 @@ func NewAgentLoop(
 		fallback:          fallbackChain,
 		cmdRegistry:       commands.NewRegistry(commands.BuiltinDefinitions()),
 		steering:          newSteeringQueue(parseSteeringMode(cfg.Agents.Defaults.SteeringMode)),
-		workerSem:         make(chan struct{}, workerPoolSize),
+		turnSlots:         newTurnSlots(workerPoolSize),
 		ownsRuntimeEvents: true,
 	}
 	for _, opt := range opts {

@@ -59,7 +59,7 @@ func (al *AgentLoop) CapabilitySnapshot(ctx context.Context) CapabilitySnapshot 
 		snapshot.Workspace = cfg.WorkspacePath()
 		snapshot.ReadPaths = append([]string{}, cfg.Tools.AllowReadPaths...)
 		snapshot.WritePaths = append([]string{}, cfg.Tools.AllowWritePaths...)
-		snapshot.MaxParallelTurns = cfg.Agents.Defaults.MaxParallelTurns
+		snapshot.MaxParallelTurns = al.turnSlots.Limit()
 	}
 	snapshot.ActiveSessions = al.activeSessionCount()
 	if err := al.ensureMCPInitialized(ctx); err != nil {
