@@ -298,10 +298,13 @@ func NewAgentInstance(
 		temperature = *defaults.Temperature
 	}
 
+	// 配置优先级：model_list 显式值 > agents.defaults 显式值 > 内置模型能力 > 估算。
+	// 这样用户显式设置的小窗口（如测试/降级）不会被内置能力覆盖。
 	contextWindow := defaults.ContextWindow
+	explicitContextWindow := contextWindow > 0
+	explicitMaxTokens := defaults.MaxTokens > 0
 	modelCfg, modelCfgErr := cfg.GetModelConfig(model)
 
-	// 模型已知能力优先于全局默认；未配置 context_window/max_tokens 时补真实值。
 	if modelCfg != nil {
 		if modelCfg.ContextWindow > 0 {
 			contextWindow = modelCfg.ContextWindow
@@ -311,10 +314,10 @@ func NewAgentInstance(
 		}
 	}
 	if cap, ok := config.LookupModelCapability(model); ok {
-		if modelCfg == nil || modelCfg.ContextWindow <= 0 {
+		if !explicitContextWindow && (modelCfg == nil || modelCfg.ContextWindow <= 0) {
 			contextWindow = cap.ContextWindow
 		}
-		if modelCfg == nil || modelCfg.MaxTokens <= 0 {
+		if !explicitMaxTokens && (modelCfg == nil || modelCfg.MaxTokens <= 0) {
 			maxTokens = cap.MaxTokens
 		}
 	}

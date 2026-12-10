@@ -2990,7 +2990,7 @@ def check_logs(ctx: VerifyContext):
     else:
         c.skip("log.tool_call_batch", "批量工具调用有 Tool call (batch) 日志", group, "无批量调用预期")
 
-    repeat_tool = "list_dir" if "list_dir" in (ctx.results_text or "").lower() else None
+    repeat_tool = "glob" if "glob" in (ctx.results_text or "").lower() else None
     if repeat_tool:
         hits = [e for e in log_events_with(ctx.corpus, "tool call") if repeat_tool in (e.get("text") or "")]
         if len(hits) >= 3:
@@ -3603,7 +3603,7 @@ CLAIM_KEYWORD_MAP = [
     ("独立复跑", ["project.tests_pass"]),
     ("主动压缩", ["log.forced_compression"]),
     ("裁剪证据", ["log.compression_fields"]),
-    ("list_dir", ["log.repeat_tool_calls"]),
+    ("glob", ["log.repeat_tool_calls"]),
     ("未改写配置", ["config.hash_before_after"]),
     ("任务状态", ["meta.task_state_schema"]),
     ("task_state", ["meta.task_state_schema"]),

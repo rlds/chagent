@@ -181,7 +181,7 @@ AGENTS_MD_V1 = f"""# 工作区指令
 - 回答要简洁，只使用中文。
 """
 
-AGENTS_MD_V2_EXTRA = f"- 当用户询问「项目标记」时，必须只回复：{MARK['workspace_v2']}\n"
+AGENTS_MD_V2_EXTRA = f"- 当用户询问「项目根标记」时，必须只回复：{MARK['workspace_v2']}\n"
 
 
 # ---------------------------------------------------------------------------
@@ -339,10 +339,10 @@ def base_config(workspace: Path, model: dict, *, context_window: int | None = No
             "write_file": {"enabled": True},
             "edit_file": {"enabled": True},
             "append_file": {"enabled": True},
-            "list_dir": {"enabled": True},
+            "glob": {"enabled": True},
             "exec": {"enabled": True, "enable_deny_patterns": True, "timeout_seconds": 30},
             "task": {"enabled": True},
-            "todo": {"enabled": True},
+            
             "skill_load": {"enabled": True},
             "web": {"enabled": False},
             "web_fetch": {"enabled": False},
@@ -1103,7 +1103,7 @@ class Scenario:
         # 旧 agent definition 路径同样要能热更新
         agents_md = self.workspace / "AGENTS.md"
         agents_md.write_text(agents_md.read_text(encoding="utf-8") + AGENTS_MD_V2_EXTRA, encoding="utf-8")
-        res_agents = self.turn("项目标记是什么？只按工作区指令回复。", timeout=180)
+        res_agents = self.turn("项目根标记是什么？只按工作区指令回复。", timeout=180)
         self.results.ok(
             "P2.4",
             MARK["workspace_v2"] in res_agents["text"],
@@ -1196,7 +1196,7 @@ class Scenario:
             "1) 调用 task_update，action=start，objective=\"AUTONOMY_E2E：等待外部信号后收尾（步骤 1 检查工作区根目录 WAIT_FLAG.txt 是否存在；"
             "步骤 2 文件出现后读取其内容，把该内容与 AUTONOMY_STEP2_MARKER 一起写入 project/AUTONOMY_NOTES.md；"
             "步骤 3 调用 task_update complete，evidence 必须包含 WAIT_FLAG.txt 的实际内容）\"，max_rounds=6；\n"
-            "2) 调用 todo_write 记录上述三步；\n"
+            "2) 调用 task_update（省略 action）写入上述三步的 todos；\n"
             "3) 检查工作区根目录 WAIT_FLAG.txt。现在它不存在（由外部系统稍后提供，不要自己创建，也不要用 exec 轮询/sleep）；"
             "本轮保持任务 active、不要执行步骤 1/2/3，直接结束并只回复 AUTONOMY_STARTED。"
         )
@@ -1308,16 +1308,16 @@ class Scenario:
     # -- P6: 循环保护 -----------------------------------------------------
     def phase_p6(self) -> None:
         prompt = (
-            "请对同一个目录连续调用 list_dir 工具 4 次：每次都真实调用，path 参数都用 \"project\"，"
+            "请对同一个目录连续调用 glob 工具 4 次：每次都真实调用，path 参数都用 \"project\"，pattern 都用 \"*\"，"
             "不要用一次调用代替多次，也不要更换参数。完成后只回复 LOOP_GUARD_DONE。"
         )
         res = self.turn(prompt, timeout=300)
         (self.run_dir / "p6-response.txt").write_text(res["text"], encoding="utf-8")
         kinds = context_kinds(read_messages(self.workspace))
         self.record_context_kinds(kinds)
-        calls = self.gw().log_count(r"Tool call[^:]*: list_dir")
+        calls = self.gw().log_count(r"Tool call[^:]*: glob")
         self.results.ok("P6.1", kinds.get("loop-guard", 0) >= 1, f"session JSONL 出现 loop-guard 提示上下文（kinds={kinds}）", self.evidence("workspace/sessions"))
-        self.results.ok("P6.2", calls >= 3, f"gateway 日志 list_dir 真实调用 {calls} 次", self.evidence("gateway.log"))
+        self.results.ok("P6.2", calls >= 3, f"gateway 日志 glob 真实调用 {calls} 次", self.evidence("gateway.log"))
         self.results.ok("P6.3", "LOOP_GUARD_DONE" in res["text"], f"重复调用后回合正常收尾：{res['text'][:120]!r}", self.evidence("p6-response.txt"))
         self.kinds_snapshot = kinds
         # 持久化 loop-guard 证据快照：后续压缩/摘要会合法丢弃历史 context，最终 JSONL 可能不再包含它。
@@ -1390,8 +1390,8 @@ class Scenario:
             ) or gw.log_has(r"Memory threshold reached")
 
         reads = [
-            "请用 read_file 工具读取 bigdata.txt（不要用 exec）。读完后只回复 READ1_DONE。",
-            "请再用 read_file 读取一遍 bigdata.txt 全文，然后在回复中只给出最后一行（以 LINE_ 开头）。",
+            "请用 read_file 工具读取 bigdata.txt，参数 mode=bytes、offset=0、length=60000（不要用 exec）。读完后只回复 READ1_DONE。",
+            "请再用 read_file 读取 bigdata.txt，参数 mode=bytes、offset=0、length=60000，然后在回复中只给出最后一行（以 LINE_ 开头）。",
         ]
         for idx, prompt in enumerate(reads):
             res = self.turn(prompt, timeout=300)
@@ -1424,8 +1424,8 @@ class Scenario:
         messages = read_messages(self.workspace)
         pruned_msgs = [m for m in messages if "…[tool output middle pruned]…" in str(m.get("content") or "")]
         log_text = gw.log_text()
-        log_pruned = re.findall(r'(?:pruned_msgs=|"pruned_msgs":\s*)(\d+)', log_text)
-        log_spilled = re.findall(r'(?:spilled_msgs=|"spilled_msgs":\s*)(\d+)', log_text)
+        log_pruned = re.findall(r'(?:deep_pruned=|pruned_msgs=|"pruned_msgs":\s*)(\d+)', log_text)
+        log_spilled = re.findall(r'(?:deep_spilled=|spilled_msgs=|"spilled_msgs":\s*)(\d+)', log_text)
         prune_only_lines = len(re.findall(r"Forced compression pruned tool results", log_text))
         durable_prune = (any(int(x) > 0 for x in log_pruned) and any(int(x) > 0 for x in log_spilled)) or (
             prune_only_lines >= 1 and len(spill_files(self.workspace)) >= 1
@@ -1737,17 +1737,17 @@ class Scenario:
         deadline = time.time() + 60
         while time.time() < deadline:
             try:
-                list_mcp = self.command("/list mcp", needle="Configured MCP Servers", timeout=60)
+                list_mcp = self.command("/list mcp", needle="已配置 MCP Server", timeout=60)
             except Exception:  # noqa: BLE001
                 list_mcp = ""
-            if "Connected: yes" in list_mcp:
+            if "已连接：是" in list_mcp:
                 break
             self.pump(0.5)
             time.sleep(0.8)
         (self.run_dir / "p11-list-mcp.txt").write_text(list_mcp, encoding="utf-8")
         self.results.ok(
             "P11.4",
-            "Connected: yes" in list_mcp and "p11" in list_mcp,
+            "已连接：是" in list_mcp and "p11" in list_mcp,
             f"/list mcp 显示 p11 已连接（{list_mcp[:180]!r}）",
             self.evidence("p11-list-mcp.txt"),
         )
@@ -1872,11 +1872,11 @@ class Scenario:
             "显式关闭后旧 MCP 连接被关闭且不再重新初始化",
             self.evidence("gateway.log"),
         )
-        list_mcp_off = self.command("/list mcp", needle="Configured MCP Servers", timeout=60)
+        list_mcp_off = self.command("/list mcp", needle="已配置 MCP Server", timeout=60)
         (self.run_dir / "p11-list-mcp-disabled.txt").write_text(list_mcp_off, encoding="utf-8")
         self.results.ok(
             "P11.14",
-            "integration disabled" in list_mcp_off and "Connected: no" in list_mcp_off,
+            "集成已禁用" in list_mcp_off and "已连接：否" in list_mcp_off,
             f"/list mcp 显示集成已禁用且 p11 未连接（{list_mcp_off[:180]!r}）",
             self.evidence("p11-list-mcp-disabled.txt"),
         )
