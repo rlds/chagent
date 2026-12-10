@@ -170,7 +170,7 @@ func (t *ListAgentsTool) Name() string { return ListAgentsToolName }
 
 func (t *ListAgentsTool) Description() string {
 	return "列出当前会话可见的 subagent 任务（id、状态、结果摘要、创建时间，可含任务/标签/目标 agent），" +
-		"用于查看 spawn 派生的后台任务。结果按 channel/chat 隔离，仅包含本会话任务；" +
+		"用于查看 subagent{async:true} 派生的后台任务。结果按 channel/chat 隔离，仅包含本会话任务；" +
 		"可用 status 过滤，limit 控制条数（默认 20，最大 50）。"
 }
 

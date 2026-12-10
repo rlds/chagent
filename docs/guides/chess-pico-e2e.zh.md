@@ -43,7 +43,7 @@ go vet ./...
    `Authorization: Bearer <pico token>` 鉴权；WebSocket 建立后支持
    `message.send` / `message.create` / `typing.*` / `ping` / `pong`。
 4. **自主任务**：`task_update start` 创建任务 → 自主驱动按轮次推进 →
-   `task_get` 读取状态 → `todo_write` 维护待办 → 达到目标后
+   `task_get` 读取状态 → `task_update{todos}` 维护待办 → 达到目标后
    `task_update complete`（需证据）。
 5. **退出**：收到 `SIGTERM` 后，gateway 在超时窗口内优雅退出，清理 pid 文件。
 

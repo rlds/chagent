@@ -102,19 +102,20 @@ CHAGENT_WORKSPACE=/path/workspace \
   "tools": {
     "allow_read_paths": [],
     "allow_write_paths": [],
-    "read_file": { "enabled": true, "max_read_file_size": 65536 },
+    "read_file": { "enabled": true, "mode": "bytes", "max_read_file_size": 65536 },
     "write_file": { "enabled": true },
     "edit_file": { "enabled": true },
     "append_file": { "enabled": true },
-    "list_dir": { "enabled": true },
     "exec": {
       "enabled": true,
       "enable_deny_patterns": true,
       "timeout_seconds": 60
     },
     "task": { "enabled": true },
-    "todo": { "enabled": true },
     "skill_load": { "enabled": true },
+    "dsh": { "goal": { "enabled": true } },
+    "result_limits": { "max_tokens": 4000 },
+    "execute_timeout_seconds": 300,
     "web": { "enabled": false },
     "web_fetch": { "enabled": false },
     "mcp": {

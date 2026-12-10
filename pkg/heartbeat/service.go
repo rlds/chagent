@@ -259,7 +259,7 @@ func (hs *HeartbeatService) createDefaultHeartbeatTemplate() {
 ## 说明
 
 - 执行下面所有任务，不要跳过任何一项。
-- 简单任务：直接回复。长任务：使用 spawn 工具（异步执行，结果会自动发送给用户），然后继续处理剩余任务。
+- 简单任务：直接回复。长任务：用 subagent{async:true} 后台执行，或 exec{background:true} 运行长命令（完成会通知），然后继续处理剩余任务。
 - 仅当所有任务都完成且没有任何需要关注的事项时，才回复：HEARTBEAT_OK
 
 ## 示例
