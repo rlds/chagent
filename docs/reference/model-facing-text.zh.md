@@ -174,6 +174,11 @@ scripts/check-model-visible-chinese.py pkg/agent # 仅剩内部元数据候选�
 
 ## 10. 任务与记忆策略（2026-11-11，按用户要求）
 
+> 2026-12-10 更新：工具合并轮后，P-21 任务判定与 `tasks/TASKS.md` 任务板已从默认 prompt 移除
+> （多步跟踪交给 `task_update{todos}` 与平台任务状态）；P-22 记忆策略改为“由独立维护任务
+> 合并/去重/删除，不在当前 turn 清理”，并推荐 `memory_edit{action:"add_fact"}`。本节保留
+> 为历史变更记录，现行文本见 `pkg/agent/prompt_policy.go` 与 [工具参考](tools.zh.md)。
+
 要求：默认 system prompt 增加“会话内容是否是需要执行的任务”的判定；需要执行的任务记录到专门文件；执行期间新增用户输入区分“原任务补充”与“新需求任务”；全部任务完成后标记完成并移入任务日志；遗留未完成任务按创建时间判定是否继续执行，并在输出中明确任务与判定；记忆只保留核心内容，清理历史堆积、临时状态与已恢复的异常，并在最终输出说明清理。
 
 | 区域 | 修改 |
@@ -181,7 +186,7 @@ scripts/check-model-visible-chinese.py pkg/agent # 仅剩内部元数据候选�
 | 任务策略 | 新增 `kernel.task_policy`（P-21）：任务判定、`tasks/TASKS.md` 记录格式、新增输入归类、完成标记与 `tasks/TASK_LOG.md` 归档、7 天遗留任务判定与输出要求 |
 | 记忆策略 | 新增 `kernel.memory_policy`（P-22）：`memory/MEMORY.md` 只保留跨会话核心内容；清理历史/一次性/临时/已恢复异常；清理结果在最终输出说明 |
 | identity | 文件工具可用时新增强调：`**任务判定**`；`**记忆**` 扩写为核心内容与清理要求 |
-| 门控 | 两条策略在 `read_file` 且 `write_file`/`edit_file` 可用时默认注入；`todo_write`/`task_update` 可用时追加协同句；工具规则禁用或缺少文件工具时整段省略 |
+| 门控 | 记忆策略在 `read_file` 且 `write_file`/`edit_file` 可用时默认注入；`task_update{todos}` 可用时追加协同句；工具规则禁用或缺少文件工具时整段省略 |
 | 任务文件 | 任务板由运行时按需创建，不依赖仓库模板 |
 | 测试 | 新增 `TestTaskAndMemoryPolicyPromptEnabledByDefault`、`TestTaskAndMemoryPolicyPromptRequiresFileTools`；i18n 断言补入两个中文标题；`pkg/agent` 全绿 |
 

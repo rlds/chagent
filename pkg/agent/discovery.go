@@ -251,7 +251,7 @@ func formatAgentDiscoverySection(agents []AgentDescriptor) string {
 	header.WriteString("# Agent 发现\n\n")
 	header.WriteString("此注册表列出当前 agent 被允许 spawn 的对等 agent。\n")
 	header.WriteString(
-		"按描述选择对等 agent；调用 spawn 仅可使用下列 agent ID。\n\n",
+		"按描述选择对等 agent；以 subagent{agent_id} 委托时仅可使用下列 agent ID。\n\n",
 	)
 	header.WriteString("```json\n")
 	header.Write(encoded)

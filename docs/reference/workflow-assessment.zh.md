@@ -22,8 +22,8 @@
 | 维度 | Chagent 现状 | 是否需要 DSH workflow |
 |---|---|---|
 | 任务书/合同 | `docs/design/agent-workspace-context-task-book.zh.md`、`docs/chess-integration.md` 未要求 workflow/脚本编排；chess 只需 gateway+pico+agent loop+工具+上下文+TaskState+自主续跑 | ❌ 无需求来源 |
-| 多代理能力 | 已有 `spawn`/`spawn_status`/`subagent`/`delegate` + `SubagentManager`，并有 DSH 控制面工具 `list_agents`/`wait_agent`/`interrupt_agent`；并行工具批调度 `tool_batch` | ✅ 1–N 个子任务已可委派 |
-| 长任务 | TaskState + autonomy（多轮续跑、检查点、恢复）；`jobs` 工具支持后台命令 | ✅ 长任务已有承载 |
+| 多代理能力 | 已有统一委派入口 `subagent`（async/agent_id）+ `SubagentManager`，并有 DSH 控制面工具 `list_agents`/`wait_agent`/`interrupt_agent`；并行工具批调度 `tool_batch` | ✅ 1–N 个子任务已可委派 |
+| 长任务 | TaskState + autonomy（多轮续跑、检查点、恢复）；`exec{background:true}` 支持后台命令 | ✅ 长任务已有承载 |
 | 运行时 | 单 Go 二进制；无 Node/JS/PTC 运行时；chess 裁剪目标就是轻量常驻 gateway | ❌ 迁移需新增 Node/JS 运行时与沙箱 |
 | 安全 | 固定 workspace、exec deny pattern、文件边界、hook/MCP 权限；无“模型写 JS 执行”面 | ❌ 会显著扩大攻击面 |
 | 运维 | 单二进制/单进程部署，无 Node 依赖；chess 侧无 PTC 版本管理 | ❌ 增加部署/版本/沙箱复杂度 |
@@ -34,7 +34,7 @@
 | 判定标准 | 结论 |
 |---|---|
 | 是否是 chess 必需功能（任务书/用户契约） | 否 |
-| 是否已有等价/足够替代 | 是：subagent/spawn/delegate + 并行批调度 + autonomy/TaskState + jobs |
+| 是否已有等价/足够替代 | 是：subagent（async/agent_id）+ 并行批调度 + autonomy/TaskState + exec 后台会话 |
 | DSH workflow 的独有能力是否被 chess 场景需要 | 否：1000 子代理脚本扇出、后台 workflow job、JS 编排属于 DSH 大规模编排场景；chess 基础 agent 无此需求 |
 | 迁移成本/风险是否可接受 | 不可接受：需引入 Node PTC 运行时、脚本沙箱、并发/资源上限、网络不受文件策略限制的安全面；与“轻量 chess 基础 agent”目标冲突 |
 | 不迁移是否影响已有验收 | 否：§11.1 矩阵、live E2E、配置矩阵、健壮性均不依赖 workflow |
@@ -44,10 +44,10 @@
 
 ## 4. 替代方案（chess 场景）
 
-1. **少量委派**：直接 `subagent`（同步）或 `spawn`（后台）调用；需要查询/中断时用
+1. **少量委派**：直接 `subagent`（默认同步）或 `subagent{async:true}`（后台）调用；需要查询/中断时用
    `list_agents`/`wait_agent`/`interrupt_agent`。
 2. **并行独立任务**：模型可在单回合发出多个工具调用，由 `tool_batch` 并行调度。
-3. **跨回合长任务**：TaskState + autonomy 续跑；需要外部长命令时用 `job_*` 工具。
+3. **跨回合长任务**：TaskState + autonomy 续跑；需要外部长命令时用 `exec{background:true}`。
 4. **未来若出现明确脚本化编排需求**：建议设计 **Go 原生声明式 workflow**（JSON/YAML steps/DAG、
    每步 subagent、失败/并发策略、事件可观测），而不是移植 DSH 的 JS/PTC 契约；需单独评估权限模型
    （workspace/网络/子代理配额）。
@@ -66,7 +66,7 @@
 - DSH：`packages/workflow/tool-workflow/README.md:12,28`、
   `packages/workflow/workflow-ptc/README.md:28,43,47,59`、
   `packages/bundle/base/package.json:113`（默认 bundle 挂载，但使用建议限定显式请求）。
-- Chagent：`pkg/tools/subagent.go`、`pkg/tools/spawn.go`、`pkg/agent/tool_batch.go`、
-  `pkg/agent/autonomy_runtime.go`、`pkg/tools/dsh/jobs/`；任务书/chess 集成文档（无 workflow 要求）。
+- Chagent：`pkg/tools/subagent.go`、`pkg/tools/shell.go`、`pkg/tools/session.go`、`pkg/agent/tool_batch.go`、
+  `pkg/agent/autonomy_runtime.go`、`pkg/tools/dsh/`；任务书/chess 集成文档（无 workflow 要求）。
 - 关联：[DSH 工具组](dsh-tools.zh.md) §3.2、[DSH 工具/功能对标](dsh-parity.zh.md)、
   [问题库 ACCEPT-05](../issues/open.zh.md#accept-05-dsh-运行时ui-专属机制不迁移)。

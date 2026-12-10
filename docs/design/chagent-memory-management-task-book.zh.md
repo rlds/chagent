@@ -1,11 +1,32 @@
 # 任务书：Chagent 记忆管理重构（索引 + 事实文件 + 检索 + 专用工具）
 
-> 状态：执行版  
+> 状态：设计 + 落地态（2026-12-10 按代码核对；目标态与现状不一致处已在 §0.4 标注）  
 > 版本：v1.0  
 > 日期：2026-12-09  
 > 适用仓库：`chagent`  
 > 目标读者：编码 agent、测试者、评审者  
 > 调研来源：DSH、Codex、Claude Code/OpenClaw 的 memory/instructions 实现
+
+## 0.4 落地状态（2026-12-10 核对，以代码为唯一权威）
+
+本轮 T-MEM-01~07 / T-AUTO-03 / T-FLOW-02 已合并到 `feat/integration`。设计稿中的若干
+"目标态"描述与已落地实现存在差异，阅读时以下表为准；正文中仍保留设计意图，但不要
+把目标态当成现状。
+
+| 主题 | 设计稿目标态（历史） | 当前落地态（代码） |
+|---|---|---|
+| 检索算法 | 关键词/标签/BM25 优先，标题词频+正文词频+标签+时间衰减+confidence 权重 | **子串匹配 + 加权评分**：标题命中 +8、正文命中 +4、标签精确 +6；无 BM25、无 embedding、无时间衰减/confidence 权重。默认 5 条、最多 20 条，输出超过 6 KB 截断（`pkg/agent/memory.go`、`memory_tool.go`）。 |
+| 注入预算 | 索引 ≤4 KiB、检索事实 ≤6 KiB、总计 ≤10 KiB | 索引 4 KiB + 最近日记 2 KiB；token 预算 `min(DefaultMemoryInjectMaxTokens=4096, 8%×(window-max_tokens))`，另有 10 KiB 字节硬护栏；超限写“已省略”提示（`memory_index.go`）。 |
+| 索引维护 | 读时重建/同步重建 | 写路径只 `MarkIndexDirty`（毫秒级、不读盘）；读路径在 200ms 去抖窗口后**惰性重建**；重建失败保留旧索引并告警（`memory_index.go`）。 |
+| 写入入口 | `memory_edit` section 级 upsert/append/delete + diff 摘要 | 6 个 action：`list_sections`/`read_section`/`upsert_section`/`append_section`/`delete_section`/`add_fact`；返回 `revision`/`old_bytes`/`new_bytes` 摘要，**不返回 unified diff**；`add_fact` 自动生成 frontmatter 写入 `topics/`/`experiences/` 并置脏索引。 |
+| 写入护栏 | 原子写 + backup + revision + 密钥/体积 | 已落地：`pkg/memorywrite` 统一护栏（workspace 锁、原子 rename、revision、密钥扫描、`MEMORY.md` 8 KiB / 事实 32 KiB / 日记 64 KiB、`.bak`）。 |
+| 维护执行 | 独立 consolidation 任务，LLM 提取候选 + 合并 | `pkg/agent/maintenance.go` 非阻断调度器（hot 只置脏，cold 空闲/阈值触发、单飞、60s deadline）；capture 是**无 LLM** 的 O_APPEND 日记快路径；consolidate 默认是**确定性**重复标题合并（保留 `updated_at` 最新）+ 索引重建，无 LLM 成本。 |
+| 注入位置 | 记忆放在 prompt/上下文 | 记忆索引 + 今日日记改为 `ContextKindMemory` **持久上下文消息**（`memory_context_source.go`），不进入静态 system prompt，记忆变更不破坏静态前缀缓存。 |
+| 工具 | `memory_search`/`memory_edit` | 已注册且为恒注册内核工具（三路径）；`add_fact` 为结构化写入首选（T-AUTO-03）。 |
+
+> 文件命名提示：设计稿提到的 `memory_layout.go`、`memory_meta.go`、`memory_retrieval.go`
+> 未单独创建，实际实现集中在 `memory.go`、`memory_index.go`、`memory_tool.go`、
+> `memory_context_source.go`、`memory_capture*.go`、`memory_consolidate*.go`。
 
 ---
 
@@ -35,10 +56,10 @@
 | 索引文件 | `memory/MEMORY.md`，≤ 8 KiB / 120 行 |
 | 事实文件 | `memory/topics/*.md`、`memory/experiences/*.md` |
 | 日记 | `memory/YYYYMM/YYYYMMDD.md`，append-only |
-| 注入预算 | 索引 ≤ 4 KiB，检索事实 ≤ 6 KiB，总计 ≤ 10 KiB |
-| 检索 | 关键词/标签/BM25 优先，不引入 embedding |
-| 写入 | 专用 `memory_edit`，原子写 + revision |
-| 清理 | 独立 consolidation，不在任务 turn 内执行 |
+| 注入预算 | 索引 ≤ 4 KiB + 最近日记 ≤ 2 KiB；token 预算 4096 或 8% 窗口（取小），字节硬护栏 10 KiB（已落地） |
+| 检索 | 子串关键词 + 标签/类型加权（无 BM25、无 embedding），默认 5 条/最多 20 条、6 KB 截断（已落地） |
+| 写入 | 专用 `memory_edit`（含 `add_fact`），原子写 + revision + 密钥/体积护栏（已落地） |
+| 清理 | 独立 consolidation（冷通道、非阻断），不在任务 turn 内执行（已落地） |
 | 迁移 | 保留原文件备份，不删除原始内容 |
 
 ---
@@ -151,8 +172,8 @@ tags: [cce, deployment, rollout]
 ### 文件
 
 - `pkg/agent/memory.go`
-- 新增 `pkg/agent/memory_layout.go`
-- 新增 `pkg/agent/memory_meta.go`
+- 实现时未单独拆 `memory_layout.go`/`memory_meta.go`，数据模型与路径方法集中在
+  `pkg/agent/memory.go`（落地态）。
 
 ### 实施
 
@@ -188,19 +209,19 @@ tags: [cce, deployment, rollout]
 
 - `pkg/agent/context.go`
 - `pkg/agent/memory.go`
-- 新增 `pkg/agent/memory_retrieval.go`
+- 落地态：检索在 `pkg/agent/memory.go`（`MemoryStore.Search`），注入在
+  `pkg/agent/memory_index.go`/`memory_context_source.go`；未单独创建 `memory_retrieval.go`
 
 ### 实施
 
 1. `GetMemoryContext()` 改为：
    - 注入 `MEMORY.md` 索引（≤4 KiB，带截断提示）；
-   - 按当前 user/task 关键词 + tags 检索 top-K 事实（≤6 KiB）；
-   - 注入 provenance/age；
+   - 按当前 user/task 关键词 + tags 检索 top-K 事实（≤6 KiB，实际由 `memory_search` 按需调用）；
+   - 注入 provenance/age（落地态：索引只列事实条目，正文由 `memory_search` 获取）；
    - 不注入全部 topic/experience。
-2. 检索评分：
-   - tag 精确匹配 + 标题关键词 + 正文词频；
-   - 时间衰减；
-   - confidence 权重；
+2. 检索评分（落地态，`MemoryStore.Search`）：
+   - tag 精确匹配 +6、标题子串命中 +8、正文子串命中 +4；
+   - 无时间衰减、无 confidence 权重、无 BM25；
    - 同 id 去重。
 3. 无结果时不注入空块。
 4. 预算超限时输出：
@@ -231,9 +252,9 @@ tags: [cce, deployment, rollout]
 
 ### 文件
 
-- 新增 `pkg/tools/memory_tool.go`
+- 落地态：`pkg/agent/memory_tool.go`（`memory_search`/`memory_edit`，含 `add_fact`）
 - `pkg/agent/instance.go` 注册
-- `docs/reference/tools.md`（如存在）
+- `docs/reference/tools.zh.md`（已更新）
 
 ### 6.1 `memory_search`
 
@@ -245,7 +266,7 @@ tags: [cce, deployment, rollout]
 
 返回：id/title/type/updated_at/score/snippet/path。
 
-约束：≤200 条结果、≤20 KB 输出；只读。
+约束（落地态）：默认 5 条、最多 20 条结果；输出超过 6 KB 截断；只读。
 
 ### 6.2 `memory_edit`
 
@@ -253,7 +274,7 @@ tags: [cce, deployment, rollout]
 
 ```json
 {
-  "action":"upsert|append|delete|list_sections|read_section",
+  "action":"list_sections|read_section|upsert_section|append_section|delete_section|add_fact",
   "path":"memory/MEMORY.md",
   "section":"cce-diagnose",
   "content":"...",
@@ -266,10 +287,15 @@ tags: [cce, deployment, rollout]
 - 只允许 `memory/MEMORY.md`、`memory/topics/*.md`、`memory/experiences/*.md`、`memory/YYYYMM/*.md`；
 - 不允许 symlink 逃逸；
 - 原子写 + backup；
-- 返回 unified diff 摘要，不返回全文；
+- 返回 `revision`/`old_bytes`/`new_bytes`/`path`/`id` 摘要，不返回全文（落地态不返回 unified diff）；
 - revision 不匹配返回冲突，不覆盖；
 - 单文件 ≤32 KiB（日记 ≤64 KiB）；
 - 密钥扫描失败拒绝写入。
+
+`add_fact` 是结构化写入的推荐入口：参数 `title`（必填）、`type`（`user|feedback|project|reference`，
+默认 `project`；`reference` 写入 `experiences/`，其余写入 `topics/`）、`content`、`why`、`evidence`、`tags`；
+自动生成 frontmatter（含 `id`/`type`/`scope`/`title`/`created_at`/`updated_at`/`confidence`/`source`），
+索引只置脏、由读路径异步重建。
 
 ### 测试
 
@@ -344,21 +370,23 @@ memory/history 归档不属于任务完成条件，不得因此继续运行。
 ### 文件
 
 - 新增 `pkg/agent/memory_capture.go`
+- 新增 `pkg/agent/memory_capture_runtime.go`（运行期确定性 capture）
 - 新增 `pkg/agent/memory_consolidate.go`
+- 新增 `pkg/agent/memory_consolidate_runtime.go`
+- 新增 `pkg/agent/maintenance.go`（非阻断维护调度器）
 
 ### 实施
 
-1. 任务结束后可选后台捕获（默认关闭或按配置开启）：
-   - 输入：session 摘要 + 任务结果；
-   - 输出：候选事实（JSON）；
-   - `no-op` 优先；
-   - 不捕获任务 ID/时间线/过程。
-2. consolidation 独立任务：
-   - 全局锁；
-   - 读取索引 + topic 文件 + 候选；
-   - 合并/去重/删除；
-   - 写入 diff；
-   - 失败回滚 backup。
+1. 任务结束后可选后台捕获（落地态：由 `memory.maintenance` 控制，默认非阻断调度）：
+   - hot path 只 `Enqueue` 一个 `CaptureEvent`（有界队列 128、队列满丢最旧、不阻塞回合）；
+   - cold path 的 capture 作业把事件 drain 成当日笔记 `memory/YYYYMM/YYYYMMDD.md` 的单行
+     O_APPEND 追加（无 LLM、跨进程不交错）；
+   - 候选事实提取 `CaptureCandidates` 只写候选，不直接改索引；不捕获任务 ID/时间线/过程。
+2. consolidation 独立任务（落地态为确定性合并，无 LLM）：
+   - 冷通道、单飞、有界、空闲阈值触发；
+   - 读取事实清单，按标题重复分组，保留 `updated_at` 最新一份，其余重命名为 `.removed-*`；
+   - 支持 dry-run；重建索引；
+   - 失败只告警，不回滚用户回合。
 3. 禁止递归：consolidation 运行时不启用 memory 捕获。
 4. 删除信号：删除 topic 文件/事实 id 即遗忘；保留 30 天 backup。
 
@@ -410,14 +438,13 @@ memory/history 归档不属于任务完成条件，不得因此继续运行。
 
 ### 指标/日志
 
-- `memory_index_bytes`；
-- `memory_injected_bytes`；
-- `memory_fact_count`；
-- `memory_search_count/hits`；
-- `memory_edit_bytes/diff_lines`；
-- `memory_edit_conflict_count`；
-- `memory_secret_rejected_count`；
-- `memory_consolidation_duration`。
+落地态为进程内原子计数（`MemoryStore` 字段/诊断快照；未接 Prometheus）：
+
+- `injectedBytes`（注入字节）、`indexRebuilds`/`indexFailures`（索引重建）；
+- `searchCount`/`searchHits`（检索次数与命中）；
+- `editCount`/`editConflicts`/`secretRejected`（写入、revision 冲突、密钥拒绝）；
+- `factReads`/`factCacheLoads`（事实读取与缓存命中）；
+- 维护调度器与 capture 队列各自提供 stats 快照（`maintenance.go`、`notify_queue.go` 日志）。
 
 ### 测试矩阵
 
@@ -458,6 +485,9 @@ go build ./...
 ---
 
 ## 12. 完成定义（DoD）
+
+> 以下为原任务书 DoD（目标态）。与实际实现的差异以 §0.4 为准；未勾选项不作为本轮阻塞项，
+> 需另行立项（例如 unified diff、BM25/衰减检索、LLM consolidation）。
 
 - [ ] `memory/MEMORY.md` 只做索引，≤8 KiB；
 - [ ] 事实文件有 frontmatter、Why/How/Evidence；
