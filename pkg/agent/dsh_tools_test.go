@@ -38,7 +38,6 @@ func TestDSHToolGroupRegisteredByDefault(t *testing.T) {
 	names := toolNames(agent.Tools)
 	for _, want := range []string{
 		"glob", "grep",
-		"job_run", "job_list", "job_output", "job_kill",
 		"session_search", "session_trace",
 		"create_goal", "get_goal", "update_goal",
 	} {
@@ -62,7 +61,7 @@ func TestDSHToolGroupCanBeDisabled(t *testing.T) {
 	t.Cleanup(func() { _ = agent.Close() })
 
 	names := toolNames(agent.Tools)
-	for _, unwanted := range []string{"glob", "grep", "job_run", "session_search", "create_goal"} {
+	for _, unwanted := range []string{"glob", "grep", "session_search", "create_goal"} {
 		if _, ok := names[unwanted]; ok {
 			t.Fatalf("DSH tool %q must be absent when tools.dsh.enabled=false; tools=%v", unwanted, agent.Tools.List())
 		}
@@ -73,17 +72,17 @@ func TestDSHToolGroupSubGroupToggles(t *testing.T) {
 	cfg := newDSHTestConfig(t)
 	off := false
 	cfg.Tools.DSH.FSSearch.Enabled = &off
-	cfg.Tools.DSH.Jobs.Enabled = &off
+	cfg.Tools.DSH.Goal.Enabled = &off
 	agent := NewAgentInstance(nil, &cfg.Agents.Defaults, cfg, &mockProvider{})
 	t.Cleanup(func() { _ = agent.Close() })
 
 	names := toolNames(agent.Tools)
-	for _, unwanted := range []string{"glob", "grep", "job_run", "job_list"} {
+	for _, unwanted := range []string{"glob", "grep", "create_goal", "get_goal", "update_goal"} {
 		if _, ok := names[unwanted]; ok {
 			t.Fatalf("DSH sub-group tool %q must be absent; tools=%v", unwanted, agent.Tools.List())
 		}
 	}
-	for _, want := range []string{"session_search", "create_goal"} {
+	for _, want := range []string{"session_search"} {
 		if _, ok := names[want]; !ok {
 			t.Fatalf("enabled DSH sub-group tool %q missing; tools=%v", want, agent.Tools.List())
 		}

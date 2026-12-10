@@ -196,20 +196,3 @@ func (r *AgentRegistry) GetDefaultAgent() *AgentInstance {
 	}
 	return nil
 }
-
-// CloseBackgroundJobs 终止注册表中每个 agent 拥有的后台 DSH 任务。
-// 它用于配置重载时，避免泄漏上一代的长运行子进程；agent 会话保持打开。
-func (r *AgentRegistry) CloseBackgroundJobs() {
-	r.mu.RLock()
-	defer r.mu.RUnlock()
-	for _, agent := range r.agents {
-		if agent == nil || agent.DSHJobs == nil {
-			continue
-		}
-		if err := agent.DSHJobs.Close(); err != nil {
-			logger.WarnCF("agent", "Failed to close DSH jobs on reload",
-				map[string]any{"agent_id": agent.ID, "error": err.Error()})
-		}
-		agent.DSHJobs = nil
-	}
-}
