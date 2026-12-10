@@ -2297,34 +2297,3 @@ func TestSpawnSubTurn_TargetAgentID_EmptyModelAccepted(t *testing.T) {
 		t.Fatal("expected non-nil result")
 	}
 }
-
-func TestDelegateToolNotRegistered_SingleAgent(t *testing.T) {
-	// Single-agent setup: delegate should not be registered
-	al, _, _, provider, cleanup := newTestAgentLoop(t)
-	_ = provider
-	defer cleanup()
-
-	agent := al.registry.GetDefaultAgent()
-	if agent == nil {
-		t.Fatal("default agent should exist")
-	}
-	if _, has := agent.Tools.Get("delegate"); has {
-		t.Error("delegate tool should not be registered in single-agent setup")
-	}
-}
-
-func TestDelegateToolRegistered_MultiAgent(t *testing.T) {
-	al, cleanup := newMultiAgentLoop(t, &mockProvider{})
-	defer cleanup()
-
-	// Both agents should have the delegate tool
-	for _, id := range []string{"alpha", "beta"} {
-		agent, ok := al.registry.GetAgent(id)
-		if !ok {
-			t.Fatalf("agent %q not found", id)
-		}
-		if _, has := agent.Tools.Get("delegate"); !has {
-			t.Errorf("agent %q should have delegate tool in multi-agent setup", id)
-		}
-	}
-}

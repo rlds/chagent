@@ -221,11 +221,10 @@ func registerSharedTools(
 			agent.Tools.Register(messageTool)
 		}
 
-		// spawn 与 spawn_status 工具共享同一个 SubagentManager。
-		// 只要其中任一工具启用（两者都需要 subagent），就创建该管理器。
-		spawnEnabled := cfg.Tools.IsToolEnabled("spawn")
-		spawnStatusEnabled := cfg.Tools.IsToolEnabled("spawn_status")
-		if (spawnEnabled || spawnStatusEnabled) && cfg.Tools.IsToolEnabled("subagent") {
+		// 委派族统一入口：subagent 同时提供同步执行、后台异步（原 spawn）与
+		// 跨 agent 目标（原 delegate）能力，因此 SubagentManager 创建与工具注册
+		// 只由 subagent 开关决定，不再依赖已删除的 spawn/spawn_status 开关。
+		if cfg.Tools.IsToolEnabled("subagent") {
 			subagentManager := tools.NewSubagentManager(provider, agent.Model, agent.Workspace)
 			subagentManager.SetLLMOptions(agent.MaxTokens, agent.Temperature)
 
@@ -295,48 +294,25 @@ func registerSharedTools(
 			})
 
 			// 克隆父级的工具注册表，使子 agent 能使用目前注册的所有工具
-			// （file、web 等），但不包含下面才添加的 spawn/spawn_status ——
+			// （file、web 等），但不包含下面才添加的 subagent ——
 			// 以避免出现递归派生 subagent 的情况。
 			subagentManager.SetTools(agent.Tools.Clone())
-			if spawnEnabled {
-				spawnTool := tools.NewSpawnTool(subagentManager)
-				spawnTool.SetSpawner(NewSubTurnSpawner(al))
-				currentAgentID := agentID
-				spawnTool.SetAllowlistChecker(func(targetAgentID string) bool {
-					return registry.CanSpawnSubagent(currentAgentID, targetAgentID)
-				})
 
-				agent.Tools.Register(spawnTool)
+			// 统一入口：同步（async=false）与异步（async=true）共用同一个工具实例。
+			subagentTool := tools.NewSubagentTool(subagentManager)
+			subagentTool.SetSpawner(NewSubTurnSpawner(al))
+			subagentTool.SetSelfAgentID(agentID)
+			currentAgentID := agentID
+			subagentTool.SetAllowlistChecker(func(targetAgentID string) bool {
+				return registry.CanSpawnSubagent(currentAgentID, targetAgentID)
+			})
+			agent.Tools.Register(subagentTool)
 
-				// 同时注册同步版 subagent 工具
-				subagentTool := tools.NewSubagentTool(subagentManager)
-				subagentTool.SetSpawner(NewSubTurnSpawner(al))
-				agent.Tools.Register(subagentTool)
-			}
-			if spawnStatusEnabled {
-				agent.Tools.Register(tools.NewSpawnStatusTool(subagentManager))
-			}
 			// 独立的 DSH 工具组：在同一个管理器之上提供 subagent 控制面
 			// （list/wait/interrupt）。仅在 subagent 运行时可用时才有意义。
 			if cfg.Tools.DSH.IsSubagentControlEnabled() {
 				dshsubagentctl.Register(agent.Tools, subagentManager)
 			}
-		} else if (spawnEnabled || spawnStatusEnabled) && !cfg.Tools.IsToolEnabled("subagent") {
-			logger.WarnCF("agent", "spawn/spawn_status tools require subagent to be enabled", nil)
-		}
-
-		// 为多 agent 环境注册 delegate 工具。
-		// 存在多个 agent 时自动启用。委派直接使用 SubTurn 机制
-		// （而非 SubagentManager），与 subagent 工具相互独立。
-		if len(registry.ListAgentIDs()) > 1 && cfg.Tools.IsDelegateEnabled() {
-			delegateTool := tools.NewDelegateTool()
-			delegateTool.SetSpawner(NewSubTurnSpawner(al))
-			currentAgentID := agentID
-			delegateTool.SetSelfAgentID(currentAgentID)
-			delegateTool.SetAllowlistChecker(func(targetAgentID string) bool {
-				return registry.CanSpawnSubagent(currentAgentID, targetAgentID)
-			})
-			agent.Tools.Register(delegateTool)
 		}
 
 		warnOnUnknownAgentToolDeclarations(agentID, agent.Workspace, agent.Definition, agent.Tools)

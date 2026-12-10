@@ -4,11 +4,14 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
 
 	"github.com/rlds/chagent/pkg/providers"
+	"github.com/rlds/chagent/pkg/routing"
 )
 
 // SubTurnSpawner 是派生子回合（sub-turn）的接口。
@@ -525,20 +528,35 @@ func (sm *SubagentManager) ListTaskCopies() []SubagentTask {
 	return copies
 }
 
-// SubagentTool 同步执行 subagent 任务并返回结果。
-// 它以 Async=false 直接调用 SubTurnSpawner 进行同步执行。
+// SubagentTool 是委派族的统一入口，合并了旧的 subagent/spawn/delegate 能力：
+//
+//   - async=false（默认）：同步执行并返回结果；
+//   - async=true：注册到共享 SubagentManager（TrackSpawn），在 goroutine 中
+//     后台执行（Async=true、Critical=true），立即返回 task_id，完成后发布
+//     终态；控制面 list_agents/wait_agent/interrupt_agent 可跟踪与中断；
+//   - agent_id：以目标 agent 身份执行（吸收 delegate 语义），保留 allowlist
+//     校验并禁止委托自身；
+//   - timeout_seconds：传递到 SubTurnConfig.Timeout。
 type SubagentTool struct {
-	spawner      SubTurnSpawner
-	defaultModel string
-	maxTokens    int
-	temperature  float64
+	manager        *SubagentManager
+	spawner        SubTurnSpawner
+	defaultModel   string
+	maxTokens      int
+	temperature    float64
+	allowlistCheck func(targetAgentID string) bool
+	selfAgentID    string
 }
+
+// 编译期检查：SubagentTool 实现 AsyncExecutor，注册表可在异步回调存在时
+// 走 ExecuteAsync（回调只作为调用参数，不存放在工具实例上）。
+var _ AsyncExecutor = (*SubagentTool)(nil)
 
 func NewSubagentTool(manager *SubagentManager) *SubagentTool {
 	if manager == nil {
 		return &SubagentTool{}
 	}
 	return &SubagentTool{
+		manager:      manager,
 		defaultModel: manager.defaultModel,
 		maxTokens:    manager.maxTokens,
 		temperature:  manager.temperature,
@@ -550,12 +568,30 @@ func (t *SubagentTool) SetSpawner(spawner SubTurnSpawner) {
 	t.spawner = spawner
 }
 
+// SetAllowlistChecker 设置目标 agent 的允许列表校验（吸收 delegate 语义）。
+func (t *SubagentTool) SetAllowlistChecker(check func(targetAgentID string) bool) {
+	t.allowlistCheck = check
+}
+
+// SetSelfAgentID 记录调用方自身 agent ID，用于禁止委托自身。
+func (t *SubagentTool) SetSelfAgentID(id string) {
+	trimmed := strings.TrimSpace(id)
+	if trimmed == "" {
+		t.selfAgentID = ""
+		return
+	}
+	t.selfAgentID = routing.NormalizeAgentID(trimmed)
+}
+
 func (t *SubagentTool) Name() string {
 	return "subagent"
 }
 
 func (t *SubagentTool) Description() string {
-	return "同步执行 subagent 任务并返回结果。用于把特定任务委派给独立的 agent 实例。向用户返回执行摘要，向 LLM 返回完整详情。"
+	return "委派 / 派生 subagent 的统一入口。async=false（默认）同步执行并返回结果；" +
+		"async=true 在后台执行并立即返回 task_id，可用 list_agents/wait_agent/interrupt_agent 跟踪或中断。" +
+		"agent_id 可把任务交给指定 agent（使用其 workspace、模型与工具），受 allowlist 限制且禁止委托自身。" +
+		"timeout_seconds 设置本次执行的最长秒数。适用于可独立运行的复杂或耗时任务。"
 }
 
 func (t *SubagentTool) Parameters() map[string]any {
@@ -564,71 +600,278 @@ func (t *SubagentTool) Parameters() map[string]any {
 		"properties": map[string]any{
 			"task": map[string]any{
 				"type":        "string",
-				"description": "subagent 要完成的任务",
+				"description": "subagent 要完成的非空任务",
 			},
 			"label": map[string]any{
 				"type":        "string",
 				"description": "可选的短标签（用于展示）",
+			},
+			"async": map[string]any{
+				"type":        "boolean",
+				"description": "是否后台异步执行。默认 false（同步执行并返回结果）；true 时立即返回 task_id",
+			},
+			"agent_id": map[string]any{
+				"type":        "string",
+				"description": "可选的目标 agent ID，用于把任务委派给它（使用其 workspace、模型与工具）",
+			},
+			"timeout_seconds": map[string]any{
+				"type":        "integer",
+				"description": "可选的最长执行秒数（大于 0；省略时使用默认超时）",
 			},
 		},
 		"required": []string{"task"},
 	}
 }
 
+// Execute 同步 / 异步执行该工具。async=true 的返回是立即的确认结果，
+// 实际执行在后台 goroutine 中进行。
 func (t *SubagentTool) Execute(ctx context.Context, args map[string]any) *ToolResult {
+	return t.execute(ctx, args, nil)
+}
+
+// ExecuteAsync 实现 AsyncExecutor。回调作为调用参数透传，完成后在后台
+// goroutine 中调用；它绝不会存放在工具实例上。
+func (t *SubagentTool) ExecuteAsync(
+	ctx context.Context,
+	args map[string]any,
+	cb AsyncCallback,
+) *ToolResult {
+	return t.execute(ctx, args, cb)
+}
+
+func (t *SubagentTool) execute(
+	ctx context.Context,
+	args map[string]any,
+	cb AsyncCallback,
+) *ToolResult {
 	task, ok := args["task"].(string)
-	if !ok {
-		return ErrorResult("缺少必填参数 task").WithError(fmt.Errorf("task parameter is required"))
+	if !ok || strings.TrimSpace(task) == "" {
+		return ErrorResult("缺少必填参数 task，且必须为非空字符串").
+			WithError(fmt.Errorf("task parameter is required"))
 	}
 
-	label, ok := args["label"].(string)
-	if !ok {
-		label = ""
+	label, _ := args["label"].(string)
+
+	targetAgentID := ""
+	if raw, ok := args["agent_id"]; ok && raw != nil {
+		rawID, isString := raw.(string)
+		if !isString {
+			return ErrorResult("agent_id 必须是字符串").
+				WithError(fmt.Errorf("agent_id parameter must be a string"))
+		}
+		if trimmed := strings.TrimSpace(rawID); trimmed != "" {
+			targetAgentID = routing.NormalizeAgentID(trimmed)
+		}
 	}
 
-	// 为 subagent 构建系统提示词
+	// 吸收 delegate 语义：禁止委托自身 + allowlist 校验（异步时同样生效）。
+	if targetAgentID != "" {
+		if t.selfAgentID != "" && targetAgentID == t.selfAgentID {
+			return ErrorResult("不能委托给自身")
+		}
+		if t.allowlistCheck != nil && !t.allowlistCheck(targetAgentID) {
+			return ErrorResult(fmt.Sprintf("不允许委派给 agent %q", targetAgentID))
+		}
+	}
+
+	async := false
+	if raw, ok := args["async"]; ok && raw != nil {
+		value, isBool := raw.(bool)
+		if !isBool {
+			return ErrorResult("async 必须是布尔值").
+				WithError(fmt.Errorf("async parameter must be a boolean"))
+		}
+		async = value
+	}
+
+	timeout, errResult := subagentTimeoutArg(args)
+	if errResult != nil {
+		return errResult
+	}
+
+	if async {
+		return t.executeAsync(ctx, task, label, targetAgentID, timeout, cb)
+	}
+	return t.executeSync(ctx, task, label, targetAgentID, timeout)
+}
+
+// executeSync 直接调用 SubTurnSpawner 同步执行并返回结果（旧 subagent 行为）。
+func (t *SubagentTool) executeSync(
+	ctx context.Context,
+	task, label, targetAgentID string,
+	timeout time.Duration,
+) *ToolResult {
+	if t.spawner == nil {
+		return ErrorResult("未配置 subagent 管理器").WithError(fmt.Errorf("spawner not set"))
+	}
+
 	systemPrompt := SubagentSystemPrompt(label, task, false)
+	result, err := t.spawner.SpawnSubTurn(ctx, SubTurnConfig{
+		Model:         t.defaultModel,
+		Tools:         nil, // 将通过上下文从父级继承
+		SystemPrompt:  systemPrompt,
+		MaxTokens:     t.maxTokens,
+		Temperature:   t.temperature,
+		Async:         false, // 同步执行
+		Timeout:       timeout,
+		TargetAgentID: targetAgentID,
+	})
+	if err != nil {
+		return ErrorResult(fmt.Sprintf("subagent 执行失败：%v", err)).WithError(err)
+	}
+	if result == nil {
+		return ErrorResult("subagent 执行未返回结果").
+			WithError(fmt.Errorf("subagent returned nil result"))
+	}
 
-	// 若 spawner 可用则使用它（直接调用 SpawnSubTurn）
-	if t.spawner != nil {
-		result, err := t.spawner.SpawnSubTurn(ctx, SubTurnConfig{
-			Model:        t.defaultModel,
-			Tools:        nil, // 将通过上下文从父级继承
-			SystemPrompt: systemPrompt,
-			MaxTokens:    t.maxTokens,
-			Temperature:  t.temperature,
-			Async:        false, // 同步执行
+	// 格式化结果用于展示
+	userContent := result.ForLLM
+	if result.ForUser != "" {
+		userContent = result.ForUser
+	}
+	maxUserLen := 500
+	if len(userContent) > maxUserLen {
+		userContent = userContent[:maxUserLen] + "..."
+	}
+
+	labelStr := label
+	if labelStr == "" {
+		labelStr = "（未命名）"
+	}
+	llmContent := fmt.Sprintf("subagent 任务已完成：\n标签：%s\n结果：%s",
+		labelStr, result.ForLLM)
+	if targetAgentID != "" {
+		llmContent = fmt.Sprintf("subagent 任务已完成：\n标签：%s\n目标 agent：%s\n结果：%s",
+			labelStr, targetAgentID, result.ForLLM)
+	}
+
+	return &ToolResult{
+		ForLLM:  llmContent,
+		ForUser: userContent,
+		Silent:  false,
+		IsError: result.IsError,
+		Async:   false,
+	}
+}
+
+// executeAsync 吸收旧 spawn 工具逻辑：注册到共享 SubagentManager 后立即返回
+// task_id，实际执行在后台 goroutine 中完成，并把终态发布给控制面。
+func (t *SubagentTool) executeAsync(
+	ctx context.Context,
+	task, label, targetAgentID string,
+	timeout time.Duration,
+	cb AsyncCallback,
+) *ToolResult {
+	if t.spawner == nil || t.manager == nil {
+		return ErrorResult("未配置 subagent 管理器").WithError(fmt.Errorf("spawner not set"))
+	}
+
+	systemPrompt := SubagentSystemPrompt(label, task, true)
+
+	// 把任务注册到共享的 SubagentManager，使控制面工具
+	// （list_agents/wait_agent/interrupt_agent）能够看到并取消它。
+	tracked, trackErr := t.manager.TrackSpawn(
+		ctx,
+		task,
+		label,
+		targetAgentID,
+		ToolChannel(ctx),
+		ToolChatID(ctx),
+	)
+	if trackErr != nil {
+		return ErrorResult(fmt.Sprintf("无法跟踪 subagent 任务：%v", trackErr)).
+			WithError(trackErr)
+	}
+
+	// 在 goroutine 启动前取好配置快照，避免运行期读取可变的工具字段。
+	taskCtx := tracked.Ctx
+	spawner := t.spawner
+	model := t.defaultModel
+	maxTokens := t.maxTokens
+	temperature := t.temperature
+
+	// 在 goroutine 中启动异步子回合
+	go func() {
+		result, err := spawner.SpawnSubTurn(taskCtx, SubTurnConfig{
+			Model:         model,
+			Tools:         nil, // 将通过上下文从父级继承
+			SystemPrompt:  systemPrompt,
+			MaxTokens:     maxTokens,
+			Temperature:   temperature,
+			Async:         true, // 异步执行
+			Critical:      true, // 后台派生应能在父回合结束后继续存活
+			Timeout:       timeout,
+			TargetAgentID: targetAgentID,
 		})
 		if err != nil {
-			return ErrorResult(fmt.Sprintf("subagent 执行失败：%v", err)).WithError(err)
+			result = ErrorResult(fmt.Sprintf("派生 subagent 失败：%v", err)).WithError(err)
 		}
 
-		// 格式化结果用于展示
-		userContent := result.ForLLM
-		if result.ForUser != "" {
-			userContent = result.ForUser
+		// 在回调之前把终态发布到控制面，使 wait_agent/interrupt_agent
+		// 观察到真实结果。
+		status := SubagentStatusCompleted
+		summary := ""
+		if result != nil {
+			summary = result.ForLLM
+			if result.IsError {
+				status = SubagentStatusFailed
+			}
 		}
-		maxUserLen := 500
-		if len(userContent) > maxUserLen {
-			userContent = userContent[:maxUserLen] + "..."
+		if taskCtx.Err() != nil {
+			status = SubagentStatusCanceled
+			if summary == "" {
+				summary = "任务已取消：" + taskCtx.Err().Error()
+			}
 		}
+		tracked.Finish(status, summary)
 
-		labelStr := label
-		if labelStr == "" {
-			labelStr = "（未命名）"
+		// 如果提供了回调则调用
+		if cb != nil {
+			cb(ctx, result)
 		}
-		llmContent := fmt.Sprintf("subagent 任务已完成：\n标签：%s\n结果：%s",
-			labelStr, result.ForLLM)
+	}()
 
-		return &ToolResult{
-			ForLLM:  llmContent,
-			ForUser: userContent,
-			Silent:  false,
-			IsError: result.IsError,
-			Async:   false,
-		}
+	// 立即返回确认，并带上任务 ID，以便模型调用
+	// list_agents/wait_agent/interrupt_agent。
+	ack := fmt.Sprintf("已派生 subagent 处理任务：%s", task)
+	if label != "" {
+		ack = fmt.Sprintf("已派生 subagent「%s」处理任务：%s", label, task)
 	}
+	if targetAgentID != "" {
+		ack += fmt.Sprintf("（目标 agent：%s）", targetAgentID)
+	}
+	ack += fmt.Sprintf("（任务 ID：%s；可使用 list_agents/wait_agent/interrupt_agent 跟踪）", tracked.ID)
+	return AsyncResult(ack)
+}
 
-	// 回退：未配置 spawner
-	return ErrorResult("未配置 subagent 管理器").WithError(fmt.Errorf("spawner not set"))
+// subagentTimeoutArg 解析可选的 timeout_seconds 参数（整数秒）。
+// 返回 (0, nil) 表示未提供；负值、非整数或非数字类型返回错误结果。
+func subagentTimeoutArg(args map[string]any) (time.Duration, *ToolResult) {
+	raw, ok := args["timeout_seconds"]
+	if !ok || raw == nil {
+		return 0, nil
+	}
+	var seconds int64
+	switch value := raw.(type) {
+	case int:
+		seconds = int64(value)
+	case int32:
+		seconds = int64(value)
+	case int64:
+		seconds = value
+	case float64:
+		if math.Trunc(value) != value {
+			return 0, ErrorResult("timeout_seconds 必须是整数秒数").
+				WithError(fmt.Errorf("timeout_seconds must be an integer"))
+		}
+		seconds = int64(value)
+	default:
+		return 0, ErrorResult("timeout_seconds 必须是整数秒数").
+			WithError(fmt.Errorf("timeout_seconds must be an integer"))
+	}
+	if seconds <= 0 {
+		return 0, ErrorResult("timeout_seconds 必须大于 0").
+			WithError(fmt.Errorf("timeout_seconds must be greater than zero"))
+	}
+	return time.Duration(seconds) * time.Second, nil
 }
