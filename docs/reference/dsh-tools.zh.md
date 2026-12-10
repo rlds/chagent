@@ -36,17 +36,17 @@
 - 兼容外部界面的扁平开关：`tools.glob`/`tools.grep`、`tools.session_search`/`session_trace`、
   `tools.list_agents`/`wait_agent`/`interrupt_agent`、
   `tools.list_mcp_resources`/`list_mcp_resource_templates`/`read_mcp_resource`、
-  `tools.create_goal`/`get_goal`/`update_goal`（旧 goal 键，映射到 `tools.dsh.goal`）。
+  `tools.dsh.goal` 控制目标工具的注册（`goal` 单工具）。
   加载时归一化到上表分组；同一分组任一扁平开关为 `false` 即关闭该分组，标准嵌套写法仍优先。
 
 ## 2. 已迁移工具（默认 8 个 + 按需 MCP resources）
 
 | 子组 | 工具 | 行为/上限 | 安全边界 |
 |---|---|---|---|
-| 文件搜索 | `glob`、`grep` | `glob` 支持 `**` 等通配，返回 workspace 相对路径；**`path` 为目录且省略/`*` pattern 时列举一级条目（吸收旧 `list_dir`）**；`max_results` 默认 100。`grep` 支持 Go 正则、大小写/文件过滤，返回 `path:line: text`，最多 250 条命中 | 仅 workspace（沿用 `restrict_to_workspace`/`allow_read_paths`）；不跟随符号链接；只读、无 shell |
+| 文件搜索 | `glob`、`grep` | `glob` 支持 `**` 等通配，返回 workspace 相对路径；**`path` 为目录且省略/`*` pattern 时列举一级条目**；`max_results` 默认 100。`grep` 支持 Go 正则、大小写/文件过滤，返回 `path:line: text`，最多 250 条命中 | 仅 workspace（沿用 `restrict_to_workspace`/`allow_read_paths`）；不跟随符号链接；只读、无 shell |
 | 会话检索 | `session_search`、`session_trace` | `search` 字面/正则检索 `sessions/*.jsonl`，返回 session/turn/`path:line`/role/snippet；`trace` 输出会话与回合时间线摘要 | 仅 `<workspace>/sessions` 只读；Lstat 拒绝符号链接；路径穿越防护；文件/字节/超时上限；片段密钥遮罩 |
 | 子代理控制 | `list_agents`、`wait_agent`、`interrupt_agent` | 列举/等待/取消 `subagent{async:true}` 产生的后台任务；真实取消才报“已中断”，不可中断明确报错 | 按 channel/chat 可见性过滤；结果截断；超时 |
-| 目标 | `goal` | durable goal 存 `<ws>/state/goals/<id>.json`（0700/0600 原子写）；`action=create/get/update/list`；状态 active/complete/blocked；complete/blocked 需 note/evidence（吸收旧 `create_goal`/`get_goal`/`update_goal`） | 仅 workspace；损坏文件跳过并诊断；并发安全 |
+| 目标 | `goal` | durable goal 存 `<ws>/state/goals/<id>.json`（0700/0600 原子写）；`action=create/get/update/list`；状态 active/complete/blocked；complete/blocked 需 note/evidence | 仅 workspace；损坏文件跳过并诊断；并发安全 |
 | MCP 资源（按需） | `list_mcp_resources`、`list_mcp_resource_templates`、`read_mcp_resource` | 读取已连接 MCP server 的 resources；分页；大文本/二进制落 `<ws>/.artifacts/mcp-resources/`，二进制不进上下文 | 只读；server 未连接/歧义/超限可诊断；URI/大小上限 |
 
 ## 3. 不迁移的工具及原因
@@ -59,7 +59,6 @@
 | `bash`/`pwsh` | `exec`（一次性 shell；后台会话已并入 `exec`） |
 | `web_search`/`web_fetch` | 同名工具 |
 | `skill` | `skill` |
-| `todo_write` | `task_update{todos:[...]}`（旧工具已删除） |
 | `schedule_create/list/update/delete` | Server `cron_jobs` / `cron_runs`（chagent 不注册 cron） |
 | `read_image` | `load_image` |
 | `str_replace_editor` | `edit_file` 已覆盖文本替换；结构化 patch 编辑器作为后续可选项（T-AUTO-04） |

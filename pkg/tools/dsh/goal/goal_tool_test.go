@@ -25,6 +25,33 @@ func runGoalTool(t *testing.T, tool toolshared.Tool, args map[string]any) *tools
 	return tool.Execute(context.Background(), args)
 }
 
+func decodeGoalView(t *testing.T, result *toolshared.ToolResult) goalView {
+	t.Helper()
+	if result.IsError {
+		t.Fatalf("unexpected tool error: %s", result.ForLLM)
+	}
+	var envelope goalEnvelope
+	if err := json.Unmarshal([]byte(result.ForLLM), &envelope); err != nil {
+		t.Fatalf("decode goal envelope: %v\n%s", err, result.ForLLM)
+	}
+	if envelope.Goal == nil {
+		t.Fatalf("goal envelope has nil goal: %s", result.ForLLM)
+	}
+	return *envelope.Goal
+}
+
+func decodeListEnvelope(t *testing.T, result *toolshared.ToolResult) goalListEnvelope {
+	t.Helper()
+	if result.IsError {
+		t.Fatalf("unexpected tool error: %s", result.ForLLM)
+	}
+	var envelope goalListEnvelope
+	if err := json.Unmarshal([]byte(result.ForLLM), &envelope); err != nil {
+		t.Fatalf("decode list envelope: %v\n%s", err, result.ForLLM)
+	}
+	return envelope
+}
+
 func createViaGoalTool(t *testing.T, tool *GoalTool, objective, note string) goalView {
 	t.Helper()
 	args := map[string]any{"action": "create", "objective": objective}

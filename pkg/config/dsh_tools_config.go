@@ -3,7 +3,7 @@ package config
 // DSHGroupConfig 配置独立的“DSH 工具”分组。
 //
 // 该分组移植了 DSH 原生工具中与现有 Chagent 工具功能不完全相同的部分
-// （glob/grep、后台任务、MCP 资源、会话查询、子代理控制、持久化目标）。
+// （glob/grep、MCP 资源、会话查询、子代理控制、持久化目标）。
 // 这些工具位于专用提示词组（PromptMetadata 槽位 "dsh"）中，可以按组或
 // 按子组禁用。
 type DSHGroupConfig struct {
@@ -13,7 +13,6 @@ type DSHGroupConfig struct {
 	FSSearch        DSHToolConfig `json:"fs_search"         yaml:"-"`
 	Glob            DSHToolConfig `json:"glob"              yaml:"-"`
 	Grep            DSHToolConfig `json:"grep"              yaml:"-"`
-	Jobs            DSHToolConfig `json:"jobs"              yaml:"-"`
 	MCPResources    DSHToolConfig `json:"mcp_resources"     yaml:"-"`
 	SessionQuery    DSHToolConfig `json:"session_query"     yaml:"-"`
 	SubagentControl DSHToolConfig `json:"subagent_control"  yaml:"-"`
@@ -55,11 +54,6 @@ func (c DSHGroupConfig) IsGrepEnabled() bool {
 		return *c.Grep.Enabled
 	}
 	return c.FSSearch.isEnabled()
-}
-
-// IsJobsEnabled 报告后台任务子组是否启用。
-func (c DSHGroupConfig) IsJobsEnabled() bool {
-	return c.IsEnabled() && c.Jobs.isEnabled()
 }
 
 // IsMCPResourcesEnabled 报告 MCP 资源子组是否启用。

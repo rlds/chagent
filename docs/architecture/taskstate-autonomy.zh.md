@@ -65,13 +65,12 @@
 - `task_update`（`pkg/tools/integration/task_update.go`）：`start` 需要直接人类或
   调度器请求；`complete` 需要证据；`block` 需要同一条件连续 N 轮；
   `defer` 用于等待外部事件后再继续自主执行；提供 `todos` 时替换整份待办清单
-  （已吸收旧 `todo_write`）。
+  。
 - `task_authority.go`：工具权限/来源检查。
 
 工具在 `pkg/agent/instance.go` 中按 `tools.task.enabled` 注册
 （`TaskToolOptions` 把 `BlockedThreshold`、`DefaultMaxRounds`、
-`AllowParallelInProgress`、`DeferMaxSeconds` 传入）。旧 `todo_write` 已删除，
-`tools.todo`/`tools.todo_write` 配置键被忽略并 WARN。
+`AllowParallelInProgress`、`DeferMaxSeconds` 传入）。
 
 ## 任务文件协议（默认 system prompt）
 

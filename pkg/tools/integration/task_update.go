@@ -117,7 +117,7 @@ func (t *TaskUpdateTool) Execute(ctx context.Context, args map[string]any) *Tool
 }
 
 // hasTodoArg 报告本次调用是否提供了 todos 键。显式 null 也算提供，
-// 由 getTodoArgs 给出与 todo_write 一致的“不能为空”诊断。
+// 由 getTodoArgs 给出“不能为空”的诊断。
 func hasTodoArg(args map[string]any) bool {
 	_, exists := args["todos"]
 	return exists

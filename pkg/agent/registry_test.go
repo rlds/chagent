@@ -239,12 +239,10 @@ Research agent.
 	cfg.Agents.Defaults.Workspace = mainWorkspace
 	cfg.Tools.ReadFile.Enabled = true
 	cfg.Tools.WriteFile.Enabled = true
-	cfg.Tools.ListDir.Enabled = true
 	cfg.Tools.Exec.Enabled = true
 	cfg.Tools.WebSearch.Enabled = true
 	cfg.Tools.WebSearch.APIBase = "https://search.example.com/api"
 	cfg.Tools.WebFetch.Enabled = true
-	cfg.Tools.Spawn.Enabled = true
 	cfg.Tools.Subagent.Enabled = true
 
 	al := NewAgentLoop(cfg, bus.NewMessageBus(), &mockRegistryProvider{})
@@ -261,7 +259,7 @@ Research agent.
 		t.Fatalf("research tools = %v, want %v", got, want)
 	}
 
-	for _, blocked := range []string{"exec", "list_dir", "spawn", "subagent"} {
+	for _, blocked := range []string{"exec", "subagent"} {
 		if _, ok := research.Tools.Get(blocked); ok {
 			t.Fatalf("expected %q to be blocked by allowlist", blocked)
 		}

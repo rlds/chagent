@@ -329,35 +329,19 @@ func DefaultConfig() *Config {
 			EditFile: ToolConfig{
 				Enabled: true,
 			},
-			ListDir: ToolConfig{
-				Enabled: true,
-			},
 			LoadImage: ToolConfig{
 				Enabled: true,
-			},
-			Message: MessageToolsConfig{
-				ToolConfig: ToolConfig{
-					Enabled: true,
-				},
-				MediaEnabled: true,
 			},
 			ReadFile: ReadFileToolConfig{
 				Enabled:         true,
 				Mode:            ReadFileModeBytes,
 				MaxReadFileSize: 64 * 1024, // 64KB
-			}, Spawn: ToolConfig{
-				Enabled: true,
 			},
-			SpawnStatus: ToolConfig{
-				Enabled: false,
-			}, Subagent: ToolConfig{
+			Subagent: ToolConfig{
 				Enabled: true,
 			},
 			// 自主性/工作区上下文工具：chess 默认启用这些工具。
 			Task: ToolConfig{
-				Enabled: true,
-			},
-			Todo: ToolConfig{
 				Enabled: true,
 			},
 			SkillLoad: ToolConfig{

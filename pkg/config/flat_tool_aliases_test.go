@@ -23,17 +23,13 @@ func TestLoadConfigFlatToolAliases(t *testing.T) {
   "tools": {
     "glob": {"enabled": false},
     "grep": {"enabled": true},
-    "job_kill": {"enabled": false},
-    "create_goal": {"enabled": false},
     "session_search": {"enabled": false},
     "list_agents": {"enabled": false},
     "read_mcp_resource": {"enabled": false},
     "web_search": {"enabled": false},
     "task_get": {"enabled": false},
     "task_update": {"enabled": true},
-    "todo_write": {"enabled": false},
-    "skill": {"enabled": false},
-    "delegate": {"enabled": false}
+    "skill": {"enabled": false}
   }
 }`)
 	if err != nil {
@@ -45,12 +41,6 @@ func TestLoadConfigFlatToolAliases(t *testing.T) {
 	}
 	if !cfg.Tools.DSH.IsGrepEnabled() {
 		t.Fatal("grep should stay enabled (flat alias true)")
-	}
-	if cfg.Tools.DSH.IsJobsEnabled() {
-		t.Fatal("jobs group should be disabled when job_kill is false")
-	}
-	if cfg.Tools.DSH.IsGoalEnabled() {
-		t.Fatal("goal group should be disabled when create_goal is false")
 	}
 	if cfg.Tools.DSH.IsSessionQueryEnabled() {
 		t.Fatal("session query group should be disabled when session_search is false")
@@ -67,32 +57,19 @@ func TestLoadConfigFlatToolAliases(t *testing.T) {
 	if cfg.Tools.Task.Enabled {
 		t.Fatal("task tools should be disabled when task_get is false")
 	}
-	if cfg.Tools.Todo.Enabled {
-		t.Fatal("todo tool should be disabled when todo_write is false")
-	}
 	if cfg.Tools.SkillLoad.Enabled {
 		t.Fatal("skill tool should be disabled when skill is false")
-	}
-	if cfg.Tools.IsDelegateEnabled() {
-		t.Fatal("delegate should be disabled by flat alias")
 	}
 }
 
 // TestLoadConfigFlatToolAliasesAllTrue 确保扁平开关全为 true 时不会覆盖
-// 默认启用状态，也不会改变 delegate 的多 agent 自动注册契约。
+// 默认启用状态。
 func TestLoadConfigFlatToolAliasesAllTrue(t *testing.T) {
 	cfg, err := loadConfigForTest(t, `{
   "version": 2,
   "tools": {
     "glob": {"enabled": true},
     "grep": {"enabled": true},
-    "job_run": {"enabled": true},
-    "job_list": {"enabled": true},
-    "job_output": {"enabled": true},
-    "job_kill": {"enabled": true},
-    "create_goal": {"enabled": true},
-    "get_goal": {"enabled": true},
-    "update_goal": {"enabled": true},
     "session_search": {"enabled": true},
     "session_trace": {"enabled": true},
     "list_agents": {"enabled": true},
@@ -103,26 +80,19 @@ func TestLoadConfigFlatToolAliasesAllTrue(t *testing.T) {
     "read_mcp_resource": {"enabled": true},
     "task_get": {"enabled": true},
     "task_update": {"enabled": true},
-    "todo_write": {"enabled": true},
-    "skill": {"enabled": true},
-    "delegate": {"enabled": true}
+    "skill": {"enabled": true}
   }
 }`)
 	if err != nil {
 		t.Fatalf("LoadConfig() error = %v", err)
 	}
-
 	if !cfg.Tools.DSH.IsGlobEnabled() || !cfg.Tools.DSH.IsGrepEnabled() ||
-		!cfg.Tools.DSH.IsJobsEnabled() || !cfg.Tools.DSH.IsGoalEnabled() ||
-		!cfg.Tools.DSH.IsSessionQueryEnabled() || !cfg.Tools.DSH.IsSubagentControlEnabled() ||
-		!cfg.Tools.DSH.IsMCPResourcesEnabled() {
+		!cfg.Tools.DSH.IsGoalEnabled() || !cfg.Tools.DSH.IsSessionQueryEnabled() ||
+		!cfg.Tools.DSH.IsSubagentControlEnabled() || !cfg.Tools.DSH.IsMCPResourcesEnabled() {
 		t.Fatalf("DSH groups should stay enabled: %+v", cfg.Tools.DSH)
 	}
-	if !cfg.Tools.Task.Enabled || !cfg.Tools.Todo.Enabled || !cfg.Tools.SkillLoad.Enabled {
-		t.Fatalf("task/todo/skill should stay enabled: %+v", cfg.Tools)
-	}
-	if !cfg.Tools.IsDelegateEnabled() {
-		t.Fatal("delegate should stay enabled by default")
+	if !cfg.Tools.Task.Enabled || !cfg.Tools.SkillLoad.Enabled {
+		t.Fatalf("task/skill should stay enabled: %+v", cfg.Tools)
 	}
 }
 

@@ -9,7 +9,7 @@ Chagent 支持两类“不阻塞主回合”的异步执行：
 2. `exec{background:true}`：后台 shell / PTY 会话，立即返回 `sessionId`，
    用 `exec{action:"list"/"poll"/"read"/"write"/"kill"/"send-keys"}` 管理。
 
-两者完成后都会投递一次系统通知，**无需轮询**。旧的 `spawn`/`spawn_status`/`job_*` 工具已删除，
+两者完成后都会投递一次系统通知，**无需轮询**。旧委派与后台命令工具已删除，
 分别由上述两个入口吸收。
 
 ## Heartbeat（心跳）

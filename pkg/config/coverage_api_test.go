@@ -268,23 +268,23 @@ func TestCoverageDSHGroup(t *testing.T) {
 	if g.IsEnabled() {
 		t.Fatal("disabled DSH group reported enabled")
 	}
-	if g.IsJobsEnabled() || g.IsGoalEnabled() || g.IsFSSearchEnabled() ||
+	if g.IsGoalEnabled() || g.IsFSSearchEnabled() ||
 		g.IsMCPResourcesEnabled() || g.IsSessionQueryEnabled() || g.IsSubagentControlEnabled() {
 		t.Fatal("disabled group reported an enabled tool family")
 	}
 
 	truthy := true
 	g = DSHGroupConfig{Enabled: &truthy}
-	if !g.IsEnabled() || !g.IsJobsEnabled() {
+	if !g.IsEnabled() || !g.IsGoalEnabled() {
 		t.Fatal("enabled group/tool family not reported")
 	}
 	off := false
-	g.Jobs.Enabled = &off
-	if g.IsJobsEnabled() {
-		t.Fatal("explicitly disabled jobs family reported enabled")
+	g.Goal.Enabled = &off
+	if g.IsGoalEnabled() {
+		t.Fatal("explicitly disabled goal family reported enabled")
 	}
-	if !g.IsGoalEnabled() {
-		t.Fatal("goal family should stay enabled")
+	if !g.IsGlobEnabled() || !g.IsGrepEnabled() {
+		t.Fatal("other DSH families should stay enabled")
 	}
 	var nilTool DSHToolConfig
 	if !nilTool.isEnabled() {

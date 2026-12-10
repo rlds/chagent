@@ -77,7 +77,7 @@ type ExecResponse struct {
 	Error     string        `json:"error,omitempty"`
 	Sessions  []SessionInfo `json:"sessions,omitempty"`
 
-	// 后台会话读取/等待的附加元数据（读取上限与截断语义同旧 job_output）。
+	// 后台会话读取/等待的附加元数据（读取上限与截断语义）。
 	// TotalBytes 是本次读取消费掉的输出字节数。
 	TotalBytes int64 `json:"totalBytes,omitempty"`
 	// OutputTruncated 表示本次读取因 tail_lines/max_bytes 丢弃了部分内容。

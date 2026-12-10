@@ -24,7 +24,7 @@ const (
 // create/get/update/list 四个动作。
 //
 // 存储（<workspace>/state/goals/*.json）、状态机、错误码与原子写
-// 与旧的 create_goal/get_goal/update_goal 完全一致；旧的三工具类型
+// 与历史 goal 工具语义完全一致；
 // 仍保留并委托到本实现，以保证行为不漂移。
 type GoalTool struct {
 	manager *Manager
@@ -206,7 +206,7 @@ func (t *GoalTool) executeUpdate(args map[string]any) *toolshared.ToolResult {
 }
 
 // RegisterMerged 注册合并后的 `goal` 工具。它替代 Register 注册的
-// create_goal/get_goal/update_goal 三个旧工具；传入 nil 注册表或
+// goal 单工具；传入 nil 注册表或
 // nil manager 时不做任何操作（该工具组是可选的）。
 func RegisterMerged(r *tools.ToolRegistry, m *Manager) {
 	if r == nil || m == nil {

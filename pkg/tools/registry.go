@@ -567,7 +567,7 @@ func (r *ToolRegistry) List() []string {
 
 // Clone 创建注册表的独立副本，包含相同的工具条目（对每个 ToolEntry
 // 做浅拷贝）。它用于把父 agent 的工具快照交给子 agent，同时不共享同一个
-// 注册表——在克隆之后于父 agent 上注册的工具（例如 spawn、spawn_status）
+// 注册表——在克隆之后于父 agent 上注册的工具（例如动态 MCP 工具）
 // 对克隆副本不可见，从而避免子 agent 的递归创建。
 // 克隆中的版本计数器会重置为 0，因为它是一个新的独立注册表。
 func (r *ToolRegistry) Clone() *ToolRegistry {

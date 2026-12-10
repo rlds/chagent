@@ -651,12 +651,6 @@ type ToolConfig struct {
 	Enabled bool `json:"enabled" yaml:"-"`
 }
 
-type MessageToolsConfig struct {
-	ToolConfig `yaml:"-"`
-
-	MediaEnabled bool `json:"media_enabled" yaml:"-"`
-}
-
 type BraveConfig struct {
 	Enabled    bool          `json:"enabled"           yaml:"-"`
 	APIKeys    SecureStrings `json:"api_keys,omitzero" yaml:"api_keys,omitempty"`
@@ -1003,16 +997,11 @@ type ToolsConfig struct {
 	MCP          MCPConfig          `json:"mcp"               yaml:"-"`
 	AppendFile   ToolConfig         `json:"append_file"       yaml:"-"`
 	EditFile     ToolConfig         `json:"edit_file"         yaml:"-"`
-	ListDir      ToolConfig         `json:"list_dir"          yaml:"-"`
 	LoadImage    ToolConfig         `json:"load_image"        yaml:"-"`
-	Message      MessageToolsConfig `json:"message"           yaml:"-"`
 	ReadFile     ReadFileToolConfig `json:"read_file"         yaml:"-"`
 	SendFile     ToolConfig         `json:"send_file"         yaml:"-"`
-	Spawn        ToolConfig         `json:"spawn"             yaml:"-"`
-	SpawnStatus  ToolConfig         `json:"spawn_status"      yaml:"-"`
 	Subagent     ToolConfig         `json:"subagent"          yaml:"-"`
 	Task         ToolConfig         `json:"task"              yaml:"-"`
-	Todo         ToolConfig         `json:"todo"              yaml:"-"`
 	SkillLoad    ToolConfig         `json:"skill_load"        yaml:"-"`
 	WebFetch     ToolConfig         `json:"web_fetch"         yaml:"-"`
 	WriteFile    ToolConfig         `json:"write_file"        yaml:"-"`
@@ -1020,15 +1009,12 @@ type ToolsConfig struct {
 	Reaction ToolConfig `json:"reaction" yaml:"-"`
 	// AskUserQuestion 控制交互提问工具；默认关闭，只有显式 enabled=true 才注册。
 	AskUserQuestion AskUserQuestionConfig `json:"ask_user_question" yaml:"-"`
-	// DSH 是独立的 DSH 工具组（glob/grep、jobs、MCP 资源、
+	// DSH 是独立的 DSH 工具组（glob/grep、MCP 资源、
 	// 会话查询、子代理控制、持久化目标）。参见 dsh_tools_config.go。
 	DSH DSHGroupConfig `json:"dsh" yaml:"-"`
 	// FlatToolAliases 兼容外部界面按工具名输出的扁平开关。
 	// 标准配置仍使用上面的分组字段；加载时由 ApplyFlatToolAliases 归一化。
 	FlatToolAliases
-	// delegateDisabled 由扁平 tools.delegate.enabled=false 设置，
-	// 不复用 JSON 字段，避免改变多 agent 下 delegate 自动注册的默认行为。
-	delegateDisabled bool
 }
 
 // IsFilterSensitiveDataEnabled 在启用敏感数据过滤时返回 true
@@ -1527,24 +1513,14 @@ func (t *ToolsConfig) IsToolEnabled(name string) bool {
 		return t.AppendFile.Enabled
 	case "edit_file":
 		return t.EditFile.Enabled
-	case "list_dir":
-		return t.ListDir.Enabled
 	case "load_image":
 		return t.LoadImage.Enabled
-	case "message":
-		return t.Message.Enabled
 	case "read_file":
 		return t.ReadFile.Enabled
-	case "spawn":
-		return t.Spawn.Enabled
-	case "spawn_status":
-		return t.SpawnStatus.Enabled
 	case "subagent":
 		return t.Subagent.Enabled
 	case "task", "task_get", "task_update":
 		return t.Task.Enabled
-	case "todo", "todo_write":
-		return t.Todo.Enabled
 	case "skill", "skill_load", "skill_view":
 		return t.SkillLoad.Enabled
 	case "web_fetch":

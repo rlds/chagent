@@ -80,7 +80,6 @@ func TestAgentRegistry_ListSpawnableAgentsRespectsPermissions(t *testing.T) {
 		{ID: "child2"},
 		{ID: "restricted"},
 	})
-	cfg.Tools.Spawn.Enabled = true
 	cfg.Tools.Subagent.Enabled = true
 
 	al := NewAgentLoop(cfg, bus.NewMessageBus(), &mockRegistryProvider{})
@@ -165,7 +164,6 @@ Handle restricted work.
 	})
 	cfg.Tools.ReadFile.Enabled = true
 	cfg.Tools.WriteFile.Enabled = true
-	cfg.Tools.Spawn.Enabled = true
 	cfg.Tools.Subagent.Enabled = true
 
 	al := NewAgentLoop(cfg, bus.NewMessageBus(), &mockRegistryProvider{})
@@ -240,7 +238,6 @@ Investigate deeply.
 		{ID: "research", Workspace: researchWorkspace},
 	})
 	cfg.Tools.ReadFile.Enabled = true
-	cfg.Tools.Spawn.Enabled = true
 	cfg.Tools.Subagent.Enabled = true
 
 	al := NewAgentLoop(cfg, bus.NewMessageBus(), &mockRegistryProvider{})
@@ -310,7 +307,6 @@ Investigate deeply.
 		{ID: "research", Workspace: researchWorkspace},
 	})
 	cfg.Tools.ReadFile.Enabled = true
-	cfg.Tools.Spawn.Enabled = true
 	cfg.Tools.Subagent.Enabled = true
 
 	al := NewAgentLoop(cfg, bus.NewMessageBus(), &mockRegistryProvider{})
@@ -360,7 +356,6 @@ Generalist.
 		{ID: "main", Default: true, Workspace: mainWorkspace},
 	})
 	cfg.Tools.ReadFile.Enabled = true
-	cfg.Tools.Spawn.Enabled = true
 	cfg.Tools.Subagent.Enabled = true
 
 	al := NewAgentLoop(cfg, bus.NewMessageBus(), &mockRegistryProvider{})

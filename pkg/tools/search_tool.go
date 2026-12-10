@@ -15,7 +15,7 @@ import (
 const (
 	MaxRegexPatternLength = 200
 	// ToolSearchToolName 是合并后的隐藏工具发现工具名。
-	// 旧的 tool_search_tool_bm25 / tool_search_tool_regex 已由
+	// 旧的两种隐藏工具搜索入口已由
 	// ToolSearchModeBM25 / ToolSearchModeRegex 两个 mode 取代。
 	ToolSearchToolName = "tool_search"
 

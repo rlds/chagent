@@ -3,7 +3,6 @@ package integrationtools
 import (
 	"context"
 	"encoding/json"
-	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -17,7 +16,6 @@ type taskTestEnv struct {
 	manager *session.MemorySessionStore
 	get     *TaskGetTool
 	update  *TaskUpdateTool
-	todo    *TodoWriteTool
 	key     string
 	now     time.Time
 }
@@ -39,7 +37,6 @@ func newTaskTestEnv(t *testing.T, tweak func(*TaskToolOptions)) *taskTestEnv {
 	}
 	env.get = NewTaskGetTool(opts)
 	env.update = NewTaskUpdateTool(opts)
-	env.todo = NewTodoWriteTool(opts)
 	return env
 }
 
@@ -399,139 +396,6 @@ func TestTaskResumeBlockedRequiresHuman(t *testing.T) {
 	}
 }
 
-func TestTodoWriteReplace(t *testing.T) {
-	env := newTaskTestEnv(t, nil)
-	env.start(t)
-
-	result := env.todo.Execute(env.humanCtx(), map[string]any{
-		"todos": []any{
-			map[string]any{"content": "步骤一", "status": "completed"},
-			map[string]any{"content": "步骤二", "status": "in_progress"},
-			map[string]any{"content": "步骤三", "status": "pending"},
-		},
-	})
-	if result.IsError {
-		t.Fatalf("todo_write: %s", result.ForLLM)
-	}
-	const want = "任务清单已更新：1 项待处理，1 项进行中，1 项已完成。"
-	if strings.TrimSpace(result.ForLLM) != want {
-		t.Fatalf("todo_write result = %q, want %q", result.ForLLM, want)
-	}
-	if got := env.requireState(t); len(got.Todos) != 3 {
-		t.Fatalf("todos = %+v", got.Todos)
-	}
-
-	// Second call replaces the whole list.
-	result = env.todo.Execute(env.humanCtx(), map[string]any{
-		"todos": []any{
-			map[string]any{"content": "新步骤", "status": "pending"},
-		},
-	})
-	if result.IsError {
-		t.Fatalf("todo_write replace: %s", result.ForLLM)
-	}
-	if !strings.Contains(result.ForLLM, "1 项待处理，0 项进行中，0 项已完成") {
-		t.Fatalf("replace result = %q", result.ForLLM)
-	}
-	todos := env.requireState(t).Todos
-	if len(todos) != 1 || todos[0].Content != "新步骤" {
-		t.Fatalf("replaced todos = %+v", todos)
-	}
-}
-
-func TestTodoWriteDuplicateRejected(t *testing.T) {
-	env := newTaskTestEnv(t, nil)
-	env.start(t)
-
-	cases := [][]any{
-		{
-			map[string]any{"content": "重复", "status": "pending"},
-			map[string]any{"content": " 重复 ", "status": "completed"},
-		},
-		{
-			map[string]any{"content": "  ", "status": "pending"},
-		},
-		{
-			map[string]any{"content": "无效状态", "status": "done"},
-		},
-	}
-	for i, todos := range cases {
-		result := env.todo.Execute(env.humanCtx(), map[string]any{"todos": todos})
-		if !result.IsError {
-			t.Fatalf("case %d should be rejected", i)
-		}
-		if !strings.Contains(result.ForLLM, "无效待办") {
-			t.Fatalf("case %d error = %q", i, result.ForLLM)
-		}
-	}
-	if got := env.requireState(t); len(got.Todos) != 0 {
-		t.Fatalf("invalid todo_write must not change todos: %+v", got.Todos)
-	}
-}
-
-func TestTodoWriteParallelPolicy(t *testing.T) {
-	env := newTaskTestEnv(t, nil)
-	env.start(t)
-
-	parallel := []any{
-		map[string]any{"content": "并行一", "status": "in_progress"},
-		map[string]any{"content": "并行二", "status": "in_progress"},
-	}
-	result := env.todo.Execute(env.humanCtx(), map[string]any{"todos": parallel})
-	if !result.IsError || !strings.Contains(result.ForLLM, "最多只能有一个 in_progress（当前 2 个）") {
-		t.Fatalf("parallel rejection = %q", result.ForLLM)
-	}
-
-	allowedEnv := newTaskTestEnv(t, func(opts *TaskToolOptions) {
-		opts.AllowParallelInProgress = true
-	})
-	allowedEnv.start(t)
-	result = allowedEnv.todo.Execute(allowedEnv.humanCtx(), map[string]any{"todos": parallel})
-	if result.IsError {
-		t.Fatalf("parallel in_progress should be allowed: %s", result.ForLLM)
-	}
-	if got := allowedEnv.requireState(t); len(got.Todos) != 2 {
-		t.Fatalf("todos = %+v", got.Todos)
-	}
-}
-
-func TestTodoWriteNoState(t *testing.T) {
-	env := newTaskTestEnv(t, nil)
-	result := env.todo.Execute(env.humanCtx(), map[string]any{
-		"todos": []any{map[string]any{"content": "步骤", "status": "pending"}},
-	})
-	if !result.IsError || !strings.Contains(result.ForLLM, "请先调用 task_update start") {
-		t.Fatalf("todo_write without state = %q", result.ForLLM)
-	}
-
-	// Paused and blocked tasks can still update the todo list.
-	env.start(t)
-	if result := env.execUpdate(t, env.humanCtx(), map[string]any{"action": "pause"}); result.IsError {
-		t.Fatalf("pause: %s", result.ForLLM)
-	}
-	if result := env.todo.Execute(env.humanCtx(), map[string]any{
-		"todos": []any{map[string]any{"content": "暂停时更新", "status": "pending"}},
-	}); result.IsError {
-		t.Fatalf("todo_write on paused task: %s", result.ForLLM)
-	}
-
-	// Completed tasks reject todo changes.
-	if result := env.execUpdate(t, env.humanCtx(), map[string]any{"action": "resume"}); result.IsError {
-		t.Fatalf("resume before complete: %s", result.ForLLM)
-	}
-	if result := env.execUpdate(t, env.humanCtx(), map[string]any{
-		"action":   "complete",
-		"evidence": []any{"证据"},
-	}); result.IsError {
-		t.Fatalf("complete: %s", result.ForLLM)
-	}
-	if result := env.todo.Execute(env.humanCtx(), map[string]any{
-		"todos": []any{map[string]any{"content": "完成后更新", "status": "pending"}},
-	}); !result.IsError {
-		t.Fatal("todo_write on complete task should fail")
-	}
-}
-
 func TestTaskToolSessionOwnership(t *testing.T) {
 	env := newTaskTestEnv(t, nil)
 
@@ -540,7 +404,6 @@ func TestTaskToolSessionOwnership(t *testing.T) {
 	for name, result := range map[string]*ToolResult{
 		"task_get":    env.get.Execute(noSession, nil),
 		"task_update": env.update.Execute(noSession, map[string]any{"action": "pause"}),
-		"todo_write":  env.todo.Execute(noSession, map[string]any{"todos": []any{}}),
 	} {
 		if !result.IsError || !strings.Contains(result.ForLLM, "需要所属的 agent session") {
 			t.Fatalf("%s without session = %q", name, result.ForLLM)
@@ -598,7 +461,6 @@ func TestTaskStateStoreUnsupported(t *testing.T) {
 	opts := TaskToolOptions{Sessions: unsupportedSessionStore{}}
 	getTool := NewTaskGetTool(opts)
 	updateTool := NewTaskUpdateTool(opts)
-	todoTool := NewTodoWriteTool(opts)
 	ctx := WithToolSessionContext(context.Background(), "main", "s1", nil)
 
 	if result := getTool.Execute(ctx, nil); !result.IsError ||
@@ -608,10 +470,6 @@ func TestTaskStateStoreUnsupported(t *testing.T) {
 	if result := updateTool.Execute(ctx, map[string]any{"action": "start", "objective": "目标"}); !result.IsError ||
 		!strings.Contains(result.ForLLM, "不支持任务状态") {
 		t.Fatalf("task_update unsupported = %q", result.ForLLM)
-	}
-	if result := todoTool.Execute(ctx, map[string]any{"todos": []any{}}); !result.IsError ||
-		!strings.Contains(result.ForLLM, "不支持任务状态") {
-		t.Fatalf("todo_write unsupported = %q", result.ForLLM)
 	}
 
 	// A nil store is also unsupported, not a panic.
@@ -623,14 +481,14 @@ func TestTaskStateStoreUnsupported(t *testing.T) {
 func TestTaskToolDescriptionsAndSchemas(t *testing.T) {
 	env := newTaskTestEnv(t, nil)
 
-	if env.get.Name() != "task_get" || env.update.Name() != "task_update" || env.todo.Name() != "todo_write" {
-		t.Fatalf("tool names = %q, %q, %q", env.get.Name(), env.update.Name(), env.todo.Name())
+	if env.get.Name() != "task_get" || env.update.Name() != "task_update" {
+		t.Fatalf("tool names = %q, %q", env.get.Name(), env.update.Name())
 	}
 	if !strings.Contains(env.get.Description(), "任务状态") ||
 		!strings.Contains(env.update.Description(), "≥3 轮") ||
-		!strings.Contains(env.todo.Description(), "任务清单") {
-		t.Fatalf("descriptions are not the Chinese prompt text: %q | %q | %q",
-			env.get.Description(), env.update.Description(), env.todo.Description())
+		!strings.Contains(env.update.Description(), "任务清单") {
+		t.Fatalf("descriptions are not the expected Chinese text: %q | %q",
+			env.get.Description(), env.update.Description())
 	}
 
 	updateSchema := env.update.Parameters()
@@ -644,30 +502,15 @@ func TestTaskToolDescriptionsAndSchemas(t *testing.T) {
 	if len(enum) != 6 {
 		t.Fatalf("task_update action enum = %v", enum)
 	}
-	if !strings.Contains(env.update.Description(), "任务清单") {
-		t.Fatalf("task_update description should document todos: %q", env.update.Description())
+	todos, _ := properties["todos"].(map[string]any)
+	if todos == nil {
+		t.Fatal("task_update schema must expose todos")
 	}
-
-	todoSchema := env.todo.Parameters()
-	todoProperties, _ := todoSchema["properties"].(map[string]any)
-	todos, _ := todoProperties["todos"].(map[string]any)
 	items, _ := todos["items"].(map[string]any)
 	itemProperties, _ := items["properties"].(map[string]any)
 	status, _ := itemProperties["status"].(map[string]any)
 	statusEnum, _ := status["enum"].([]string)
 	if len(statusEnum) != 3 {
-		t.Fatalf("todo_write status enum = %v", statusEnum)
-	}
-	if _, ok := todoSchema["required"]; !ok {
-		t.Fatal("todo_write schema must require todos")
-	}
-
-	// task_update must expose the exact same todos contract as todo_write.
-	updateTodos, _ := properties["todos"].(map[string]any)
-	if updateTodos == nil {
-		t.Fatal("task_update schema must expose todos")
-	}
-	if !reflect.DeepEqual(updateTodos, todos) {
-		t.Fatalf("task_update todos schema differs from todo_write:\n%#v\n%#v", updateTodos, todos)
+		t.Fatalf("task_update todos status enum = %v", statusEnum)
 	}
 }

@@ -9,8 +9,7 @@ import (
 	"github.com/rlds/chagent/pkg/taskstate"
 )
 
-// todoEntry 描述一个待办清单写入口：旧 todo_write 或合并后的
-// task_update{todos}。两者必须共享同一套校验与持久化行为。
+// todoEntry 描述待办清单写入口（合并后仅 task_update{todos}）。
 type todoEntry struct {
 	name string
 	exec func(t *testing.T, env *taskTestEnv, args map[string]any) *ToolResult
@@ -18,12 +17,6 @@ type todoEntry struct {
 
 func todoEntries() []todoEntry {
 	return []todoEntry{
-		{
-			name: "todo_write",
-			exec: func(_ *testing.T, env *taskTestEnv, args map[string]any) *ToolResult {
-				return env.todo.Execute(env.humanCtx(), args)
-			},
-		},
 		{
 			name: "task_update_todos",
 			exec: func(t *testing.T, env *taskTestEnv, args map[string]any) *ToolResult {
@@ -44,8 +37,8 @@ func todoList(contentStatusPairs ...string) map[string]any {
 	return map[string]any{"todos": todos}
 }
 
-// TestTaskUpdateTodosParity covers the todo_write behaviours that
-// task_update{todos} must inherit: requiring a started task, replacing the
+// TestTaskUpdateTodosParity covers the merged todo-list behaviours that
+// task_update{todos} must provide: requiring a started task, replacing the
 // whole list, MarkProgress bookkeeping, and the ordinal summary text.
 func TestTaskUpdateTodosParity(t *testing.T) {
 	for _, entry := range todoEntries() {
@@ -109,7 +102,7 @@ func TestTaskUpdateTodosParity(t *testing.T) {
 	}
 }
 
-// TestTaskUpdateTodosPhaseRules locks the phase gate shared with todo_write:
+// TestTaskUpdateTodosPhaseRules locks the phase gate for todo updates:
 // active/paused/blocked are allowed, complete is rejected.
 func TestTaskUpdateTodosPhaseRules(t *testing.T) {
 	for _, entry := range todoEntries() {
@@ -163,7 +156,7 @@ func TestTaskUpdateTodosPhaseRules(t *testing.T) {
 	}
 }
 
-// TestTaskUpdateTodosParallelPolicy mirrors todo_write's parallel in_progress
+// TestTaskUpdateTodosParallelPolicy covers parallel in_progress
 // policy and the AllowParallelInProgress override.
 func TestTaskUpdateTodosParallelPolicy(t *testing.T) {
 	parallel := todoList("并行一", "in_progress", "并行二", "in_progress")
@@ -197,7 +190,7 @@ func TestTaskUpdateTodosParallelPolicy(t *testing.T) {
 }
 
 // TestTaskUpdateTodosValidation verifies task_update{todos} rejects malformed
-// lists exactly like todo_write and leaves persisted state untouched.
+// lists atomically and leaves persisted state untouched.
 func TestTaskUpdateTodosValidation(t *testing.T) {
 	cases := []struct {
 		name string
@@ -319,7 +312,7 @@ func TestTaskUpdateTodosSessionAndStore(t *testing.T) {
 }
 
 // TestTaskUpdateTodosUsesInjectedClock ensures the merged path honours the
-// TaskToolOptions.Now override (same as todo_write).
+// TaskToolOptions.Now override (shared with task_update).
 func TestTaskUpdateTodosUsesInjectedClock(t *testing.T) {
 	env := newTaskTestEnv(t, nil)
 	env.start(t)

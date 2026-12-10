@@ -16,9 +16,6 @@ func TestUnifiedDelegationRegistration(t *testing.T) {
 		{ID: "main", Default: true, Workspace: t.TempDir()},
 	})
 	cfg.Tools.Subagent.Enabled = true
-	// 旧开关即使显式启用，也不得再注册已删除的工具。
-	cfg.Tools.Spawn.Enabled = true
-	cfg.Tools.SpawnStatus.Enabled = true
 
 	al := NewAgentLoop(cfg, bus.NewMessageBus(), &mockRegistryProvider{})
 	defer al.Close()
@@ -43,15 +40,13 @@ func TestUnifiedDelegationRegistration(t *testing.T) {
 	}
 }
 
-// TestUnifiedDelegationRegistrationRequiresSubagentSwitch verifies the legacy
-// spawn/spawn_status switches no longer register any delegation tool on their
-// own: registration is decided solely by the subagent switch.
+// TestUnifiedDelegationRegistrationRequiresSubagentSwitch verifies registration
+// is decided solely by the subagent switch; removed legacy tools never return.
 func TestUnifiedDelegationRegistrationRequiresSubagentSwitch(t *testing.T) {
 	cfg := testCfg([]config.AgentConfig{
 		{ID: "main", Default: true, Workspace: t.TempDir()},
 	})
-	cfg.Tools.Spawn.Enabled = true
-	cfg.Tools.SpawnStatus.Enabled = true
+	cfg.Tools.Subagent.Enabled = false
 
 	al := NewAgentLoop(cfg, bus.NewMessageBus(), &mockRegistryProvider{})
 	defer al.Close()

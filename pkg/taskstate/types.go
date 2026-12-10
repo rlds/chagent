@@ -200,7 +200,7 @@ func (o ValidationOptions) maxRoundsLimit() int {
 }
 
 // Validate 使用默认选项校验状态（存储层允许多个进行中的待办；
-// todo_write 会施加更严格的产品规则）。
+// task_update{todos} 会施加更严格的产品规则）。
 func (s State) Validate() error {
 	return s.ValidateWith(ValidationOptions{AllowParallelInProgress: true})
 }

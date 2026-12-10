@@ -16,7 +16,7 @@ import (
 )
 
 // defaultGlobPattern 是 pattern 省略（或显式传 "*"）时使用的默认 glob 模式。
-// 当 path 指向目录时，该模式同时表示“列举目录下一级条目”（等价旧 list_dir）。
+// 当 path 指向目录时，该模式表示“列举目录下一级条目”。
 const defaultGlobPattern = "*"
 
 // GlobTool 查找路径匹配 glob 模式的文件。
@@ -64,7 +64,7 @@ func (t *GlobTool) Name() string { return ToolNameGlob }
 
 // Description 实现 toolshared.Tool。该描述面向模型，使用中文。
 func (t *GlobTool) Description() string {
-	return "查找工作区文件或列举目录。省略 pattern（或 \"*\"）且 path 是目录时，列举该目录一级条目（目录 `目录：`、文件 `文件：`，按名排序、含隐藏项，与旧 list_dir 等价）。其他 pattern 按 glob 递归查找并返回相对路径：支持 **、*、?、[...]、{a,b}；pattern 不含 / 时按文件名任意深度匹配；默认跳过 .git/.svn/node_modules 等，按修改时间新到旧排序。" +
+	return "查找工作区文件或列举目录。省略 pattern（或 \"*\"）且 path 是目录时，列举该目录一级条目（目录 `目录：`、文件 `文件：`，按名排序、含隐藏项，）。其他 pattern 按 glob 递归查找并返回相对路径：支持 **、*、?、[...]、{a,b}；pattern 不含 / 时按文件名任意深度匹配；默认跳过 .git/.svn/node_modules 等，按修改时间新到旧排序。" +
 		fmt.Sprintf("max_results 同时约束列举与搜索（默认 %d）。", t.maxResults())
 }
 
@@ -155,7 +155,7 @@ func (t *GlobTool) Execute(ctx context.Context, args map[string]any) *toolshared
 		return toolshared.ErrorResult(fmt.Sprintf("无法访问路径: %v", statErr))
 	}
 
-	// 目录列举模式：与旧 list_dir 等价。只有显式给出非 "*" 的 pattern
+	// 目录列举模式：只有显式给出非 "*" 的 pattern
 	// 才进入 glob 递归搜索，避免同一次调用同时表达两种语义。
 	if rootInfo.IsDir() && (!patternProvided || pattern == defaultGlobPattern) {
 		return t.listDirectory(rootAbs, maxResults)
@@ -230,7 +230,7 @@ func (t *GlobTool) Execute(ctx context.Context, args map[string]any) *toolshared
 	return toolshared.NewToolResult(strings.Join(lines, "\n") + truncateFooter(footer...))
 }
 
-// listDirectory 以旧 list_dir 的等价语义列举目录下一级条目：
+// listDirectory 列举目录下一级条目：
 // 目录以“目录：”前缀、文件以“文件：”前缀标记，按名称升序（os.ReadDir 顺序，
 // 包含隐藏条目）；超过 maxResults 时截断并追加页脚。
 func (t *GlobTool) listDirectory(rootAbs string, maxResults int) *toolshared.ToolResult {

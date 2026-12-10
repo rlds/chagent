@@ -16,7 +16,7 @@ const maxOutputBufferSize = 1 * 1024 * 1024 // 1MB
 
 const outputTruncateMarker = "\n... [output truncated, exceeded 1MB]\n"
 
-// exec 后台会话读取/等待的默认与硬上限。语义与已删除的 job_output 对齐：
+// exec 后台会话读取/等待的默认与硬上限：
 // 单次读取默认最多 64KiB，尾部读取最多 5000 行。
 const (
 	defaultExecReadMaxBytes = 64 << 10
@@ -346,7 +346,7 @@ func (s *ProcessSession) Read() string {
 }
 
 // ReadLimited 消费当前输出缓冲，并可选地只返回最后 tailLines 行与最多
-// maxBytes 字节（语义与旧 job_output 的 tail_lines/max_bytes 对齐）。
+// maxBytes 字节（tail_lines/max_bytes 语义）。
 // 返回消费掉的总字节数以及是否发生了截断（丢弃了部分已读取内容）。
 // tailLines <= 0 表示不用行数限制；maxBytes <= 0 表示不按字节限制。
 func (s *ProcessSession) ReadLimited(tailLines, maxBytes int) (output string, totalBytes int64, truncated bool) {
@@ -368,7 +368,7 @@ func (s *ProcessSession) ReadLimited(tailLines, maxBytes int) (output string, to
 		}
 		data = tail
 		if maxBytes > 0 && len(data) > maxBytes {
-			// 尾部读取保留最后 maxBytes 字节（与旧 job_output 一致）。
+			// 尾部读取保留最后 maxBytes 字节。
 			data = data[len(data)-maxBytes:]
 			truncated = true
 		}

@@ -75,8 +75,6 @@ func TestDefaultToolContract(t *testing.T) {
 func TestChessProjectionToolContract(t *testing.T) {
 	al := newContractAgent(t, func(cfg *config.Config) {
 		cfg.Tools.WebFetch.Enabled = false
-		cfg.Tools.Message.Enabled = false
-		cfg.Tools.SpawnStatus.Enabled = false
 	})
 	names := registeredToolNames(t, al)
 	if len(names) != 22 {

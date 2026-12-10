@@ -15,8 +15,8 @@
 `tools.dsh`（默认 8 个 + 按需 MCP resources）：`glob`/`grep`、
 `session_search`/`session_trace`、`list_agents`/`wait_agent`/`interrupt_agent`、`goal`，
 以及 MCP 连接后注册的 `list_mcp_resources`/`list_mcp_resource_templates`/`read_mcp_resource`。
-本轮合并后：后台 `job_*` 族并入 `exec`；`create_goal`/`get_goal`/`update_goal` 合并为 `goal`；
-`list_dir` 并入 `glob`；`todo_write` 并入 `task_update{todos}`；委派族统一为 `subagent`；
+本轮合并后：后台命令族并入 `exec`；目标工具合并为 `goal`；
+目录列举并入 `glob`；待办清单并入 `task_update{todos}`；委派族统一为 `subagent`；
 `message` 删除（自动回复 + `send_file`）。详见 [DSH 工具组](dsh-tools.zh.md)。
 以下差异矩阵保留为设计依据；§4 的 P0/P1 建议已落地，剩余不适用项见 dsh-tools §3。
 
@@ -42,14 +42,14 @@
 | 文件 | `read`、`read_image`、`write`、`edit` | `packages/fs/tool-fs` |
 | 文件搜索 | **`glob`、`grep`** | `packages/fs/tool-fs-search`；默认即启用，支持隐藏/忽略文件与 rg 语法 |
 | Shell | `bash`、`pwsh` | 一次性执行，含后台 job/沙箱升权语义 |
-| 后台 jobs | `job_output`、`job_list`、`job_kill` | `packages/jobs/tool-jobs`；长命令后台执行与输出读取（chagent 已并入 `exec`） |
+| 后台 jobs | `exec` 后台会话（list/read/kill） | `packages/jobs/tool-jobs`；长命令后台执行与输出读取（chagent 已并入 `exec`） |
 | 技能 | `skill` | 渐进披露，读取 SKILL.md（与 chagent 同名） |
-| 目标 | `get_goal`、`create_goal`、`update_goal` | durable goal + phase/blocked；goal-round driver 驱动续跑（chagent 合并为 `goal`） |
+| 目标 | `goal` | durable goal + phase/blocked；goal-round driver 驱动续跑（chagent 合并为 `goal`） |
 | 计划 | `exit_plan_mode` | plan 模式切换（工具目录不变） |
 | 子代理 | `subagent`、`subagent_fork`、`list_subagent_models` | base bundle 挂两次 subagent → fork 语义 |
 | 子代理控制 | `send_message`、`interrupt_agent`、`list_agents` | `subagent-control` |
 | 工作流 | `workflow` | JS 编排 fan-out subagent（需 Node PTC 运行时；chess 无需求，见 [必要性评估](workflow-assessment.zh.md)） |
-| 待办 | `todo_write` | 整表替换 + todos 投影 |
+| 待办 | `task_update{todos}` | 整表替换 + todos 投影 |
 | Web | `web_search`、`web_fetch` | 与 chagent 同名 |
 | 会话 | `working_directory` | session cwd（与 chagent 固定 workspace 契约冲突） |
 | MCP 资源 | **`list_mcp_resources`、`list_mcp_resource_templates`、`read_mcp_resource`** | `packages/mcp/mcp-resources`；base bundle 默认挂载 |
@@ -85,7 +85,7 @@ MCP 动态 `mcp_<server>_<tool>` 与 MCP resources 三件套（连接后注册�
 | 文件搜索 | **glob/grep（默认）** | `glob`/`grep`（DSH 工具组，默认启用） | ✅ 已集成 |
 | Shell | bash/pwsh（一次性/持久） | exec（一次性 + background/PTY 会话） | ✅ 后台命令由 `exec` 覆盖；`exec{pty:true}` 覆盖交互式场景 |
 | 后台 jobs | **job_list/output/kill（默认）** | `exec{action:list/read/poll/kill}` | ✅ 已合并进 `exec` |
-| 任务/待办 | todo_write + goal 工具 | task_update{todos} + goal | ✅ TaskState + durable goal；注意两层状态的使用边界 |
+| 任务/待办 | task_update{todos} + goal | task_update{todos} + goal | ✅ TaskState + durable goal；注意两层状态的使用边界 |
 | 子代理 | subagent/fork + list/interrupt/send/wait | subagent（async/agent_id）+ list/wait/interrupt | ⚠️ 缺运行中子代理消息 steer（`send_message`） |
 | 会话检索 | session-query（可选插件）：search/trace/event | `session_search`/`session_trace` | ✅ 已集成（不含 event surface） |
 | MCP | 工具 + **resources 三件套（默认）** | MCP tools + resources 三件套（MCP 连接后注册） | ✅ 已集成 |
@@ -96,8 +96,7 @@ MCP 动态 `mcp_<server>_<tool>` 与 MCP resources 三件套（连接后注册�
 | LSP/插件/代码执行/PTC/ralph/workflow | 若干 | 无 | ❌ 与 chess 单 agent 场景不匹配或依赖 DSH 运行时 |
 
 仅 chagent 有：`reaction`/`send_file`（pico 通道）、`task_*`、`goal`、`append_file`、
-`memory_*`、`json_query`（DSH 靠 bash/工具等价能力）。旧 `message`/`delegate`/`spawn_status`/
-`list_dir` 已删除或合并。
+`memory_*`、`json_query`（DSH 靠 bash/工具等价能力）。历史消息/委派/目录/后台命令工具已删除或合并。
 
 ## 4. 建议下一批集成（含对任务书约束的处理）
 
@@ -108,7 +107,7 @@ MCP 动态 `mcp_<server>_<tool>` 与 MCP resources 三件套（连接后注册�
 | 优先级 | 候选 | 理由/场景 | 工作量/依赖 | 验收标准 |
 |---|---|---|---|---|
 | **P0（需决策）** | **`grep`/`glob`（只读、workspace 沙箱、结果上限）** | 真实开发/排障高频；DSH 默认启用；可显著减少 read/exec 往返 | 中；标准库 Walk+regexp/glob 即可，无新依赖；**与任务书 §12「不新增 grep/glob」冲突** | 先由 Lead/用户决策是否突破；若做：默认关闭开关、路径边界/结果上限/超时、错误可诊断、测试覆盖 |
-| ~~P1~~ 已落地 | ~~后台 jobs（`job_list`/`job_output`/`job_kill`）~~ → `exec` 后台会话 | 长命令后台执行与输出读取 | 已完成（T-MERGE-02）：`exec{background:true}` + list/poll/read/kill | 后台全链路、SIGTERM 无孤儿、超长输出 spill、完成通知 |
+| ~~P1~~ 已落地 | ~~后台 jobs~~ → `exec` 后台会话 | 长命令后台执行与输出读取 | 已完成（T-MERGE-02）：`exec{background:true}` + list/poll/read/kill | 后台全链路、SIGTERM 无孤儿、超长输出 spill、完成通知 |
 | **P1** | **子代理控制面（`list_agents`/`interrupt_agent`/可选 `wait_agent`）** | 现有 spawn 无法查询/中断；多子任务编排依赖猜测 | 中：复用 subagent manager + 取消/状态查询 | 列举/中断/等待可用；取消不泄漏；会话隔离 |
 | **P1** | **MCP resources 三件套（`list_mcp_resources`/`list_mcp_resource_templates`/`read_mcp_resource`）** | 最新 MCP 协议核心能力；DSH 默认启用；文件/知识库类 MCP server 常暴露 resources | 中：Go SDK 已有 ListResources/ReadResource API；工具包装 + 大小限制 + artifact | resources 可列/读/模板展开；错误可诊断；与 `docs/reference/mcp-support.zh.md` 矩阵一致 |
 | **P2** | **会话检索（`session_search`/`session_trace`）** | 长任务复盘/自主排障；DSH 可选插件 | 低-中：只读 JSONL + 限行数/结果数 | 能按标记/轮次检索；结果带来源；不泄密 |

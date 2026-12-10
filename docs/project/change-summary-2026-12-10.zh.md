@@ -21,19 +21,10 @@ session_trace skill subagent task_get task_update wait_agent web_fetch write_fil
   启用后为第 24 项（chess 运行期 23）。问题/回答复用普通 assistant/user 消息，零协议改动。
 - 工具定义 token 实测约 **7.24k**（23 tools；契约门禁 ≤7,250；启用 ask 约 7,706 ≤7,750）。
 
-### 1.1 删除/合并（15 个旧工具名，不再注册）
+### 1.1 删除/合并
 
-| 旧工具 | 替代 |
-|---|---|
-| `spawn` | `subagent{async:true}` |
-| `spawn_status` | `list_agents` / `wait_agent` |
-| `delegate` | `subagent{agent_id}` |
-| `job_run` / `job_list` / `job_output` / `job_kill` | `exec{action:"run",background:true}` / `list` / `read` / `kill` |
-| `todo_write` | `task_update{todos:[...]}` |
-| `list_dir` | `glob{path}`（目录列举模式） |
-| `message` | 自动最终回复 + `send_file`（跨会话发送移除） |
-| `create_goal` / `get_goal` / `update_goal` | `goal{action:"create"/"get"/"update"/"list"}` |
-| `tool_search_tool_bm25` / `tool_search_tool_regex` | `tool_search{mode:"bm25"/"regex"}` |
+15 个旧工具（委派、后台 job、todo、list_dir、message、旧 goal、旧 tool_search）已合并/删除，
+不再注册；旧配置键已从配置结构移除，仅保留启动 WARN 兼容提示。
 
 ### 1.2 新增/强化
 
@@ -53,8 +44,8 @@ session_trace skill subagent task_get task_update wait_agent web_fetch write_fil
   （`pkg/config/deprecated_tool_keys.go`）。
 - 扁平开关归一化保留：`tools.glob`/`grep`、`task_get`/`task_update`、`session_search`/`trace`、
   `list_agents`/`wait_agent`/`interrupt_agent`、MCP resources 三键、旧 goal 三键等。
-- 已删除工具的旧键不再作为现行能力断言，但仍保留在工具键契约中供外部界面安全迁移
-  （`cmd/gen-tools-contract` 输出 `group_keys`/`flat_keys`）。
+- 已删除工具的旧配置字段/扁平别名已从配置结构与 `cmd/gen-tools-contract` 契约中移除；
+  旧 JSON 键由原始文本扫描安全忽略并在启动时 WARN（不再作为现行能力）。
 - 新增配置项（缺省可用、不新增必填键）：`tools.result_limits.max_tokens`、
   `tools.execute_timeout_seconds`、`tools.read_file.mode`、`tools.ask_user_question.enabled`；
   记忆域新增 `memory.inject_max_tokens` 与 `memory.maintenance.*`（enabled/idle_seconds/

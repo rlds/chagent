@@ -135,12 +135,8 @@ var autonomyProgressTools = map[string]struct{}{
 	"exec":        {},
 	"memory_edit": {},
 	"subagent":    {},
-	"spawn":       {},
 	"send_file":   {},
-	"create_goal": {},
-	"update_goal": {},
-	"add_fact":    {},
-	"patch":       {},
+	"goal":        {},
 }
 
 // turnMadeProgress 报告本回合是否执行过成功的变更类工具。

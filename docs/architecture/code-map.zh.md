@@ -185,7 +185,7 @@ docs/                    本文档集（只保留有效中文文档）
   `BlockedReason`；常量 `DefaultMaxRounds=20`、`MaxRoundsLimit=200`、
   `DefaultNoProgressRounds=3`、`DefaultBlockedThreshold=3`。
 - `pkg/taskstate/transitions.go`：状态机转换（active/paused/blocked/complete）。
-- 相关工具：`pkg/tools/integration/task_get.go`、`task_update.go`（`todos` 吸收旧 `todo_write`）；
+- 相关工具：`pkg/tools/integration/task_get.go`、`task_update.go`（`todos` 待办清单）；
   `pkg/agent/taskstate_context.go`、`pkg/agent/autonomy_runtime.go`。
 - 持久目标：`pkg/tools/dsh/goal/`（`goal` 工具，`state/goals/*.json`）。
 
@@ -209,9 +209,8 @@ docs/                    本文档集（只保留有效中文文档）
 - `pkg/tools/fs/`：`read_file`（lines/bytes 单实现）、`write_file`、`edit_file`
   （`mode=replace` 单文件替换 / `mode=patch` 多文件多 hunk 原子补丁，`patch.go`）、
   `append_file`、`load_image`、`send_file`、memory 写入护栏接线。
-- `pkg/tools/dsh/fssearch/`：`glob`（含目录列举）、`grep`。
-- `pkg/tools/dsh/goal/`：`goal`（create/get/update/list；旧 `create_goal`/`get_goal`/
-  `update_goal` 类型保留并委托）。
+- `pkg/tools/dsh/fssearch/`：`glob`、`grep`。
+- `pkg/tools/dsh/goal/`：`goal`（create/get/update/list）。
 - `pkg/tools/dsh/sessionquery/`：`session_search`、`session_trace`。
 - `pkg/tools/dsh/subagentctl/`：`list_agents`、`wait_agent`、`interrupt_agent`。
 - `pkg/tools/dsh/mcpresources/`：MCP resources 三件套。

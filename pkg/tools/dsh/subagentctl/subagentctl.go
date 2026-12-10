@@ -4,7 +4,7 @@
 // 这些工具只暴露共享 tools.SubagentManager 的真实能力：
 //
 //   - list_agents     读取调用会话可见任务的一致快照（按 channel/chat 限定作用域，
-//     规则与 spawn_status 相同）；
+//     规则与历史控制面一致）；
 //   - wait_agent      轮询 manager，直到某个任务结束或调用方的超时到期；
 //   - interrupt_agent 取消运行中任务的 task context。任务没有取消句柄时，
 //     它会返回明确的 "not interruptible" 错误，而不是假装任务已停止。
@@ -83,7 +83,7 @@ func metadataForMaintenance() toolshared.PromptMetadata {
 	}
 }
 
-// visibleTask 报告任务是否属于调用方的会话。规则与 spawn_status 一致：空的
+// visibleTask 报告任务是否属于调用方的会话：空的
 // 调用方上下文（直接的编程式调用）能看到全部内容；否则，在任务记录了 channel
 // 和 chat ID 时，两者都必须匹配。
 func visibleTask(ctx context.Context, task tools.SubagentTask) bool {
