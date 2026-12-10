@@ -103,6 +103,12 @@ func NewAgentInstance(
 	allowReadPaths := buildAllowReadPatterns(cfg)
 	allowWritePaths := compilePatterns(cfg.Tools.AllowWritePaths)
 	agentToolAllowlist := withMemoryCompanionTools(resolveAgentToolAllowlist(definition))
+	// T-INTERACT-01：启用 ask_user_question 且存在显式 AGENT.md 工具 allowlist 时，
+	// 把 ask_user_question 作为 companion 加入，避免被旧 allowlist 误挡。
+	agentToolAllowlist = withAskUserQuestionCompanion(
+		agentToolAllowlist,
+		cfg.Tools.IsToolEnabled(integrationtools.AskUserQuestionToolName),
+	)
 	agentMCPServerAllowlist := resolveAgentMCPServerAllowlist(definition)
 
 	toolsRegistry := tools.NewToolRegistry()
@@ -572,6 +578,24 @@ func compilePatterns(patterns []string) []*regexp.Regexp {
 		compiled = append(compiled, re)
 	}
 	return compiled
+}
+
+// withAskUserQuestionCompanion 在启用 ask_user_question 且存在显式工具
+// allowlist 时把该工具作为 companion 加入 allowlist，避免旧 AGENT.md
+// allowlist 把交互提问误挡。与 memory companion 一致：nil（未声明 tools）
+// 与显式空 allowlist（[]）都不追加，保持“全部允许/全部禁止”的原语义。
+func withAskUserQuestionCompanion(names []string, enabled bool) []string {
+	if !enabled || len(names) == 0 {
+		return names
+	}
+	target := integrationtools.AskUserQuestionToolName
+	out := append([]string(nil), names...)
+	for _, name := range out {
+		if strings.EqualFold(strings.TrimSpace(name), target) {
+			return out
+		}
+	}
+	return append(out, target)
 }
 
 func buildAllowReadPatterns(cfg *config.Config) []*regexp.Regexp {

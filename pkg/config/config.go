@@ -927,6 +927,57 @@ type ResultLimitConfig struct {
 	MaxTokens int `json:"max_tokens,omitempty"`
 }
 
+// AskUserQuestionConfig 配置 ask_user_question 交互提问工具。
+//
+// 该工具默认关闭：只有显式设置 tools.ask_user_question.enabled=true 时才注册，
+// 未启用时模型不可见、不会询问、也不会阻塞回合。TimeoutSeconds 与 MaxOptions
+// 的零值分别回退到 300 秒与 6 个选项。
+type AskUserQuestionConfig struct {
+	ToolConfig `                yaml:"-"`
+	// TimeoutSeconds 是等待用户回答的默认超时秒数；零值回退 300，上限 1800。
+	TimeoutSeconds int `json:"timeout_seconds,omitempty" yaml:"-"`
+	// MaxOptions 是 options 参数允许的最大选项数；零值回退 6，范围 [2, 6]。
+	MaxOptions int `json:"max_options,omitempty" yaml:"-"`
+}
+
+const (
+	// DefaultAskUserQuestionTimeoutSeconds 是未配置时的默认等待秒数。
+	DefaultAskUserQuestionTimeoutSeconds = 300
+	// MaxAskUserQuestionTimeoutSeconds 是等待用户回答的硬上限（30 分钟）。
+	MaxAskUserQuestionTimeoutSeconds = 1800
+	// DefaultAskUserQuestionMaxOptions 是选项数量的默认上限。
+	DefaultAskUserQuestionMaxOptions = 6
+	// MinAskUserQuestionOptions 是选项数量的下限（提供选项时至少 2 个）。
+	MinAskUserQuestionOptions = 2
+)
+
+// EffectiveTimeoutSeconds 返回生效的默认等待秒数：0 → 300，非正/超限回退并夹紧。
+func (c AskUserQuestionConfig) EffectiveTimeoutSeconds() int {
+	timeout := c.TimeoutSeconds
+	if timeout <= 0 {
+		return DefaultAskUserQuestionTimeoutSeconds
+	}
+	if timeout > MaxAskUserQuestionTimeoutSeconds {
+		return MaxAskUserQuestionTimeoutSeconds
+	}
+	return timeout
+}
+
+// EffectiveMaxOptions 返回生效的最大选项数：0 → 6，并夹紧到 [2, 6]。
+func (c AskUserQuestionConfig) EffectiveMaxOptions() int {
+	maxOptions := c.MaxOptions
+	if maxOptions <= 0 {
+		return DefaultAskUserQuestionMaxOptions
+	}
+	if maxOptions < MinAskUserQuestionOptions {
+		return MinAskUserQuestionOptions
+	}
+	if maxOptions > DefaultAskUserQuestionMaxOptions {
+		return DefaultAskUserQuestionMaxOptions
+	}
+	return maxOptions
+}
+
 type ToolsConfig struct {
 	AllowReadPaths  []string `json:"allow_read_paths"  yaml:"-"`
 	AllowWritePaths []string `json:"allow_write_paths" yaml:"-"`
@@ -964,6 +1015,8 @@ type ToolsConfig struct {
 	WriteFile    ToolConfig         `json:"write_file"        yaml:"-"`
 	// Reaction 控制消息表情回应工具；未配置时禁用（严格按配置列表启用工具）。
 	Reaction ToolConfig `json:"reaction" yaml:"-"`
+	// AskUserQuestion 控制交互提问工具；默认关闭，只有显式 enabled=true 才注册。
+	AskUserQuestion AskUserQuestionConfig `json:"ask_user_question" yaml:"-"`
 	// DSH 是独立的 DSH 工具组（glob/grep、jobs、MCP 资源、
 	// 会话查询、子代理控制、持久化目标）。参见 dsh_tools_config.go。
 	DSH DSHGroupConfig `json:"dsh" yaml:"-"`
@@ -1497,6 +1550,9 @@ func (t *ToolsConfig) IsToolEnabled(name string) bool {
 		return t.DSH.IsEnabled()
 	case "reaction":
 		return t.Reaction.Enabled
+	case "ask_user_question":
+		// 交互提问默认关闭：只有显式 enabled=true 才注册。
+		return t.AskUserQuestion.Enabled
 	default:
 		// 未在外部配置中显式声明的工具一律禁止，避免隐式启用。
 		return false

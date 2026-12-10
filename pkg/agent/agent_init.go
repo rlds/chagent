@@ -20,6 +20,7 @@ import (
 	"github.com/rlds/chagent/pkg/state"
 	"github.com/rlds/chagent/pkg/tools"
 	dshsubagentctl "github.com/rlds/chagent/pkg/tools/dsh/subagentctl"
+	integrationtools "github.com/rlds/chagent/pkg/tools/integration"
 )
 
 func NewAgentLoop(
@@ -158,6 +159,18 @@ func registerSharedTools(
 				return err
 			})
 			agent.Tools.Register(reactionTool)
+		}
+
+		// T-INTERACT-01：交互提问默认关闭，只有显式 enabled:true 才注册
+		// （模型不可见、不会询问、不会阻塞）。等待逻辑由 AgentLoop 的
+		// question broker 承载，问题走既有 outbound 路径。
+		if cfg.Tools.IsToolEnabled(integrationtools.AskUserQuestionToolName) {
+			askTool := integrationtools.NewAskUserQuestionTool(integrationtools.AskUserQuestionOptions{
+				DefaultTimeoutSeconds: cfg.Tools.AskUserQuestion.EffectiveTimeoutSeconds(),
+				MaxOptions:            cfg.Tools.AskUserQuestion.EffectiveMaxOptions(),
+			})
+			askTool.SetAskFunc(al.askUserQuestion)
+			agent.Tools.Register(askTool)
 		}
 
 		// 发送文件工具（通过 MediaStore 发送出站媒体 —— store 之后由 SetMediaStore 注入）
