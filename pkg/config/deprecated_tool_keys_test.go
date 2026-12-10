@@ -14,6 +14,7 @@ func TestRemovedToolConfigWarnings(t *testing.T) {
 	    "delegate": {"enabled": false},
 	    "message": {"enabled": true, "media_enabled": true},
 	    "todo": {"enabled": true},
+	    "cron": {"enabled": true},
 	    "todo_write": {"enabled": true},
 	    "list_dir": {"enabled": true},
 	    "create_goal": {"enabled": true},
@@ -31,6 +32,7 @@ func TestRemovedToolConfigWarnings(t *testing.T) {
 	got := RemovedToolConfigWarnings(raw)
 	want := []string{
 		"tools.create_goal",
+		"tools.cron",
 		"tools.delegate",
 		"tools.get_goal",
 		"tools.job_kill",

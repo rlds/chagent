@@ -19,6 +19,7 @@ var removedToolConfigReplacements = map[string]string{
 	"tools.todo_write":              "task_update{todos}",
 	"tools.list_dir":                "glob{path}",
 	"tools.create_goal":             "goal{action:create}",
+	"tools.cron":                    "Server 定时任务（chagent 不提供 cron 工具）",
 	"tools.get_goal":                "goal{action:get}",
 	"tools.update_goal":             "goal{action:update}",
 	"tools.tool_search_tool_bm25":   "tool_search{mode:bm25}",

@@ -814,7 +814,9 @@ func (t *SubagentTool) executeAsync(
 				status = SubagentStatusFailed
 			}
 		}
-		if taskCtx.Err() != nil {
+		// 父回合结束后 taskCtx 也可能被取消；后台任务已完成时保留 completed，
+		// 仅把“取消导致的失败/无结果”标记为 canceled。
+		if taskCtx.Err() != nil && (result == nil || result.IsError) {
 			status = SubagentStatusCanceled
 			if summary == "" {
 				summary = "任务已取消：" + taskCtx.Err().Error()
