@@ -97,6 +97,17 @@ func NewAgentLoop(
 	// 向所有 agent 注册共享工具（此时 al 已创建完成）
 	registerSharedTools(al, cfg, msgBus, registry, provider)
 
+	// T-MEM-06/T-FLOW-02：把 MemoryStore 的确定性索引重建接入非阻断维护调度器。
+	// 维护只在空闲/低优先级执行，capture 为 O_APPEND 快路径，不阻塞回合。
+	if defaultAgent := registry.GetDefaultAgent(); defaultAgent != nil && defaultAgent.MemoryStore != nil {
+		store := defaultAgent.MemoryStore
+		rebuild := func(context.Context, MaintenanceJob) error { return store.RebuildIndexNow() }
+		al.RegisterMemoryMaintenanceExecutor(MaintenanceJobIndexRebuild, rebuild)
+		// consolidate 冷通道默认使用确定性索引重建（无 LLM 成本），
+		// 后续可替换为单次有界 LLM 生成（接口已预留）。
+		al.RegisterMemoryMaintenanceExecutor(MaintenanceJobConsolidate, rebuild)
+	}
+
 	return al
 }
 

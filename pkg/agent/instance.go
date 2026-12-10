@@ -73,6 +73,9 @@ type AgentInstance struct {
 	// 实例。这让每个回退模型都能使用自己在 model_list 中的 api_base 和 api_key，
 	// 而不是继承主模型的 provider 配置。
 	CandidateProviders map[string]providers.LLMProvider
+
+	// MemoryStore 是该 agent 的长期记忆存储（运行期维护/索引重建使用）。
+	MemoryStore *MemoryStore
 }
 
 // NewAgentInstance 根据配置创建 agent 实例。
@@ -313,6 +316,9 @@ func NewAgentInstance(
 		contextWindow = maxTokens * 4
 	}
 
+	// T-MEM-04：记忆注入预算自适应 min(配置上限, 8%×有效窗口)，缺省上限 4096 token。
+	contextBuilder.WithMemoryContextBudget(contextWindow, maxTokens, 0)
+
 	var thinkingLevelStr string
 	if modelCfgErr == nil && modelCfg != nil {
 		thinkingLevelStr = modelCfg.ThinkingLevel
@@ -423,6 +429,7 @@ func NewAgentInstance(
 		LightCandidates:           lightCandidates,
 		LightProvider:             lightProvider,
 		CandidateProviders:        candidateProviders,
+		MemoryStore:               memoryStore,
 	}
 }
 
