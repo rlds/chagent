@@ -89,7 +89,7 @@ func pathToolPolicyPrompt(allowedTools []string, includeToolUse, askUserQuestion
 		var toolLines []string
 		if toolAllowed(allowedTools, "read_file", "glob", "grep") {
 			toolLines = append(toolLines, "- read_file 按 mode 分页（lines→start_line/max_lines，bytes→offset/length），不要用 exec+cat/awk/sed 读取；找文件/列目录用 glob，搜内容用 grep，不要用 shell 的 find/grep。")
-			toolLines = append(toolLines, "- 写文件前先读取现有内容；优先 edit_file 增量修改，必要时 write_file 覆盖；不要改动与任务无关的内容。")
+			toolLines = append(toolLines, "- 写文件前先读取现有内容；优先 edit_file 增量修改，必要时 write_file 覆盖；多文件/多处修改用 edit_file{mode:\"patch\"} 一次提交，不要改动与任务无关的内容。")
 		}
 		if toolAllowed(allowedTools, "exec") {
 			toolLines = append(toolLines, "- 需要执行操作时必须调用工具；没有工具结果不得声称已完成。")

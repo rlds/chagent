@@ -17,7 +17,7 @@ Server，chagent 不再注册本地 `cron` 工具。
 |---|---|---|
 | 文件 | `read_file` | 单实现、单一工具：`mode=lines` 输出 `行号\|内容`（`start_line`/`max_lines` 分页）；`mode=bytes` 输出原始字节（`offset`/`length` 分页）。`mode` 省略时用配置默认值（当前 `bytes`）。单次读取上限由 `tools.read_file.max_read_file_size`（默认 64 KiB）与结果限长层共同约束。 |
 | 文件 | `write_file` | 写文件；覆盖已存在文件需 `overwrite=true`。 |
-| 文件 | `edit_file` | 精确替换文本（`old_text`→`new_text`）。 |
+| 文件 | `edit_file` | 编辑文件：`mode=replace`（默认）精确替换 `old_text`→`new_text`；`mode=patch` 用一份 `*** Begin Patch / Update File / Add File / Delete File / End Patch` 文本补丁一次修改多文件/多 hunk，路径护栏、memory 路径拒绝、写入失败整份回滚。 |
 | 文件 | `append_file` | 追加内容到文件末尾。 |
 | 文件搜索 | `glob` | 查找工作区文件**并吸收旧 `list_dir`**：`path` 为目录且省略/`*` pattern 时列举该目录一级条目；其他 pattern 按 glob 递归查找（`**`、`*`、`?`、`[...]`、`{a,b}`）。`max_results` 默认 100。 |
 | 文件搜索 | `grep` | 按 Go 正则搜索文件内容，返回 `path:line: 文本`；支持 `ignore_case`/`fixed_strings`/`include`；最多 250 条命中，跳过 `.git`/`node_modules`/二进制/大于 1 MiB 文件。 |
@@ -233,7 +233,7 @@ approval 60000ms）。`hooks.enabled` 默认 true，但没有定义 hook 时无�
 消息、Web、MCP tools/resources；定时任务由 Server 负责，chagent 不再提供本地 cron。仍可评估的缺口：
 
 - 子代理消息 steer（DSH `send_message`）：当前只有 list/wait/interrupt，没有向运行中子代理追加消息的能力；
-- 结构化 patch 编辑器（DSH `str_replace_editor`）：`edit_file` 已覆盖常规替换；`edit_file{mode:"patch"}` 仍是可选项（T-AUTO-04）；
+- 结构化 patch 编辑器（DSH `str_replace_editor`）：已由 `edit_file{mode:"patch"}` 覆盖（多文件/多 hunk、原子回滚、token 更省）；
 - 持久 PTY shell：`exec{pty:true}` + 后台会话已覆盖多数长任务场景。
 
 上述候选需单独评估，不属于当前默认工具缺口。

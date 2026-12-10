@@ -979,6 +979,8 @@ func (t *WriteFileTool) Execute(ctx context.Context, args map[string]any) *ToolR
 type fileSystem interface {
 	ReadFile(path string) ([]byte, error)
 	WriteFile(path string, data []byte) error
+	// RemoveFile 删除文件；新增它是为了 edit_file{mode:"patch"} 的多文件原子应用。
+	RemoveFile(path string) error
 	ReadDir(path string) ([]os.DirEntry, error)
 	Open(path string) (fs.File, error)
 }
@@ -1008,6 +1010,19 @@ func (h *hostFs) WriteFile(path string, data []byte) error {
 	// 使用统一的原子写入工具并显式 sync，以保证闪存存储的可靠性。
 	// 使用 0o600（仅属主可读写）作为安全的默认权限。
 	return fileutil.WriteFileAtomic(path, data, 0o600)
+}
+
+func (h *hostFs) RemoveFile(path string) error {
+	if err := os.Remove(path); err != nil {
+		if os.IsNotExist(err) {
+			return fmt.Errorf("删除文件失败：文件不存在：%w", err)
+		}
+		if os.IsPermission(err) {
+			return fmt.Errorf("删除文件失败：拒绝访问：%w", err)
+		}
+		return fmt.Errorf("删除文件失败：%w", err)
+	}
+	return nil
 }
 
 func (h *hostFs) Open(path string) (fs.File, error) {
@@ -1070,6 +1085,21 @@ func (r *sandboxFs) ReadFile(path string) ([]byte, error) {
 		return nil
 	})
 	return content, err
+}
+
+func (r *sandboxFs) RemoveFile(path string) error {
+	return r.execute(path, func(root *os.Root, relPath string) error {
+		if err := root.Remove(relPath); err != nil {
+			if os.IsNotExist(err) {
+				return fmt.Errorf("删除文件失败：文件不存在：%w", err)
+			}
+			if os.IsPermission(err) || strings.Contains(err.Error(), "escapes from parent") {
+				return fmt.Errorf("删除文件失败：拒绝访问：%w", err)
+			}
+			return fmt.Errorf("删除文件失败：%w", err)
+		}
+		return nil
+	})
 }
 
 func (r *sandboxFs) WriteFile(path string, data []byte) error {
@@ -1182,6 +1212,13 @@ func (w *whitelistFs) WriteFile(path string, data []byte) error {
 		return w.host.WriteFile(path, data)
 	}
 	return w.sandbox.WriteFile(path, data)
+}
+
+func (w *whitelistFs) RemoveFile(path string) error {
+	if w.matches(path) {
+		return w.host.RemoveFile(path)
+	}
+	return w.sandbox.RemoveFile(path)
 }
 
 func (w *whitelistFs) ReadDir(path string) ([]os.DirEntry, error) {

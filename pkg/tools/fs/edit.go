@@ -30,31 +30,85 @@ func (t *EditFileTool) Name() string {
 }
 
 func (t *EditFileTool) Description() string {
-	return "编辑文件，把 old_text 替换为 new_text。old_text 必须与文件中的内容完全一致。遵循标准 JSON 转义：\\n 表示换行，\\\\n 表示字面量反斜杠加 n。"
+	return "编辑文件。mode=replace（默认）old_text→new_text；mode=patch 多文件/多 hunk（格式见 patch）。JSON 转义：\\n 换行、\\\\n 字面量反斜杠+n。"
 }
 
 func (t *EditFileTool) Parameters() map[string]any {
 	return map[string]any{
 		"type": "object",
 		"properties": map[string]any{
+			"mode": map[string]any{
+				"type":        "string",
+				"description": "replace（默认）或 patch。",
+				"enum":        []string{"replace", "patch"},
+				"default":     "replace",
+			},
 			"path": map[string]any{
 				"type":        "string",
-				"description": "要编辑的文件路径",
+				"description": "replace：路径。",
 			},
 			"old_text": map[string]any{
 				"type":        "string",
-				"description": "要查找并替换的精确文本。遵循标准 JSON 转义：\\n 表示换行，\\\\n 表示字面量反斜杠加 n。",
+				"description": "replace：旧文本（须完全一致）。",
 			},
 			"new_text": map[string]any{
 				"type":        "string",
-				"description": "替换后的文本。遵循标准 JSON 转义：\\n 表示换行，\\\\n 表示字面量反斜杠加 n。",
+				"description": "replace：新文本。",
+			},
+			"patch": map[string]any{
+				"type":        "string",
+				"description": "patch：Begin/Update/Add/Delete/End Patch；行首空格=上下文、-=删、+=增，@@ 分 hunk。",
 			},
 		},
-		"required": []string{"path", "old_text", "new_text"},
+		// 两种模式二选一；顶层不强制 required，由执行期给出精确错误。
+		"anyOf": []any{
+			map[string]any{"required": []string{"path", "old_text", "new_text"}},
+			map[string]any{"required": []string{"patch"}},
+		},
 	}
 }
 
 func (t *EditFileTool) Execute(ctx context.Context, args map[string]any) *ToolResult {
+	mode := "replace"
+	if raw, exists := args["mode"]; exists && raw != nil {
+		value, ok := raw.(string)
+		if !ok {
+			return ErrorResult("mode 参数必须是字符串（replace 或 patch）")
+		}
+		mode = strings.ToLower(strings.TrimSpace(value))
+		if mode == "" {
+			mode = "replace"
+		}
+	}
+	switch mode {
+	case "replace":
+		return t.executeReplace(ctx, args)
+	case "patch":
+		return t.executePatch(args)
+	default:
+		return ErrorResult("mode 参数必须是 replace 或 patch")
+	}
+}
+
+// executePatch 执行多文件/多 hunk 文本补丁（T-AUTO-04）。
+func (t *EditFileTool) executePatch(args map[string]any) *ToolResult {
+	raw, ok := args["patch"].(string)
+	if !ok || strings.TrimSpace(raw) == "" {
+		return ErrorResult("patch 模式需要非空 patch 参数")
+	}
+	ops, err := parseApplyPatch(raw)
+	if err != nil {
+		return ErrorResult(err.Error())
+	}
+	results, err := applyPatchOps(t.fs, t.workspace, ops)
+	if err != nil {
+		return ErrorResult(err.Error())
+	}
+	return patchResult(results)
+}
+
+// executeReplace 是既有的单文件替换路径（mode 缺省/replace）。
+func (t *EditFileTool) executeReplace(ctx context.Context, args map[string]any) *ToolResult {
 	path, ok := args["path"].(string)
 	if !ok {
 		return ErrorResult("path 参数必填")

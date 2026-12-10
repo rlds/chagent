@@ -68,7 +68,15 @@ session_trace skill subagent task_get task_update wait_agent web_fetch write_fil
   完整内容落 `<workspace>/.chagent/spill/` 并给出可回读路径。
 - **首方工具字节上限**仍生效：`read_file` 64 KiB、`exec` 输出缓冲 1 MiB、MCP 内联文本 16 KiB。
 - **执行超时**：工具层默认 300s（`tools.execute_timeout_seconds`，0=内核默认）；工具自身更短超时生效。
-- 工具定义 token 7191（≤7250 契约门禁）；固定开销实测 11211（≤11400 门禁）。
+- 工具定义 token 约 7,23x（≤7,250 契约门禁；启用 ask ≈7,706 ≤7,750）；固定开销实测 11211（≤11400 门禁）。
+
+## 3.1 多文件补丁（T-AUTO-04）
+
+- `edit_file{mode:"patch"}`：一次调用多文件/多 hunk；格式与 DSH apply_patch 同构
+  （`*** Begin Patch`/`Update File`/`Add File`/`Delete File`/`End Patch`，行首 ` `/`-`/`+`，`@@` 分隔）。
+- 所有文件先在内存应用并校验，再按顺序写入；任一写入失败回滚已写文件；old 行不匹配/重复匹配、
+  Add 已存在、同一文件多次操作均整份拒绝。memory 路径必须走 `memory_edit`（patch 模式拒绝）。
+- 默认 `mode=replace` 行为不变；多文件场景相比多次 replace 调用 token 更省（单测对比 102 vs 118 tokens）。
 
 ## 4. 记忆域落地对齐
 

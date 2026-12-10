@@ -147,8 +147,8 @@ func TestAskUserQuestionOptInContract(t *testing.T) {
 		t.Fatalf("enabled tool count = %d (%v), want 24", len(names), names)
 	}
 	tokens := tokenizer.EstimateToolDefsTokens(on.registry.GetDefaultAgent().Tools.ToProviderDefs())
-	if tokens > 7700 {
-		t.Fatalf("enabled tool definition tokens = %d, want <= 7700", tokens)
+	if tokens > 7750 {
+		t.Fatalf("enabled tool definition tokens = %d, want <= 7750", tokens)
 	}
 }
 
