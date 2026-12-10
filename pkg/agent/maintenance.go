@@ -882,6 +882,14 @@ func (al *AgentLoop) refreshMemoryMaintenance() {
 			ActiveTurns: func() int { return al.activeSessionCount() },
 		})
 		next.RegisterExecutor(MaintenanceJobCapture, capture.Executor())
+		// reload 可能切换 workspace/registry：按新 registry 的 MemoryStore 重新注入
+		// 确定性索引重建执行器（capture 之外的两类作业），避免换 workspace 后无执行器。
+		if agent := al.GetRegistry().GetDefaultAgent(); agent != nil && agent.MemoryStore != nil {
+			store := agent.MemoryStore
+			rebuild := func(context.Context, MaintenanceJob) error { return store.RebuildIndexNow() }
+			next.RegisterExecutor(MaintenanceJobIndexRebuild, rebuild)
+			next.RegisterExecutor(MaintenanceJobConsolidate, rebuild)
+		}
 	}
 
 	if next != nil {
