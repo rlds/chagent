@@ -123,15 +123,27 @@ func isOverContextBudget(
 	toolDefs []providers.ToolDefinition,
 	maxTokens int,
 ) bool {
-	msgTokens := 0
+	return estimateFullRequestTokens(messages, toolDefs, maxTokens) > contextWindow
+}
+
+// estimateMessagesTokens 汇总一组消息的 token 估算。
+func estimateMessagesTokens(messages []providers.Message) int {
+	total := 0
 	for _, m := range messages {
-		msgTokens += EstimateMessageTokens(m)
+		total += EstimateMessageTokens(m)
 	}
+	return total
+}
 
-	toolTokens := EstimateToolDefsTokens(toolDefs)
-	total := msgTokens + toolTokens + maxTokens
-
-	return total > contextWindow
+// estimateFullRequestTokens 估算一次完整 LLM 请求的输入开销：
+// 消息 + 工具定义 + 输出预留（max_tokens）。
+// 请求预算检查与强压判断共用该函数，避免“按消息算够、按请求算超”的口径漂移。
+func estimateFullRequestTokens(
+	messages []providers.Message,
+	toolDefs []providers.ToolDefinition,
+	maxTokens int,
+) int {
+	return estimateMessagesTokens(messages) + EstimateToolDefsTokens(toolDefs) + maxTokens
 }
 
 // trimHistoryToFitContextWindow 从逐步更新的历史切片重建提示词，

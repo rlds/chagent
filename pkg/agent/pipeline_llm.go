@@ -126,6 +126,10 @@ func (p *Pipeline) CallLLM(
 		}
 	}
 
+	// 回合内主动预算：每次请求前检查消息+工具定义+输出预留；超预算时先对工具结果做
+	// 确定性裁剪（仅内存视图，spill 保留完整输出），仍超再走既有强压逻辑。
+	p.enforceRequestBudget(ctx, ts, exec, iteration, maxMediaSize)
+
 	al.emitEvent(
 		runtimeevents.KindAgentLLMRequest,
 		ts.eventMeta("runTurn", "turn.llm.request"),
@@ -368,9 +372,10 @@ func (p *Pipeline) CallLLM(
 			}
 
 			if compactErr := p.ContextManager.Compact(ctx, &CompactRequest{
-				SessionKey: ts.sessionKey,
-				Reason:     ContextCompressReasonRetry,
-				Budget:     ts.agent.ContextWindow,
+				SessionKey:     ts.sessionKey,
+				Reason:         ContextCompressReasonRetry,
+				Budget:         ts.agent.ContextWindow,
+				OverheadTokens: p.requestFixedOverheadTokens(exec),
 			}); compactErr != nil {
 				logger.WarnCF("agent", "Context overflow compact failed", map[string]any{
 					"session_key": ts.sessionKey,
@@ -710,6 +715,196 @@ func (p *Pipeline) CallLLM(
 	}
 
 	return ControlToolLoop, nil
+}
+
+// enforceRequestBudget 在每次 LLM 调用前执行“请求预算检查 + 工具结果裁剪”。
+//
+// 顺序与契约：
+//  1. 估算完整请求（messages + toolDefs + max_tokens）。未超窗口直接返回，保持默认行为。
+//  2. 超窗口时用 PruneToolResultsWithSpill 裁剪工具结果中段（保留头尾 + spill 定位符）。
+//     裁剪只改写内存请求视图（exec.messages/exec.callMessages），绝不改写已持久化的会话历史；
+//     已带裁剪标记的内容会被跳过，因此重复执行是幂等的。
+//  3. 裁剪后仍超预算，继续走既有强压逻辑（ContextManager.Compact），每回合最多一次；
+//     强压会保护当前回合已持久化的尾部，并重建提示词。后续迭代仍会做幂等裁剪，
+//     但不会每迭代重复丢弃历史。
+//
+// 若最终仍无法在保护当前回合的前提下回到预算内，只记录警告并继续调用 provider：
+// 是否中止由既有的 provider 错误/重试路径决定，这里不改变默认失败语义。
+func (p *Pipeline) enforceRequestBudget(
+	ctx context.Context,
+	ts *turnState,
+	exec *turnExecution,
+	iteration int,
+	maxMediaSize int,
+) {
+	if p == nil || ts == nil || ts.agent == nil || exec == nil || p.ContextManager == nil {
+		return
+	}
+	if ts.opts.NoHistory {
+		return
+	}
+	if !isOverContextBudget(
+		ts.agent.ContextWindow, exec.callMessages, exec.providerToolDefs, ts.agent.MaxTokens) {
+		return
+	}
+
+	spill := NewSpillStore(ts.agent.Workspace)
+	prunedCall, prunedCount, savedChars, spilledCount := PruneToolResultsWithSpill(
+		exec.callMessages, DefaultToolResultPruneConfig(), spill, ts.sessionKey)
+	if prunedCount > 0 {
+		exec.callMessages = prunedCall
+		if exec.gracefulTerminal && len(prunedCall) > 0 {
+			// 优雅终止提示是临时追加的消息，不应写回长期消息视图。
+			exec.messages = append([]providers.Message(nil), prunedCall[:len(prunedCall)-1]...)
+		} else {
+			exec.messages = prunedCall
+		}
+		logger.WarnCF("agent", "Pruned tool results to fit request budget", map[string]any{
+			"agent_id":     ts.agent.ID,
+			"session_key":  ts.sessionKey,
+			"iteration":    iteration,
+			"pruned_msgs":  prunedCount,
+			"saved_chars":  savedChars,
+			"spilled_msgs": spilledCount,
+		})
+	}
+	if !isOverContextBudget(
+		ts.agent.ContextWindow, exec.callMessages, exec.providerToolDefs, ts.agent.MaxTokens) {
+		return
+	}
+
+	// 首次请求前的主动压缩已由 SetupTurn 负责；这里只处理回合内后续迭代，
+	// 且每回合最多强压一次，避免工具结果增长时反复丢弃完整回合。
+	if iteration <= 1 {
+		return
+	}
+	if exec.requestBudgetCompacted {
+		logger.WarnCF("agent", "Request still over context budget after tool-result pruning", map[string]any{
+			"agent_id":       ts.agent.ID,
+			"session_key":    ts.sessionKey,
+			"iteration":      iteration,
+			"context_window": ts.agent.ContextWindow,
+			"max_tokens":     ts.agent.MaxTokens,
+		})
+		return
+	}
+	exec.requestBudgetCompacted = true
+	if !p.compressAndRebuildRequest(ctx, ts, exec, maxMediaSize) {
+		logger.WarnCF("agent", "Request still over context budget after forced compression", map[string]any{
+			"agent_id":       ts.agent.ID,
+			"session_key":    ts.sessionKey,
+			"iteration":      iteration,
+			"context_window": ts.agent.ContextWindow,
+			"max_tokens":     ts.agent.MaxTokens,
+			"messages_count": len(exec.callMessages),
+			"protected_tail": len(exec.messages) - exec.currentTurnStart,
+		})
+	}
+}
+
+// compressAndRebuildRequest 执行既有强压逻辑（legacy forceCompression）并按新历史重建
+// 提示词。它把当前回合已持久化的尾部拆出来单独保护，只允许裁剪更旧的稳定历史；
+// 返回重建后的请求是否已回到上下文预算内。
+func (p *Pipeline) compressAndRebuildRequest(
+	ctx context.Context,
+	ts *turnState,
+	exec *turnExecution,
+	maxMediaSize int,
+) bool {
+	if p == nil || p.ContextManager == nil || ts == nil || ts.agent == nil || exec == nil {
+		return false
+	}
+	if err := p.ContextManager.Compact(ctx, &CompactRequest{
+		SessionKey:     ts.sessionKey,
+		Reason:         ContextCompressReasonProactive,
+		Budget:         ts.agent.ContextWindow,
+		OverheadTokens: p.requestFixedOverheadTokens(exec),
+	}); err != nil {
+		logger.WarnCF("agent", "Request budget forced compression returned error", map[string]any{
+			"session_key": ts.sessionKey,
+			"error":       err.Error(),
+		})
+	}
+	ts.refreshRestorePointFromSession(ts.agent)
+	resp, err := p.ContextManager.Assemble(ctx, &AssembleRequest{
+		SessionKey: ts.sessionKey,
+		Budget:     ts.agent.ContextWindow,
+		MaxTokens:  ts.agent.MaxTokens,
+	})
+	if err != nil || resp == nil {
+		logger.WarnCF("agent", "Request budget reassemble failed", map[string]any{
+			"session_key": ts.sessionKey,
+		})
+		return !isOverContextBudget(
+			ts.agent.ContextWindow, exec.callMessages, exec.providerToolDefs, ts.agent.MaxTokens)
+	}
+	exec.history = resp.History
+	exec.summary = resp.Summary
+
+	contextualSkills := ts.activeSkills
+	if ts.agent.ContextBuilder != nil {
+		contextualSkills = ts.agent.ContextBuilder.ResolveActiveSkillsForContext(ts.activeSkills)
+	}
+	ts.recordSkillContextSnapshot(skillContextTriggerContextRetryRebuild, contextualSkills)
+	stableHistory, protectedTurnTail := splitHistoryForActiveTurn(
+		exec.history,
+		ts.persistedMessagesSnapshot(),
+	)
+	buildMessages := func(trimmedHistory []providers.Message) []providers.Message {
+		fullHistory := append(append([]providers.Message(nil), trimmedHistory...), protectedTurnTail...)
+		rebuildReq := promptBuildRequestForTurn(ts, fullHistory, exec.summary, "", nil, p.Cfg)
+		rebuildReq.ActiveSkills = append([]string(nil), contextualSkills...)
+		rebuilt := ts.agent.ContextBuilder.BuildMessagesFromPrompt(rebuildReq)
+		return resolveMediaRefs(
+			rebuilt,
+			p.MediaStore,
+			maxMediaSize,
+			len(rebuilt)-len(protectedTurnTail),
+		)
+	}
+	trimmedStableHistory, rebuiltMessages, fit := trimHistoryToFitContextWindow(
+		stableHistory,
+		buildMessages,
+		ts.agent.ContextWindow,
+		exec.providerToolDefs,
+		ts.agent.MaxTokens,
+	)
+	exec.history = append(trimmedStableHistory, protectedTurnTail...)
+	exec.messages = rebuiltMessages
+	exec.currentTurnStart = len(exec.messages) - len(protectedTurnTail)
+	if exec.gracefulTerminal {
+		msgs := append([]providers.Message(nil), exec.messages...)
+		exec.callMessages = append(msgs, ts.interruptHintMessage())
+	} else {
+		exec.callMessages = exec.messages
+	}
+	logger.WarnCF("agent", "Rebuilt prompt after request-budget compression", map[string]any{
+		"session_key":         ts.sessionKey,
+		"history_msgs":        len(exec.history),
+		"protected_turn_msgs": len(protectedTurnTail),
+		"request_msgs":        len(exec.callMessages),
+		"context_window":      ts.agent.ContextWindow,
+		"max_tokens":          ts.agent.MaxTokens,
+		"fits_budget":         fit,
+	})
+	return fit
+}
+
+// requestFixedOverheadTokens 估算每次请求都存在的固定开销：工具定义 + 系统提示等
+// 非历史前缀消息。强压预算必须把它计入，否则“消息本身没超、但完整请求已超”时
+// 强压会误判为仍在窗口内，从而跳过必要的深度裁剪。
+func (p *Pipeline) requestFixedOverheadTokens(exec *turnExecution) int {
+	if exec == nil {
+		return 0
+	}
+	overhead := EstimateToolDefsTokens(exec.providerToolDefs)
+	for _, msg := range exec.callMessages {
+		if msg.Role != "system" {
+			continue
+		}
+		overhead += EstimateMessageTokens(msg)
+	}
+	return overhead
 }
 
 func (p *Pipeline) applyBeforeLLMModelRewrite(ts *turnState, exec *turnExecution) {

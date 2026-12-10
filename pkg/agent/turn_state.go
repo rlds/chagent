@@ -149,6 +149,11 @@ type turnExecution struct {
 	gracefulTerminal    bool
 	useNativeSearch     bool
 
+	// requestBudgetCompacted 记录本回合是否已经为“请求预算”执行过强压。
+	// 每迭代最多强压一次，避免工具结果反复增长时重复丢弃完整回合；
+	// 后续迭代仍会执行幂等的工具结果裁剪。
+	requestBudgetCompacted bool
+
 	// 阶段跟踪
 	phase LLMPhase
 
@@ -772,6 +777,11 @@ func normalizeMessageForComparison(msg providers.Message) providers.Message {
 	msg.PromptLayer = ""
 	msg.PromptSlot = ""
 	msg.PromptSource = ""
+	// CreatedAt 由会话存储在本条消息落库时补写；活动回合记录的是落库前的副本，
+	// 因此它属于纯运行时元数据，不参与“已持久化尾部”的语义比较。
+	// 不清理它会让 splitHistoryForActiveTurn 在真实链路中永远匹配失败，
+	// 从而失去对当前回合尾部的保护。
+	msg.CreatedAt = nil
 
 	if len(msg.Media) == 0 {
 		msg.Media = nil
