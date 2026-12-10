@@ -59,7 +59,7 @@ func (r *AgentRegistry) ListAgents(workspace string) []AgentDescriptor {
 	return descriptors
 }
 
-// ListSpawnableAgents 仅在当前 agent 可调用 spawn 时返回描述符，
+// ListSpawnableAgents 仅在当前 agent 可调用 subagent（含异步派生）时返回描述符，
 // 且只包含它被允许 spawn 的对等 agent。受限的对等 agent 会被有意从发现结果中省略。
 func (r *AgentRegistry) ListSpawnableAgents(agentID string) []AgentDescriptor {
 	r.mu.RLock()

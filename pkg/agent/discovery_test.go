@@ -95,7 +95,7 @@ func TestAgentRegistry_ListSpawnableAgentsRespectsPermissions(t *testing.T) {
 	}
 }
 
-func TestAgentRegistry_ListSpawnableAgentsRequiresSpawnTool(t *testing.T) {
+func TestAgentRegistry_ListSpawnableAgentsRequiresSubagentTool(t *testing.T) {
 	cfg := testCfg([]config.AgentConfig{
 		{
 			ID:      "parent",
@@ -106,13 +106,12 @@ func TestAgentRegistry_ListSpawnableAgentsRequiresSpawnTool(t *testing.T) {
 		},
 		{ID: "child"},
 	})
-	cfg.Tools.Subagent.Enabled = true
 
 	al := NewAgentLoop(cfg, bus.NewMessageBus(), &mockRegistryProvider{})
 	defer al.Close()
 
 	if descriptors := al.GetRegistry().ListSpawnableAgents("parent"); len(descriptors) != 0 {
-		t.Fatalf("expected no spawnable descriptors without spawn tool, got %+v", descriptors)
+		t.Fatalf("expected no spawnable descriptors without subagent tool, got %+v", descriptors)
 	}
 }
 

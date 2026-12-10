@@ -132,7 +132,7 @@ func (c agentDiscoveryPromptContributor) ContributePrompt(
 	if req.SuppressToolUseRule {
 		return nil, nil
 	}
-	if !promptAllowsTool(req, "spawn") {
+	if !promptAllowsTool(req, "subagent") {
 		return nil, nil
 	}
 	if c.discover == nil {

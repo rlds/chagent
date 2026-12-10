@@ -151,7 +151,9 @@ func agentHasSpawnTool(agent *AgentInstance) bool {
 	if agent == nil || agent.Tools == nil {
 		return false
 	}
-	_, ok := agent.Tools.Get("spawn")
+	// 委派族已合并：spawn 被 subagent{async:true} 取代，是否暴露对等 agent
+	// 发现由统一的 subagent 工具是否存在决定。
+	_, ok := agent.Tools.Get("subagent")
 	return ok
 }
 

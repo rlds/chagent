@@ -490,3 +490,121 @@ func TestRealManager_InterruptUnregisteredTaskIsNotFound(t *testing.T) {
 		t.Errorf("unexpected message: %s", result.ForLLM)
 	}
 }
+
+// ---------------------------------------------------------------------------
+// unified subagent tool (async mode) ↔ control plane
+// ---------------------------------------------------------------------------
+
+// blockingSubTurnSpawner blocks until its context is canceled, so the control
+// plane has a real running task to list and interrupt.
+type blockingSubTurnSpawner struct {
+	started chan struct{}
+	once    sync.Once
+}
+
+func (s *blockingSubTurnSpawner) SpawnSubTurn(
+	ctx context.Context,
+	_ tools.SubTurnConfig,
+) (*tools.ToolResult, error) {
+	s.once.Do(func() { close(s.started) })
+	<-ctx.Done()
+	return nil, ctx.Err()
+}
+
+// completingSubTurnSpawner returns a result immediately.
+type completingSubTurnSpawner struct{}
+
+func (s *completingSubTurnSpawner) SpawnSubTurn(
+	context.Context,
+	tools.SubTurnConfig,
+) (*tools.ToolResult, error) {
+	return &tools.ToolResult{ForLLM: "background result"}, nil
+}
+
+// TestControlPlane_TracksUnifiedAsyncSubagentTask proves the merged subagent
+// tool's async mode is visible to list_agents, interrupt_agent and wait_agent
+// through the real SubagentManager (not a fake).
+func TestControlPlane_TracksUnifiedAsyncSubagentTask(t *testing.T) {
+	mgr := tools.NewSubagentManager(nil, "test-model", t.TempDir())
+	subagentTool := tools.NewSubagentTool(mgr)
+	spawner := &blockingSubTurnSpawner{started: make(chan struct{})}
+	subagentTool.SetSpawner(spawner)
+
+	ctx := tools.WithToolContext(context.Background(), "pico", "chat-a")
+	ack := subagentTool.Execute(ctx, map[string]any{
+		"task":  "long background job",
+		"label": "long",
+		"async": true,
+	})
+	if ack == nil || ack.IsError || !ack.Async {
+		t.Fatalf("async subagent should be accepted, got %+v", ack)
+	}
+	if !strings.Contains(ack.ForLLM, "subagent-1") {
+		t.Fatalf("ack should expose task ID, got: %s", ack.ForLLM)
+	}
+
+	select {
+	case <-spawner.started:
+	case <-time.After(2 * time.Second):
+		t.Fatal("async subagent goroutine did not start")
+	}
+
+	listed := NewListAgentsTool(mgr).Execute(ctx, nil)
+	if listed.IsError {
+		t.Fatalf("list_agents failed: %s", listed.ForLLM)
+	}
+	if !strings.Contains(listed.ForLLM, "subagent-1") || !strings.Contains(listed.ForLLM, "running") {
+		t.Errorf("list_agents should show running async task, got: %s", listed.ForLLM)
+	}
+
+	interrupted := NewInterruptAgentTool(mgr).Execute(ctx, map[string]any{
+		"task_id": "subagent-1",
+		"wait_ms": 2000,
+	})
+	if interrupted.IsError {
+		t.Fatalf("interrupt_agent failed: %s", interrupted.ForLLM)
+	}
+	if !strings.Contains(interrupted.ForLLM, "canceled") {
+		t.Errorf("interrupt_agent should report canceled task, got: %s", interrupted.ForLLM)
+	}
+
+	waited := NewWaitAgentTool(mgr).Execute(ctx, map[string]any{
+		"task_id":    "subagent-1",
+		"timeout_ms": 2000,
+	})
+	if waited.IsError {
+		t.Fatalf("wait_agent failed: %s", waited.ForLLM)
+	}
+	if !strings.Contains(waited.ForLLM, "status=canceled") {
+		t.Errorf("wait_agent should observe canceled status, got: %s", waited.ForLLM)
+	}
+}
+
+// TestControlPlane_WaitsCompletedUnifiedAsyncSubagentTask proves wait_agent
+// returns the terminal result of an async subagent task.
+func TestControlPlane_WaitsCompletedUnifiedAsyncSubagentTask(t *testing.T) {
+	mgr := tools.NewSubagentManager(nil, "test-model", t.TempDir())
+	subagentTool := tools.NewSubagentTool(mgr)
+	subagentTool.SetSpawner(&completingSubTurnSpawner{})
+
+	ctx := tools.WithToolContext(context.Background(), "pico", "chat-a")
+	ack := subagentTool.Execute(ctx, map[string]any{
+		"task":  "quick background job",
+		"async": true,
+	})
+	if ack == nil || ack.IsError {
+		t.Fatalf("async subagent should be accepted, got %+v", ack)
+	}
+
+	waited := NewWaitAgentTool(mgr).Execute(ctx, map[string]any{
+		"task_id":    "subagent-1",
+		"timeout_ms": 3000,
+	})
+	if waited.IsError {
+		t.Fatalf("wait_agent failed: %s", waited.ForLLM)
+	}
+	if !strings.Contains(waited.ForLLM, "status=completed") ||
+		!strings.Contains(waited.ForLLM, "background result") {
+		t.Errorf("unexpected wait_agent message: %s", waited.ForLLM)
+	}
+}
