@@ -566,7 +566,7 @@ func TestTeamModePolicyInjectedForTeamTools(t *testing.T) {
 }
 
 func TestAttachmentPromptRules(t *testing.T) {
-	prompt := pathToolPolicyPrompt([]string{"load_image", "read_file", "exec"}, true)
+	prompt := pathToolPolicyPrompt([]string{"load_image", "read_file", "exec"}, true, false)
 	assertPromptContains(t, prompt,
 		"用户消息中的 [图片N] 表示图片已作为视觉输入附带",
 		"[附件N] 表示文件已保存到 Agent 工作区",
@@ -575,7 +575,7 @@ func TestAttachmentPromptRules(t *testing.T) {
 	)
 
 	// 工具不可用时不得出现对应工具名规则，但通用附件约定仍保留。
-	withoutTools := pathToolPolicyPrompt([]string{"web_search"}, true)
+	withoutTools := pathToolPolicyPrompt([]string{"web_search"}, true, false)
 	if strings.Contains(withoutTools, "不要重复调用 load_image") {
 		t.Fatalf("load_image rule leaked when tool disabled")
 	}
@@ -585,7 +585,7 @@ func TestAttachmentPromptRules(t *testing.T) {
 }
 
 func TestToolSkillPriorityPromptRules(t *testing.T) {
-	prompt := pathToolPolicyPrompt([]string{"exec", "read_file", "write_file", "skill"}, true)
+	prompt := pathToolPolicyPrompt([]string{"exec", "read_file", "write_file", "skill"}, true, false)
 	assertPromptContains(t, prompt,
 		"## 工具与技能优先",
 		"用户明确要求使用 MCP 工具、技能或指定工具时",

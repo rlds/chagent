@@ -5,6 +5,7 @@ package agent
 import (
 	"context"
 	"fmt"
+	"sort"
 	"strings"
 	"sync"
 
@@ -21,6 +22,7 @@ import (
 	"github.com/rlds/chagent/pkg/tools"
 	dshsubagentctl "github.com/rlds/chagent/pkg/tools/dsh/subagentctl"
 	integrationtools "github.com/rlds/chagent/pkg/tools/integration"
+	toolshared "github.com/rlds/chagent/pkg/tools/shared"
 )
 
 func NewAgentLoop(
@@ -98,18 +100,82 @@ func NewAgentLoop(
 	// 向所有 agent 注册共享工具（此时 al 已创建完成）
 	registerSharedTools(al, cfg, msgBus, registry, provider)
 
-	// T-MEM-06/T-FLOW-02：把 MemoryStore 的确定性索引重建接入非阻断维护调度器。
-	// 维护只在空闲/低优先级执行，capture 为 O_APPEND 快路径，不阻塞回合。
-	if defaultAgent := registry.GetDefaultAgent(); defaultAgent != nil && defaultAgent.MemoryStore != nil {
-		store := defaultAgent.MemoryStore
-		rebuild := func(context.Context, MaintenanceJob) error { return store.RebuildIndexNow() }
-		al.RegisterMemoryMaintenanceExecutor(MaintenanceJobIndexRebuild, rebuild)
-		// consolidate 冷通道默认使用确定性索引重建（无 LLM 成本），
-		// 后续可替换为单次有界 LLM 生成（接口已预留）。
-		al.RegisterMemoryMaintenanceExecutor(MaintenanceJobConsolidate, rebuild)
-	}
+	// T-TOOL-05：启动信息输出工具来源/清单，便于排查“工具不存在”与裁剪问题。
+	logToolInventory(registry.GetDefaultAgent())
 
 	return al
+}
+
+// removedToolNameReplacements 是已删除/合并的 15 个工具名到替代用法的映射。
+// 用于旧 AGENT.md allowlist 的启动 WARN，避免用户误以为旧工具仍生效。
+var removedToolNameReplacements = map[string]string{
+	"spawn":                  "subagent{async:true}",
+	"spawn_status":           "list_agents / wait_agent",
+	"delegate":               "subagent{agent_id}",
+	"job_run":                "exec{action:\"run\",background:true}",
+	"job_list":               "exec{action:\"list\"}",
+	"job_output":             "exec{action:\"read\"}",
+	"job_kill":               "exec{action:\"kill\"}",
+	"todo_write":             "task_update{todos}",
+	"list_dir":               "glob{path}",
+	"message":                "自动最终回复 + send_file",
+	"create_goal":            "goal{action:\"create\"}",
+	"get_goal":               "goal{action:\"get\"}",
+	"update_goal":            "goal{action:\"update\"}",
+	"tool_search_tool_bm25":  "tool_search{mode:\"bm25\"}",
+	"tool_search_tool_regex": "tool_search{mode:\"regex\"}",
+}
+
+// warnRemovedToolAllowlist 对 AGENT.md allowlist 中仍出现的已删除工具名输出 WARN。
+func warnRemovedToolAllowlist(names []string) {
+	for _, name := range names {
+		name = strings.ToLower(strings.TrimSpace(name))
+		replacement, ok := removedToolNameReplacements[name]
+		if !ok {
+			continue
+		}
+		logger.WarnCF("agent", "removed tool name in allowlist ignored; use replacement instead", map[string]any{
+			"tool":        name,
+			"replacement": replacement,
+		})
+	}
+}
+
+// logToolInventory 在启动时输出默认 agent 的工具清单与来源计数。
+func logToolInventory(agent *AgentInstance) {
+	if agent == nil || agent.Tools == nil {
+		return
+	}
+	names := agent.Tools.List()
+	sort.Strings(names)
+	dshCount := 0
+	mcpCount := 0
+	for _, name := range names {
+		tool, ok := agent.Tools.Get(name)
+		if !ok || tool == nil {
+			continue
+		}
+		if provider, ok := tool.(interface {
+			PromptMetadata() toolshared.PromptMetadata
+		}); ok {
+			switch provider.PromptMetadata().Slot {
+			case "dsh":
+				dshCount++
+			case toolshared.ToolPromptSlotMCP:
+				mcpCount++
+			}
+		}
+		if strings.HasPrefix(name, "mcp_") && mcpCount == 0 {
+			mcpCount++
+		}
+	}
+	logger.InfoCF("agent", "Tool inventory loaded", map[string]any{
+		"agent_id": agent.ID,
+		"count":    len(names),
+		"dsh":      dshCount,
+		"mcp":      mcpCount,
+		"tools":    names,
+	})
 }
 
 func registerSharedTools(

@@ -99,6 +99,11 @@ CHAGENT_WORKSPACE=/path/workspace \
     }
   },
 
+  "memory": {
+    "inject_max_tokens": 4096,
+    "maintenance": { "enabled": true, "idle_seconds": 3, "job_timeout_seconds": 60,
+                     "capture_max_bytes": 65536, "consolidate_llm": false }
+  },
   "tools": {
     "allow_read_paths": [],
     "allow_write_paths": [],

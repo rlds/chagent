@@ -43,6 +43,7 @@ type Config struct {
 	// 默认开启：字段缺省（nil）或未明确写成 false 都视为开启。
 	ExecutionReport ExecutionReportConfig `json:"execution_report,omitempty" yaml:"-"`
 	Tools           ToolsConfig           `json:"tools"               yaml:",inline"`
+	Memory          MemoryConfig          `json:"memory,omitempty"    yaml:"-"`
 	Heartbeat       HeartbeatConfig       `json:"heartbeat"           yaml:"-"`
 	// BuildInfo 包含构建时的版本信息。
 	BuildInfo BuildInfo       `json:"build_info,omitempty" yaml:"-"`
@@ -1216,6 +1217,12 @@ func LoadConfig(path string) (*Config, error) {
 	if err = cfg.ValidateContextConfigs(); err != nil {
 		return nil, err
 	}
+	// memory 段缺省可用：先校验显式负值/越界（避免被默认值静默吞掉），
+	// 再套用默认预算/维护参数。
+	if err = cfg.Memory.Validate(); err != nil {
+		return nil, err
+	}
+	cfg.Memory.ApplyDefaults()
 	// 技能目录投递默认为 "context"（T4.3 渐进披露）。
 	cfg.Tools.Skills.ApplyDefaults()
 	if err = cfg.Tools.Skills.Validate(); err != nil {

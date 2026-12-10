@@ -276,6 +276,7 @@ func DefaultConfig() *Config {
 		Events: EventsConfig{
 			Logging: defaultEventLoggingConfig(),
 		},
+		Memory: DefaultMemoryConfig(),
 		Tools: ToolsConfig{
 			FilterSensitiveData: true,
 			FilterMinLength:     8,

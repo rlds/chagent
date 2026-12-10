@@ -31,6 +31,9 @@ type ContextBuilder struct {
 	agentDiscovery     func(agentID string) []AgentDescriptor
 	promptRegistry     *PromptRegistry
 	policyPrompts      policyPromptContributor
+	// askUserQuestionEnabled 控制 system prompt 是否提及 ask_user_question。
+	// 该工具默认关闭；只有显式启用时才允许在 prompt 中引用（避免模型调用不存在工具）。
+	askUserQuestionEnabled bool
 
 	// skillCatalogMode 选择技能目录投递方式（T4.3）："context"
 	// （默认；持久上下文消息 + `skill` 工具）或 "system"（遗留 system prompt 片段）。
@@ -104,6 +107,20 @@ func (cb *ContextBuilder) WithPolicyPrompts(autonomyEnabled, workspaceContextEna
 		return cb
 	}
 	cb.policyPrompts = next
+	cb.InvalidateCache()
+	return cb
+}
+
+// WithAskUserQuestionEnabled 告诉 prompt 构建器 ask_user_question 是否已启用；
+// 关闭（默认）时 system prompt 不提及该工具。
+func (cb *ContextBuilder) WithAskUserQuestionEnabled(enabled bool) *ContextBuilder {
+	if cb == nil {
+		return cb
+	}
+	if cb.askUserQuestionEnabled == enabled {
+		return cb
+	}
+	cb.askUserQuestionEnabled = enabled
 	cb.InvalidateCache()
 	return cb
 }
@@ -314,7 +331,7 @@ func (cb *ContextBuilder) buildSystemPromptParts(opts systemPromptBuildOptions) 
 		Slot:    PromptSlotPolicy,
 		Source:  PromptSource{ID: PromptSourcePathToolPolicy, Name: string(PromptSourcePathToolPolicy)},
 		Title:   "path tool policy",
-		Content: pathToolPolicyPrompt(opts.AllowedTools, opts.IncludeToolUseRule),
+		Content: pathToolPolicyPrompt(opts.AllowedTools, opts.IncludeToolUseRule, cb.askUserQuestionEnabled),
 		Stable:  true,
 		Cache:   PromptCacheEphemeral,
 	})

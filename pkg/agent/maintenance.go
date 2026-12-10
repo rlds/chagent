@@ -30,6 +30,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/rlds/chagent/pkg/config"
 	"github.com/rlds/chagent/pkg/logger"
 )
 
@@ -869,6 +870,25 @@ func (al *AgentLoop) refreshMemoryMaintenance() {
 	}
 	workspace := al.defaultWorkspaceForMaintenance()
 	old := al.maintenance.Load()
+
+	cfg := al.GetConfig()
+	maintenanceCfg := config.DefaultMemoryConfig().Maintenance
+	if cfg != nil {
+		maintenanceCfg = cfg.Memory.Maintenance
+	}
+	if !maintenanceCfg.MaintenanceEnabled() {
+		// 关闭维护：不创建调度器/capture；已存在的旧调度器停止并回收。
+		if old != nil {
+			al.maintenance.Store(nil)
+			al.memoryCapture.Store(nil)
+			old.Stop()
+		}
+		logger.InfoCF("agent", "Memory maintenance disabled by config", map[string]any{
+			"workspace": workspace,
+		})
+		return
+	}
+
 	if (old == nil && workspace == "") || (old != nil && old.Workspace() == workspace) {
 		return
 	}
@@ -876,19 +896,38 @@ func (al *AgentLoop) refreshMemoryMaintenance() {
 	var next *MaintenanceScheduler
 	var capture *MemoryCapture
 	if workspace != "" {
-		capture = NewMemoryCapture(workspace)
+		capture = NewMemoryCaptureWithOptions(workspace, maintenanceCfg.CaptureMaxBytes)
 		next = NewMaintenanceScheduler(MaintenanceOptions{
-			Workspace:   workspace,
-			ActiveTurns: func() int { return al.activeSessionCount() },
+			Workspace:     workspace,
+			IdleThreshold: time.Duration(maintenanceCfg.IdleSeconds) * time.Second,
+			JobDeadline:   time.Duration(maintenanceCfg.JobTimeoutSeconds) * time.Second,
+			DataThreshold: maintenanceCfg.DataThreshold,
+			ActiveTurns:   func() int { return al.activeSessionCount() },
 		})
 		next.RegisterExecutor(MaintenanceJobCapture, capture.Executor())
-		// reload 可能切换 workspace/registry：按新 registry 的 MemoryStore 重新注入
-		// 确定性索引重建执行器（capture 之外的两类作业），避免换 workspace 后无执行器。
+
+		// reload 可能切换 workspace/registry：按新 registry 的 MemoryStore 重新注入执行器。
 		if agent := al.GetRegistry().GetDefaultAgent(); agent != nil && agent.MemoryStore != nil {
 			store := agent.MemoryStore
 			rebuild := func(context.Context, MaintenanceJob) error { return store.RebuildIndexNow() }
 			next.RegisterExecutor(MaintenanceJobIndexRebuild, rebuild)
-			next.RegisterExecutor(MaintenanceJobConsolidate, rebuild)
+			if maintenanceCfg.IsConsolidateEnabled() {
+				if maintenanceCfg.ConsolidateLLMEnabled() && agent.Provider != nil {
+					next.RegisterExecutor(MaintenanceJobConsolidate, newConsolidationExecutor(
+						agent,
+						workspace,
+						ConsolidationOptions{
+							MinInterval:    time.Duration(maintenanceCfg.ConsolidateIntervalMinutes) * time.Minute,
+							FactThreshold:  maintenanceCfg.ConsolidateFactThreshold,
+							MaxInputTokens: maintenanceCfg.ConsolidateMaxInputTokens,
+							MaxLLMCalls:    1,
+						},
+					))
+				} else {
+					// 关闭 LLM 或 provider 不可用时退化为确定性索引重建（零 LLM 成本）。
+					next.RegisterExecutor(MaintenanceJobConsolidate, rebuild)
+				}
+			}
 		}
 	}
 

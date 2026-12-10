@@ -189,27 +189,10 @@ func (ms *MemoryStore) ReadToday() string {
 }
 
 // AppendToday 追加今天的每日笔记；保留 append-only 语义。
+// 超限时与 AppendTodayRolling 一致，滚动保留**最新**内容（修正旧实现保留
+// 最旧头部、丢掉新内容的截断方向，任务书 T-MEM-06）。
 func (ms *MemoryStore) AppendToday(content string) error {
-	todayFile := ms.getTodayFile()
-	if err := os.MkdirAll(filepath.Dir(todayFile), 0o755); err != nil {
-		return err
-	}
-
-	existing := ""
-	if data, err := os.ReadFile(todayFile); err == nil {
-		existing = string(data)
-	}
-
-	var newContent string
-	if existing == "" {
-		newContent = fmt.Sprintf("# %s\n\n%s", time.Now().Format("2006-01-02"), content)
-	} else {
-		newContent = existing + "\n" + content
-	}
-	if len(newContent) > memoryDailyMax {
-		newContent = truncateMemoryText(newContent, memoryDailyMax)
-	}
-	return fileutil.WriteFileAtomic(todayFile, []byte(newContent), 0o600)
+	return ms.AppendTodayRolling(content)
 }
 
 // GetRecentDailyNotes 返回最近 N 天日记，使用分隔符连接。

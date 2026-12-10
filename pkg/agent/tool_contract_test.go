@@ -151,3 +151,18 @@ func TestAskUserQuestionOptInContract(t *testing.T) {
 		t.Fatalf("enabled tool definition tokens = %d, want <= 7700", tokens)
 	}
 }
+
+// TestRemovedToolNameReplacementsCoverContract 保证启动 WARN 映射覆盖全部 15 个旧名。
+func TestRemovedToolNameReplacementsCoverContract(t *testing.T) {
+	if len(removedToolNameReplacements) != 15 {
+		t.Fatalf("removedToolNameReplacements has %d entries, want 15", len(removedToolNameReplacements))
+	}
+	for _, name := range removedToolNames {
+		if _, ok := removedToolNameReplacements[name]; !ok {
+			t.Fatalf("removed tool %q missing replacement mapping", name)
+		}
+	}
+	// nil/空 allowlist 不应 panic。
+	warnRemovedToolAllowlist(nil)
+	warnRemovedToolAllowlist([]string{})
+}

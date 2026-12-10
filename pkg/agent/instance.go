@@ -217,6 +217,7 @@ func NewAgentInstance(
 	}
 	contextBuilder := NewContextBuilder(workspace).
 		WithToolDiscovery(mcpDiscoveryActive).
+		WithAskUserQuestionEnabled(cfg != nil && cfg.Tools.AskUserQuestion.Enabled).
 		WithSplitOnMarker(cfg.Agents.Defaults.SplitOnMarker).
 		WithRuntimeContextMode(defaults.RuntimeContext.Mode).
 		WithPolicyPrompts(defaults.Autonomy.Enabled, defaults.WorkspaceContext.Enabled).
@@ -327,8 +328,13 @@ func NewAgentInstance(
 		contextWindow = maxTokens * 4
 	}
 
-	// T-MEM-04：记忆注入预算自适应 min(配置上限, 8%×有效窗口)，缺省上限 4096 token。
-	contextBuilder.WithMemoryContextBudget(contextWindow, maxTokens, 0)
+	// T-MEM-04：记忆注入预算自适应 min(配置上限, 8%×有效窗口)；上限来自
+	// memory.inject_max_tokens（缺省 4096 token）。
+	injectMaxTokens := 0
+	if cfg != nil {
+		injectMaxTokens = cfg.Memory.InjectMaxTokens
+	}
+	contextBuilder.WithMemoryContextBudget(contextWindow, maxTokens, injectMaxTokens)
 
 	var thinkingLevelStr string
 	if modelCfgErr == nil && modelCfg != nil {

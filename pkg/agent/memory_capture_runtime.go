@@ -179,6 +179,16 @@ func NewMemoryCapture(workspace string) *MemoryCapture {
 	return &MemoryCapture{executor: NewCaptureExecutor(workspace)}
 }
 
+// NewMemoryCaptureWithOptions 创建可配置当日笔记滚动上限的 capture 队列。
+// maxBytes<=0 时使用默认 64KiB（memory.maintenance.capture_max_bytes）。
+func NewMemoryCaptureWithOptions(workspace string, maxBytes int) *MemoryCapture {
+	executor := NewCaptureExecutor(workspace)
+	if maxBytes > 0 {
+		executor.MaxBytes = maxBytes
+	}
+	return &MemoryCapture{executor: executor}
+}
+
 // Workspace 返回绑定工作区。
 func (mc *MemoryCapture) Workspace() string {
 	if mc == nil || mc.executor == nil {

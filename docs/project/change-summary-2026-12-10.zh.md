@@ -56,7 +56,11 @@ session_trace skill subagent task_get task_update wait_agent web_fetch write_fil
 - 已删除工具的旧键不再作为现行能力断言，但仍保留在工具键契约中供外部界面安全迁移
   （`cmd/gen-tools-contract` 输出 `group_keys`/`flat_keys`）。
 - 新增配置项（缺省可用、不新增必填键）：`tools.result_limits.max_tokens`、
-  `tools.execute_timeout_seconds`、`tools.read_file.mode`、`tools.ask_user_question.enabled`。
+  `tools.execute_timeout_seconds`、`tools.read_file.mode`、`tools.ask_user_question.enabled`；
+  记忆域新增 `memory.inject_max_tokens` 与 `memory.maintenance.*`（enabled/idle_seconds/
+  job_timeout_seconds/data_threshold/capture_max_bytes/consolidate_enabled/
+  consolidate_interval_minutes/consolidate_fact_threshold/consolidate_max_input_tokens/
+  consolidate_llm）。数值缺省自动套用；显式负值/越界按配置校验失败（CFG-09）。
 
 ## 3. Token / 结果上限策略
 
@@ -64,7 +68,7 @@ session_trace skill subagent task_get task_update wait_agent web_fetch write_fil
   完整内容落 `<workspace>/.chagent/spill/` 并给出可回读路径。
 - **首方工具字节上限**仍生效：`read_file` 64 KiB、`exec` 输出缓冲 1 MiB、MCP 内联文本 16 KiB。
 - **执行超时**：工具层默认 300s（`tools.execute_timeout_seconds`，0=内核默认）；工具自身更短超时生效。
-- 工具定义 token 7191（≤7250 契约门禁）；固定开销目标 ≤10.6k（§11.2 token 断言）。
+- 工具定义 token 7191（≤7250 契约门禁）；固定开销实测 11211（≤11400 门禁）。
 
 ## 4. 记忆域落地对齐
 
@@ -72,6 +76,10 @@ session_trace skill subagent task_get task_update wait_agent web_fetch write_fil
   体积上限（`MEMORY.md` 8 KiB、事实 32 KiB、日记 64 KiB）。
 - 检索为**子串 + 加权评分**（标题 +8 / 正文 +4 / 标签 +6），无 BM25/embedding/时间衰减；
   默认 5 条、最多 20 条，输出 6 KB 截断。
+- 运行期维护：`memory.maintenance.enabled`（缺省 true）控制非阻断调度器；capture 为 O_APPEND/短锁
+  追加当日笔记（保留最新滚动）；consolidate 默认确定性索引重建，显式 `consolidate_llm:true` 时
+  每次触发至多 1 次有界 LLM（输入 token 上限、20s 超时、CAS 应用）；`enabled:false` 时不创建调度器，
+  回合结束只做内存置脏 no-op。
 - 索引写路径只置脏、读路径 200ms 去抖惰性重建；记忆索引 + 今日日记改为持久上下文消息
   （不再进静态 system prompt，静态前缀哈希稳定）。
 - 注入预算：索引 4 KiB + 最近日记 2 KiB；token 预算 4096 或 8% 窗口（取小），10 KiB 字节硬护栏，
