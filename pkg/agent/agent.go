@@ -64,6 +64,11 @@ type AgentLoop struct {
 	// workerSem 限制并发处理轮次的 worker 数量。
 	workerSem chan struct{}
 
+	// notifyMu/notifyQueue 保护并持有 T-FLOW-01 的有界 system 通知队列。
+	// 通知由独立的后台 worker 消费，Run 主循环只做入队/分发，绝不等待回合执行。
+	notifyMu    sync.Mutex
+	notifyQueue *notificationQueue
+
 	// activeTurnStates 跟踪每个会话的活动轮次，防止重复。
 	activeTurnStates sync.Map
 	subTurnCounter   atomic.Int64
@@ -169,6 +174,11 @@ func (al *AgentLoop) Run(ctx context.Context) error {
 	// 默认禁用（autonomy.resume_on_start=false）。
 	al.resumeAutonomyTasksOnStart(ctx)
 
+	// T-FLOW-01：system/异步通知交给有界队列 + 独立后台 worker。
+	// 主循环只负责入队/分发，绝不等待回合执行；用户入站始终优先。
+	al.startNotificationWorker(ctx)
+	defer al.shutdownNotificationWorker()
+
 	idleTicker := time.NewTicker(100 * time.Millisecond)
 	defer idleTicker.Stop()
 
@@ -188,9 +198,14 @@ func (al *AgentLoop) Run(ctx context.Context) error {
 			// 解析此消息的会话键
 			sessionKey, agentID, ok := al.resolveSteeringTarget(msg)
 			if !ok {
-				// 不可路由的消息（例如 system）——立即处理。
-				// 注意：system 消息在主 goroutine 中处理，因此会阻塞接收循环，
-				// 但能保证会话串行化。
+				// 不可路由的消息。system（异步工具回调、后台完成、维护结果等）
+				// 进入有界通知队列，由独立 worker 按会话串行处理；主循环只入队，
+				// 因此慢 system 回合不会再阻塞用户入站。
+				if msg.Channel == "system" {
+					al.enqueueSystemNotification(msg)
+					continue
+				}
+				// 其他不可路由消息保持原有的快速同步语义（通常为路由失败立即返回）。
 				al.processMessageSync(ctx, msg)
 				continue
 			}
@@ -336,12 +351,17 @@ func (al *AgentLoop) Run(ctx context.Context) error {
 
 func (al *AgentLoop) Stop() {
 	al.running.Store(false)
+	// 关闭/停止时停止通知 worker 并清空队列；不等待慢回合（Run 的 defer 负责回收）。
+	al.stopNotificationWorker()
 	// 排队的自主轮次不得在关闭/停止请求后存活。
 	al.cancelAllAutonomyRounds(AutonomyRoundReasonUserStop)
 }
 
 // Close 释放 agent 会话存储持有的资源。应在 Stop 之后调用。
 func (al *AgentLoop) Close() {
+	// 先停掉通知 worker，避免其在 runtime event bus / 工具注册表关闭后仍执行回合。
+	al.shutdownNotificationWorker()
+
 	mcpManager := al.mcp.takeManager()
 
 	if mcpManager != nil {
