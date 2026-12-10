@@ -45,8 +45,8 @@ func (p *Pipeline) CallLLM(
 	exec.providerToolDefs = filterToolsByTurnProfile(exec.providerToolDefs, ts.profile)
 
 	// 原生 Web 搜索支持
-	webSearchEnabled := al.cfg.Tools.IsToolEnabled("web_search") && turnProfileToolAllowed(ts.profile, "web_search")
-	exec.useNativeSearch = webSearchEnabled && al.cfg.Tools.Web.PreferNative &&
+	webSearchEnabled := al.GetConfig().Tools.IsToolEnabled("web_search") && turnProfileToolAllowed(ts.profile, "web_search")
+	exec.useNativeSearch = webSearchEnabled && al.GetConfig().Tools.Web.PreferNative &&
 		func() bool {
 			if ns, ok := ts.agent.Provider.(providers.NativeSearchCapable); ok {
 				return ns.SupportsNativeSearch()

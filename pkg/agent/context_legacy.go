@@ -31,7 +31,7 @@ func (m *legacyContextManager) Assemble(_ context.Context, req *AssembleRequest)
 	// 旧实现：从会话读取历史并原样返回。
 	// 预算限制由 BuildMessages 调用方通过
 	// isOverContextBudget + forceCompression 完成。
-	agent := m.al.registry.GetDefaultAgent()
+	agent := m.al.GetRegistry().GetDefaultAgent()
 	if agent == nil {
 		return &AssembleResponse{}, nil
 	}
@@ -74,7 +74,7 @@ func (m *legacyContextManager) Ingest(_ context.Context, _ *IngestRequest) error
 }
 
 func (m *legacyContextManager) Clear(_ context.Context, sessionKey string) error {
-	agent := m.al.registry.GetDefaultAgent()
+	agent := m.al.GetRegistry().GetDefaultAgent()
 	if agent == nil || agent.Sessions == nil {
 		return fmt.Errorf("sessions not initialized")
 	}
@@ -86,7 +86,7 @@ func (m *legacyContextManager) Clear(_ context.Context, sessionKey string) error
 // maybeSummarize 在会话历史超过阈值时触发摘要。
 // 它在 goroutine 中异步运行。
 func (m *legacyContextManager) maybeSummarize(sessionKey string) {
-	agent := m.al.registry.GetDefaultAgent()
+	agent := m.al.GetRegistry().GetDefaultAgent()
 	if agent == nil {
 		return
 	}
@@ -155,7 +155,7 @@ func (m *legacyContextManager) forceCompressionWithOverhead(
 	sessionKey string,
 	overheadTokens int,
 ) (compressionResult, bool) {
-	agent := m.al.registry.GetDefaultAgent()
+	agent := m.al.GetRegistry().GetDefaultAgent()
 	if agent == nil {
 		return compressionResult{}, false
 	}

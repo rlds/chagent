@@ -65,7 +65,7 @@ func (al *AgentLoop) CapabilitySnapshot(ctx context.Context) CapabilitySnapshot 
 	if err := al.ensureMCPInitialized(ctx); err != nil {
 		snapshot.MCPInitError = err.Error()
 	}
-	if agent := al.registry.GetDefaultAgent(); agent != nil {
+	if agent := al.GetRegistry().GetDefaultAgent(); agent != nil {
 		if agent.Tools != nil {
 			snapshot.Tools = agent.Tools.List()
 		}

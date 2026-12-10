@@ -21,18 +21,27 @@ import (
 )
 
 type mcpRuntime struct {
-	initOnce sync.Once
-	mu       sync.Mutex
-	manager  *mcp.Manager
-	initErr  error
+	// initMu 串行化 MCP 初始化与 reload 重置。不能使用 sync.Once：reset 在
+	// 重新赋值 sync.Once 时会与并发 init 竞争（data race），且重复初始化可能
+	// 泄漏第二个 manager（T-CONC-03）。初始化期间持有的 registry/cfg 快照
+	// 保证 tools/list_changed 回调不会把旧 server 的工具注册进新 registry。
+	initMu      sync.Mutex
+	initialized bool
+
+	mu      sync.Mutex
+	manager *mcp.Manager
+	initErr error
 }
 
 func (r *mcpRuntime) reset() *mcp.Manager {
+	r.initMu.Lock()
+	defer r.initMu.Unlock()
+
 	r.mu.Lock()
 	manager := r.manager
 	r.manager = nil
 	r.initErr = nil
-	r.initOnce = sync.Once{}
+	r.initialized = false
 	r.mu.Unlock()
 	return manager
 }
@@ -57,6 +66,9 @@ func (r *mcpRuntime) getInitErr() error {
 }
 
 func (r *mcpRuntime) takeManager() *mcp.Manager {
+	r.initMu.Lock()
+	defer r.initMu.Unlock()
+
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	manager := r.manager
@@ -78,17 +90,31 @@ func (r *mcpRuntime) getManager() *mcp.Manager {
 
 // ensureMCPInitialized 只加载一次 MCP 服务器/工具，使 Run() 路径与直接调用
 // agent 模式共用同一条初始化路径。
+//
+// 并发契约（T-CONC-03）：初始化与 reset 由 initMu 串行化；一次初始化只会
+// 产生一个 manager。初始化开始时对 cfg/registry 取快照，后续注册（含
+// tools/list_changed 回调）始终写回该快照对应的 registry，因此 reload 之后
+// 旧 manager 的迟到回调不会污染新 registry，也不会与 al.cfg/al.registry 的
+// 替换产生 data race。
 func (al *AgentLoop) ensureMCPInitialized(ctx context.Context) error {
-	if !al.cfg.Tools.IsToolEnabled("mcp") {
+	if al == nil {
+		return nil
+	}
+	cfg := al.GetConfig()
+	registry := al.GetRegistry()
+	if cfg == nil || registry == nil {
+		return nil
+	}
+	if !cfg.Tools.IsToolEnabled("mcp") {
 		return nil
 	}
 
-	if al.cfg.Tools.MCP.Servers == nil || len(al.cfg.Tools.MCP.Servers) == 0 {
+	if cfg.Tools.MCP.Servers == nil || len(cfg.Tools.MCP.Servers) == 0 {
 		logger.WarnCF("agent", "MCP is enabled but no servers are configured, skipping MCP initialization", nil)
 		return nil
 	}
 
-	mcpCfg := filterMCPConfigServers(al.cfg.Tools.MCP, al.registry.allowedMCPServers())
+	mcpCfg := filterMCPConfigServers(cfg.Tools.MCP, registry.allowedMCPServers())
 	if mcpCfg.Servers == nil || len(mcpCfg.Servers) == 0 {
 		logger.InfoCF(
 			"agent",
@@ -109,17 +135,29 @@ func (al *AgentLoop) ensureMCPInitialized(ctx context.Context) error {
 		return nil
 	}
 
-	al.mcp.initOnce.Do(func() {
+	runtime := &al.mcp
+	// initMu 覆盖整个初始化：reload 的 reset 会等待在途初始化结束，避免
+	// “reset 清空后旧初始化又把 manager 写回来”导致泄漏或重复加载。
+	runtime.initMu.Lock()
+	defer runtime.initMu.Unlock()
+	// 等锁期间 reload 可能已换入新 registry；此时旧快照的初始化必须放弃，
+	// 否则 MCP 工具会被注册进已退役的 registry（新 registry 反而缺工具）。
+	if al.GetRegistry() != registry {
+		return runtime.getInitErr()
+	}
+	if !runtime.initialized {
+		runtime.initialized = true
+
 		mcpManager := mcp.NewManager(mcp.WithRuntimeEvents(al.runtimeEvents))
 
-		defaultAgent := al.registry.GetDefaultAgent()
-		workspacePath := al.cfg.WorkspacePath()
+		defaultAgent := registry.GetDefaultAgent()
+		workspacePath := cfg.WorkspacePath()
 		if defaultAgent != nil && defaultAgent.Workspace != "" {
 			workspacePath = defaultAgent.Workspace
 		}
 
 		if err := mcpManager.LoadFromMCPConfig(ctx, mcpCfg, workspacePath); err != nil {
-			al.mcp.setInitErr(fmt.Errorf("failed to load MCP servers: %w", err))
+			runtime.setInitErr(fmt.Errorf("failed to load MCP servers: %w", err))
 			logger.WarnCF("agent", "Failed to load MCP servers, MCP tools will not be available",
 				map[string]any{
 					"error": err.Error(),
@@ -130,14 +168,24 @@ func (al *AgentLoop) ensureMCPInitialized(ctx context.Context) error {
 						"error": closeErr.Error(),
 					})
 			}
-			return
+			return runtime.getInitErr()
+		}
+
+		// 加载期间可能发生 reload（它会在本函数返回后 reset 并重新初始化）。
+		// 放弃向已过期的 registry 注册工具，避免新旧 registry 工具集合分叉。
+		if al.GetRegistry() != registry {
+			if closeErr := mcpManager.Close(); closeErr != nil {
+				logger.WarnCF("agent", "Failed to close stale MCP manager during reload",
+					map[string]any{"error": closeErr.Error()})
+			}
+			return runtime.getInitErr()
 		}
 
 		// 为所有 agent 注册 MCP 工具
 		servers := mcpManager.GetServers()
 		uniqueTools := 0
 		totalRegistrations := 0
-		agentIDs := al.registry.ListAgentIDs()
+		agentIDs := registry.ListAgentIDs()
 		agentCount := len(agentIDs)
 		registeredByServer := make(map[string]map[string]map[string]struct{}, len(servers))
 		var resyncMu sync.Mutex
@@ -148,12 +196,12 @@ func (al *AgentLoop) ensureMCPInitialized(ctx context.Context) error {
 			// 判断该服务器的工具是否应延迟加载（隐藏）。
 			// 服务器级别的 "deferred" 字段优先于全局 Discovery.Enabled。
 			serverCfg := mcpCfg.Servers[serverName]
-			registerAsHidden := serverIsDeferred(al.cfg.Tools.MCP.Discovery.Enabled, serverCfg)
+			registerAsHidden := serverIsDeferred(cfg.Tools.MCP.Discovery.Enabled, serverCfg)
 			registeredToolsByAgent := make(map[string]map[string]struct{}, len(agentIDs))
 
 			for _, tool := range conn.Tools {
 				for _, agentID := range agentIDs {
-					agent, ok := al.registry.GetAgent(agentID)
+					agent, ok := registry.GetAgent(agentID)
 					if !ok {
 						continue
 					}
@@ -170,7 +218,7 @@ func (al *AgentLoop) ensureMCPInitialized(ctx context.Context) error {
 					mcpTool := tools.NewMCPTool(mcpManager, serverName, tool)
 					toolName := mcpTool.Name()
 					mcpTool.SetWorkspace(agent.Workspace)
-					mcpTool.SetMaxInlineTextRunes(al.cfg.Tools.MCP.GetMaxInlineTextChars())
+					mcpTool.SetMaxInlineTextRunes(cfg.Tools.MCP.GetMaxInlineTextChars())
 					mcpTool.SetEventPublisher(al.runtimeEvents)
 
 					if registerAsHidden {
@@ -196,7 +244,7 @@ func (al *AgentLoop) ensureMCPInitialized(ctx context.Context) error {
 			}
 
 			for _, agentID := range agentIDs {
-				agent, ok := al.registry.GetAgent(agentID)
+				agent, ok := registry.GetAgent(agentID)
 				if !ok {
 					continue
 				}
@@ -222,11 +270,11 @@ func (al *AgentLoop) ensureMCPInitialized(ctx context.Context) error {
 				return
 			}
 			serverCfg := mcpCfg.Servers[serverName]
-			registerAsHidden := serverIsDeferred(al.cfg.Tools.MCP.Discovery.Enabled, serverCfg)
+			registerAsHidden := serverIsDeferred(cfg.Tools.MCP.Discovery.Enabled, serverCfg)
 			previous := registeredByServer[serverName]
 			next := make(map[string]map[string]struct{}, len(agentIDs))
 			for _, agentID := range agentIDs {
-				agent, ok := al.registry.GetAgent(agentID)
+				agent, ok := registry.GetAgent(agentID)
 				if !ok {
 					continue
 				}
@@ -241,7 +289,7 @@ func (al *AgentLoop) ensureMCPInitialized(ctx context.Context) error {
 					mcpTool := tools.NewMCPTool(mcpManager, serverName, tool)
 					name := mcpTool.Name()
 					mcpTool.SetWorkspace(agent.Workspace)
-					mcpTool.SetMaxInlineTextRunes(al.cfg.Tools.MCP.GetMaxInlineTextChars())
+					mcpTool.SetMaxInlineTextRunes(cfg.Tools.MCP.GetMaxInlineTextChars())
 					mcpTool.SetEventPublisher(al.runtimeEvents)
 					if registerAsHidden {
 						agent.Tools.RegisterHidden(mcpTool)
@@ -309,13 +357,13 @@ func (al *AgentLoop) ensureMCPInitialized(ctx context.Context) error {
 		// 仅在 MCP discovery 启用时才注册统一的 tool_search 发现工具。
 		// 旧的 use_bm25/use_regex 配置项不再决定注册与否：单个工具同时支持
 		// bm25（默认）与 regex 两种 mode，旧项按“安全忽略”处理。
-		if al.cfg.Tools.MCP.Active() && al.cfg.Tools.MCP.Discovery.Enabled {
-			ttl := al.cfg.Tools.MCP.Discovery.TTL
+		if cfg.Tools.MCP.Active() && cfg.Tools.MCP.Discovery.Enabled {
+			ttl := cfg.Tools.MCP.Discovery.TTL
 			if ttl <= 0 {
 				ttl = 5 // 默认值
 			}
 
-			maxSearchResults := al.cfg.Tools.MCP.Discovery.MaxSearchResults
+			maxSearchResults := cfg.Tools.MCP.Discovery.MaxSearchResults
 			if maxSearchResults <= 0 {
 				maxSearchResults = 5 // 默认值
 			}
@@ -325,11 +373,11 @@ func (al *AgentLoop) ensureMCPInitialized(ctx context.Context) error {
 			})
 
 			for _, agentID := range agentIDs {
-				agent, ok := al.registry.GetAgent(agentID)
+				agent, ok := registry.GetAgent(agentID)
 				if !ok {
 					continue
 				}
-				if !agentHasDiscoverableMCPServers(al.cfg, agent.MCPServerAllowlist) {
+				if !agentHasDiscoverableMCPServers(cfg, agent.MCPServerAllowlist) {
 					continue
 				}
 
@@ -340,9 +388,9 @@ func (al *AgentLoop) ensureMCPInitialized(ctx context.Context) error {
 		// 独立的 DSH 工具组：在同一个已连接的管理器之上
 		// 提供只读的 MCP 资源工具。按 agent 分别注册，因此
 		// 工作区与每个 agent 的工具白名单依然生效。
-		if al.cfg.Tools.DSH.IsMCPResourcesEnabled() {
+		if cfg.Tools.DSH.IsMCPResourcesEnabled() {
 			for _, agentID := range agentIDs {
-				agent, ok := al.registry.GetAgent(agentID)
+				agent, ok := registry.GetAgent(agentID)
 				if !ok {
 					continue
 				}
@@ -356,10 +404,10 @@ func (al *AgentLoop) ensureMCPInitialized(ctx context.Context) error {
 				map[string]any{"agents": len(agentIDs)})
 		}
 
-		al.mcp.setManager(mcpManager)
-	})
+		runtime.setManager(mcpManager)
+	}
 
-	return al.mcp.getInitErr()
+	return runtime.getInitErr()
 }
 
 func registerMCPServerPromptContributor(

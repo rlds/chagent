@@ -99,6 +99,13 @@ type AgentLoop struct {
 	reloadFunc func() error
 
 	providerFactory func(*config.ModelConfig) (providers.LLMProvider, string, error)
+
+	// reloadMu 串行化 ReloadProviderAndConfig：热重载会替换 cfg/registry、
+	// 重建 MCP/Hook 运行时并延迟回收旧 registry，两次重载交错会破坏这些
+	// 步骤的先后关系（例如把 MCP 工具注册进已退役的 registry）。网关的
+	// reloading CAS 已做单飞，这里再在 AgentLoop 层兜底，使直接调用
+	// （测试/嵌入式用法）同样安全。
+	reloadMu sync.Mutex
 }
 
 // processOptions 配置消息的处理方式
@@ -422,6 +429,21 @@ type turnEventScope struct {
 // ReloadProviderAndConfig 在正确同步下原子地替换 provider 与 config。
 // 它使用 context 允许调用方控制超时。
 // 如果重载失败或上下文被取消，则返回错误。
+//
+// 关闭/回收顺序（T-CONC-03）：
+//  1. 先在 al.mu 写锁下原子替换 cfg/registry/fallback：新回合从此刻起使用
+//     新 registry，在途回合继续持有调用开始时的旧 *AgentInstance。
+//  2. 按新 workspace 重建（必要时停止旧）维护调度器，避免旧调度器在
+//     工具/记忆资源回收后仍执行作业。
+//  3. 停用旧 MCP 运行时并关闭旧 MCP manager，再用新配置初始化 MCP；旧
+//     registry 中的 MCP 工具因此在关闭后只会返回 “manager is closed” 错误，
+//     不会 panic（MCP Manager 的 CallTool 对已关闭状态有保护）。
+//  4. 等待在途 LLM 请求排空后再关闭旧 provider（有宽限期，见
+//     closeReloadedProvider）。
+//  5. 最后 retire 旧 registry：它不再被新回合使用，但可能仍被在途回合引用；
+//     retire 只标记退役，等最后一个在途回合释放租约后才真正 Close（释放
+//     会话存储等资源）。因此旧 registry 的 tools/agent 对象在回合期间保持
+//     可用，且每次 reload 不会泄漏上一代 registry。
 func (al *AgentLoop) ReloadProviderAndConfig(
 	ctx context.Context,
 	provider providers.LLMProvider,
@@ -434,6 +456,12 @@ func (al *AgentLoop) ReloadProviderAndConfig(
 	if cfg == nil {
 		return fmt.Errorf("config cannot be nil")
 	}
+
+	// 串行化重载：两条并发重载会互相替换 registry/MCP/Hook 运行时，
+	// 使后完成的一条把工具注册进已退役的 registry。网关已有 reloading CAS，
+	// 这里在 AgentLoop 层兜底（直接 API 调用同样安全）。
+	al.reloadMu.Lock()
+	defer al.reloadMu.Unlock()
 
 	var registry *AgentRegistry
 	func() {
@@ -515,6 +543,10 @@ func (al *AgentLoop) ReloadProviderAndConfig(
 		}
 	}
 
+	// 旧 registry 延迟回收：在途回合仍持有旧 agent 及其会话/工具；等它们
+	// 释放租约后再关闭，避免在回合写入会话存储期间关闭资源。
+	oldRegistry.retire()
+
 	logger.InfoCF("agent", "Provider and config reloaded successfully",
 		map[string]any{
 			"model": cfg.Agents.Defaults.GetModelName(),
@@ -551,6 +583,14 @@ func (al *AgentLoop) runAgentLoop(
 	agent *AgentInstance,
 	opts processOptions,
 ) (string, string, *providers.UsageInfo, error) {
+	// T-CONC-03：整个回合（LLM 调用 + 工具批 + 收尾）持有该 agent 所属
+	// registry 的租约。热重载替换 registry 后，旧 registry 只退役不立即关闭，
+	// 等最后一个在途回合释放租约再回收，从而避免回合中途会话/工具资源被关闭。
+	if agent != nil && agent.registry != nil {
+		agent.registry.acquireTurnLease()
+		defer agent.registry.releaseTurnLease()
+	}
+
 	opts = normalizeProcessOptions(opts)
 	var err error
 	opts, err = resolveTurnProfileOptions(al.GetConfig(), opts)

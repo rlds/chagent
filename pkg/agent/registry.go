@@ -2,6 +2,7 @@ package agent
 
 import (
 	"sync"
+	"sync/atomic"
 
 	"github.com/rlds/chagent/pkg/bus"
 	"github.com/rlds/chagent/pkg/config"
@@ -12,11 +13,30 @@ import (
 )
 
 // AgentRegistry 管理多个 agent 实例并将消息路由到它们。
+//
+// 并发/生命周期契约（T-CONC-03）：
+//   - cfg/agents/resolver 的读写由 mu 保护；GetAgent/ListAgentIDs 等可以在
+//     任意 goroutine 中并发调用。
+//   - 热重载（AgentLoop.ReloadProviderAndConfig）会创建新 registry 并原子替换
+//     旧 registry；在途回合仍持有旧 *AgentInstance（及其 Tools/Sessions）。
+//     因此旧 registry 必须通过 retire + 租约延迟 Close：最后一个在途回合
+//     释放租约后才真正关闭会话存储等资源，而不是在替换瞬间关闭。
+//   - Close 幂等；retire 后仍可调用 GetAgent 等只读方法（旧的 agent 对象在
+//     最后一个回合结束前始终有效）。
 type AgentRegistry struct {
 	cfg      *config.Config
 	agents   map[string]*AgentInstance
 	resolver *routing.RouteResolver
 	mu       sync.RWMutex
+
+	// 生命周期租约：reload 换入新 registry 后，旧 registry 只标记 retired；
+	// 最后一个租约释放时才真正 Close。这保证在途回合使用旧 agent/工具期间
+	// 不会有资源被关闭，同时避免每次 reload 都泄漏旧 registry。
+	lifecycleMu sync.Mutex
+	leases      int
+	retired     bool
+	closed      atomic.Bool
+	closeOnce   sync.Once
 }
 
 // NewAgentRegistry 根据配置创建注册表，并实例化所有 agent。
@@ -41,6 +61,7 @@ func NewAgentRegistry(
 			logger.ErrorCF("agent", "Refusing to register implicit main agent: session store unavailable",
 				map[string]any{"error": instance.SessionInitErr.Error()})
 		} else {
+			instance.registry = registry
 			registry.agents["main"] = instance
 		}
 		logger.InfoCF("agent", "Created implicit main agent (no agents.list configured)", nil)
@@ -54,6 +75,7 @@ func NewAgentRegistry(
 					map[string]any{"agent_id": id, "error": instance.SessionInitErr.Error()})
 				continue
 			}
+			instance.registry = registry
 			registry.agents[id] = instance
 			logger.InfoCF("agent", "Registered agent",
 				map[string]any{
@@ -81,6 +103,84 @@ func (r *AgentRegistry) GetAgent(agentID string) (*AgentInstance, bool) {
 	id := routing.NormalizeAgentID(agentID)
 	agent, ok := r.agents[id]
 	return agent, ok
+}
+
+// acquireTurnLease 登记一个正在使用本 registry 的回合。
+//
+// 调用方必须在回合结束后配对调用 releaseTurnLease。只有经 runAgentLoop
+// 执行的完整回合（LLM 调用 + 工具批 + 收尾）持有租约，使 reload 可以在
+// 不阻塞在途回合的前提下延迟关闭旧 registry。
+func (r *AgentRegistry) acquireTurnLease() {
+	if r == nil {
+		return
+	}
+	r.lifecycleMu.Lock()
+	r.leases++
+	r.lifecycleMu.Unlock()
+}
+
+// releaseTurnLease 释放一个回合租约；若 registry 已退役且无在途回合，则关闭。
+func (r *AgentRegistry) releaseTurnLease() {
+	if r == nil {
+		return
+	}
+	r.lifecycleMu.Lock()
+	if r.leases > 0 {
+		r.leases--
+	}
+	closeNow := r.retired && r.leases == 0
+	r.lifecycleMu.Unlock()
+	if closeNow {
+		r.closeRetired()
+	}
+}
+
+// retire 把 registry 标记为退役（reload 已换入新 registry）。
+// 若此刻没有在途回合则立即关闭；否则由最后一个 releaseTurnLease 关闭。
+func (r *AgentRegistry) retire() {
+	if r == nil {
+		return
+	}
+	r.lifecycleMu.Lock()
+	r.retired = true
+	closeNow := r.leases == 0
+	r.lifecycleMu.Unlock()
+	if closeNow {
+		r.closeRetired()
+	}
+}
+
+func (r *AgentRegistry) closeRetired() {
+	if r == nil {
+		return
+	}
+	// 注意：这里不能再调用 Close()——Close 内部使用同一个 closeOnce，
+	// 在 Once.Do 的回调里再次 Do 同一个 sync.Once 会永久阻塞。
+	r.closeOnce.Do(func() {
+		logger.InfoCF("agent", "Closing retired agent registry", map[string]any{
+			"agents": len(r.ListAgentIDs()),
+		})
+		r.closeAgentsLocked()
+	})
+}
+
+// lifecycleSnapshot 返回租约/退役/关闭状态（供测试与诊断使用）。
+func (r *AgentRegistry) lifecycleSnapshot() (leases int, retired, closed bool) {
+	if r == nil {
+		return 0, false, false
+	}
+	r.lifecycleMu.Lock()
+	leases, retired = r.leases, r.retired
+	r.lifecycleMu.Unlock()
+	return leases, retired, r.closed.Load()
+}
+
+// isClosed 报告 registry 是否已关闭（供测试与诊断使用）。
+func (r *AgentRegistry) isClosed() bool {
+	if r == nil {
+		return false
+	}
+	return r.closed.Load()
 }
 
 // ResolveRoute 确定由哪个 agent 处理规范化后的入站上下文。
@@ -170,11 +270,29 @@ func (r *AgentRegistry) ForEachTool(name string, fn func(tools.Tool)) {
 	}
 }
 
-// Close 释放所有已注册 agent 持有的资源。
+// Close 释放所有已注册 agent 持有的资源。它可由 AgentLoop.Close（当前
+// registry）与退役路径（旧 registry）调用，因此必须幂等：并发/重复调用
+// 只执行一次关闭。
 func (r *AgentRegistry) Close() {
+	if r == nil {
+		return
+	}
+	r.closeOnce.Do(r.closeAgentsLocked)
+}
+
+// closeAgentsLocked 执行实际的关闭；调用方负责保证只执行一次（closeOnce）。
+func (r *AgentRegistry) closeAgentsLocked() {
+	r.closed.Store(true)
 	r.mu.RLock()
-	defer r.mu.RUnlock()
+	agents := make([]*AgentInstance, 0, len(r.agents))
 	for _, agent := range r.agents {
+		agents = append(agents, agent)
+	}
+	r.mu.RUnlock()
+	for _, agent := range agents {
+		if agent == nil {
+			continue
+		}
 		if err := agent.Close(); err != nil {
 			logger.WarnCF("agent", "Failed to close agent",
 				map[string]any{"agent_id": agent.ID, "error": err.Error()})

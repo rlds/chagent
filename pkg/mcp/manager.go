@@ -943,14 +943,21 @@ func (m *Manager) reconnectServer(
 
 // Close 关闭所有 server 连接
 func (m *Manager) Close() error {
-	// 用 Swap 原子地设置 closed=true 并取出旧值
-	// 这样可避免与 CallTool 的 closed 检查产生 TOCTOU 竞态
+	// closed=true 必须在 m.mu 写锁下设置：CallTool 在 m.mu.RLock 内完成
+	// “再次检查 closed + wg.Add(1)”，因此锁能保证 Add 与 Wait 之间不会交错。
+	// 若像旧实现那样在锁外 Swap，存在如下窗口：CallTool 通过两次 closed
+	// 检查后阻塞在 RLock，Close 置 closed 并进入 wg.Wait，随后 CallTool
+	// wg.Add(1) —— 与 Wait 并发（sync.WaitGroup 未定义行为，-race 会报
+	// “WaitGroup misuse / data race”）。
+	m.mu.Lock()
 	if m.closed.Swap(true) {
+		m.mu.Unlock()
 		return nil // 已经关闭
 	}
+	m.mu.Unlock()
 
-	// 关闭 session 之前先等待所有进行中的 CallTool 调用结束
-	// closed=true 设置之后，新的 CallTool 无法开始（它们会先检查 closed）
+	// 关闭 session 之前先等待所有进行中的 CallTool 调用结束。
+	// 上面的写锁已保证此后的 CallTool 只会看到 closed=true 并提前返回。
 	m.wg.Wait()
 
 	m.mu.Lock()

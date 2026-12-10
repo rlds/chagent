@@ -31,7 +31,7 @@ func NewPipeline(al *AgentLoop) *Pipeline {
 		Cfg:            al.GetConfig(),
 		ContextManager: al.contextManager,
 		Hooks:          al.hooks,
-		Fallback:       al.fallback,
+		Fallback:       al.currentFallback(),
 		ChannelManager: al.channelManager,
 		MediaStore:     al.mediaStore,
 		Steering:       al.steering,
