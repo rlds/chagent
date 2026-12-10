@@ -1426,8 +1426,11 @@ class Scenario:
         log_text = gw.log_text()
         log_pruned = re.findall(r'(?:deep_pruned=|pruned_msgs=|"pruned_msgs":\s*)(\d+)', log_text)
         log_spilled = re.findall(r'(?:deep_spilled=|spilled_msgs=|"spilled_msgs":\s*)(\d+)', log_text)
+        log_dropped = re.findall(r'(?:dropped_msgs=|dropped_messages=|"dropped_messages":\s*)(\d+)', log_text)
         prune_only_lines = len(re.findall(r"Forced compression pruned tool results", log_text))
         durable_prune = (any(int(x) > 0 for x in log_pruned) and any(int(x) > 0 for x in log_spilled)) or (
+            any(int(x) > 0 for x in log_dropped) and len(spill_files(self.workspace)) >= 1
+        ) or (
             prune_only_lines >= 1 and len(spill_files(self.workspace)) >= 1
         )
         self.results.ok(

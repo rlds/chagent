@@ -545,6 +545,13 @@ func dropOldestTurnsUntilFit(
 		return keptProtected, nil, 0
 	}
 	turns := parseTurnBoundaries(stable)
+	if len(turns) == 0 {
+		// stable 可能不含任何完整回合边界（例如只剩 assistant/tool 消息）；
+		// 此时无法安全丢弃，保留 stable + protected，避免对空 turns 取 [1:] 触发 panic。
+		kept := append([]providers.Message(nil), stable...)
+		kept = append(kept, keptProtected...)
+		return kept, nil, 0
+	}
 	for _, start := range turns[1:] {
 		candidate := append(append([]providers.Message(nil), stable[start:]...), keptProtected...)
 		if !overBudget(candidate) {
