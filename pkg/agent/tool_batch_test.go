@@ -284,7 +284,7 @@ func TestBatchErrorIsolation(t *testing.T) {
 func TestBatchAllSafeParallel(t *testing.T) {
 	items := []toolBatchItem{
 		{Index: 0, Tool: "read_file"},
-		{Index: 1, Tool: "list_dir"},
+		{Index: 1, Tool: "glob"},
 		{Index: 2, Tool: "web_search"},
 	}
 	const wantConcurrent = 3
