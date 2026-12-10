@@ -2410,6 +2410,45 @@ func TestWebTool_AutoProviderRoutesQueryLanguageBetweenSogouAndDuckDuckGo(t *tes
 	}
 }
 
+// TestWebSearchTool_CountOutOfRangeRejected 验证 count 越界时给出明确错误，
+// 而不是静默回退到默认数量；合法范围不受影响。
+func TestWebSearchTool_CountOutOfRangeRejected(t *testing.T) {
+	tool, err := NewWebSearchTool(WebSearchToolOptions{
+		KagiEnabled:    true,
+		KagiAPIKeys:    []string{"test-key"},
+		KagiMaxResults: 5,
+	})
+	if err != nil {
+		t.Fatalf("NewWebSearchTool() error: %v", err)
+	}
+	if tool == nil {
+		t.Fatal("NewWebSearchTool() returned nil for kagi test provider")
+	}
+
+	// 越界在调用 provider 之前就被拒绝，不会发起网络请求。
+	for _, count := range []int64{0, 11, -1} {
+		result := tool.Execute(context.Background(), map[string]any{
+			"query": "golang",
+			"count": float64(count),
+		})
+		if !result.IsError {
+			t.Fatalf("count=%d should be rejected, got success: %s", count, result.ForLLM)
+		}
+		if !strings.Contains(result.ForLLM, "count 必须在 1 到 10 之间") {
+			t.Fatalf("count=%d error should be explicit, got: %s", count, result.ForLLM)
+		}
+	}
+
+	// 非整数 count 仍然给出格式错误。
+	result := tool.Execute(context.Background(), map[string]any{
+		"query": "golang",
+		"count": float64(2.5),
+	})
+	if !result.IsError || !strings.Contains(result.ForLLM, "必须是整数") {
+		t.Fatalf("fractional count should be rejected, got: %s", result.ForLLM)
+	}
+}
+
 type roundTripFunc func(*http.Request) (*http.Response, error)
 
 func (fn roundTripFunc) RoundTrip(req *http.Request) (*http.Response, error) {

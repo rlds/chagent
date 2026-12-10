@@ -281,8 +281,13 @@ func (r *ToolRegistry) ExecuteWithContext(
 		).WithError(fmt.Errorf("tool not found"))
 	}
 
-	// 依据工具声明的 schema 校验参数。
-	if err := validateToolArgs(tool.Parameters(), args); err != nil {
+	// 依据工具声明的 schema 校验参数。MCP/第三方工具声明
+	// AdditionalPropertiesAllowed 后采用 JSON Schema 的宽松默认语义。
+	validateOpts := validateOptions{}
+	if lenient, ok := tool.(AdditionalPropertiesAllowed); ok && lenient.AdditionalPropertiesAllowed() {
+		validateOpts.allowAdditionalByDefault = true
+	}
+	if err := validateToolArgsWithOptions(tool.Parameters(), args, validateOpts); err != nil {
 		logger.WarnCF("tool", "Tool argument validation failed",
 			map[string]any{"tool": name, "error": err.Error()})
 		return ErrorResult(fmt.Sprintf("工具 %q 的参数无效：%s", name, err)).
