@@ -144,13 +144,16 @@ func (r BlockedReason) Fingerprint() string {
 // 它防止同一轮内的重复阻塞尝试被算作不同轮次。该字段会被持久化，
 // 因此重启不会重置阈值。
 type State struct {
-	Version            int            `json:"version"`
-	Objective          string         `json:"objective"`
-	Phase              Phase          `json:"phase"`
-	Todos              []Todo         `json:"todos,omitempty"`
-	Round              int            `json:"round"`
-	MaxRounds          int            `json:"max_rounds"`
-	LastProgressAt     time.Time      `json:"last_progress_at,omitempty"`
+	Version        int       `json:"version"`
+	Objective      string    `json:"objective"`
+	Phase          Phase     `json:"phase"`
+	Todos          []Todo    `json:"todos,omitempty"`
+	Round          int       `json:"round"`
+	MaxRounds      int       `json:"max_rounds"`
+	LastProgressAt time.Time `json:"last_progress_at,omitempty"`
+	// NextWakeupAt 是自主驱动器下一次允许开始轮次的最早时间（defer）。
+	// 零值表示没有额外延迟；旧状态缺少该字段时按零值兼容。
+	NextWakeupAt       time.Time      `json:"next_wakeup_at,omitempty"`
 	NoProgressRounds   int            `json:"no_progress_rounds,omitempty"`
 	BlockerFingerprint string         `json:"blocker_fingerprint,omitempty"`
 	BlockerRounds      int            `json:"blocker_rounds,omitempty"`

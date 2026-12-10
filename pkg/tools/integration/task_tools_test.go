@@ -640,7 +640,7 @@ func TestTaskToolDescriptionsAndSchemas(t *testing.T) {
 	properties, _ := updateSchema["properties"].(map[string]any)
 	action, _ := properties["action"].(map[string]any)
 	enum, _ := action["enum"].([]string)
-	if len(enum) != 5 {
+	if len(enum) != 6 {
 		t.Fatalf("task_update action enum = %v", enum)
 	}
 

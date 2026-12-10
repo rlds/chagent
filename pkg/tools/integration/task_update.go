@@ -25,7 +25,7 @@ func (t *TaskUpdateTool) Name() string { return "task_update" }
 
 // Description 实现 Tool（提示词 P-13，中文）。
 func (t *TaskUpdateTool) Description() string {
-	return "更新当前会话的任务状态。使用 start 从明确的人类或调度器请求创建任务；使用 pause/resume/complete/block 改变阶段。恢复 blocked 任务需要直接的人类请求。没有具体证据不要标记完成。同一个条件未连续持续至少 3 轮前不要标记阻塞。"
+	return "更新当前会话的任务状态。使用 start 从明确的人类或调度器请求创建任务；使用 pause/resume/complete/block 改变阶段；使用 defer 为下一次自主续跑设置等待（例如等待外部任务完成）。恢复 blocked 任务需要直接的人类请求。没有具体证据不要标记完成。同一个条件未连续持续至少 3 轮前不要标记阻塞。"
 }
 
 // Parameters 实现 Tool（提示词 P-13）。
@@ -35,10 +35,11 @@ func (t *TaskUpdateTool) Parameters() map[string]any {
 		"properties": map[string]any{
 			"action": map[string]any{
 				"type": "string",
-				"description": "start、pause、resume、complete 或 block。" +
+				"description": "start、pause、resume、complete、block 或 defer。" +
 					"start 需要直接的人类或调度器请求；complete 需要证据；" +
-					"block 需要同一个具体条件连续至少 3 轮。",
-				"enum": []string{"start", "pause", "resume", "complete", "block"},
+					"block 需要同一个具体条件连续至少 3 轮；" +
+					"defer 用于等待外部事件后再继续自主执行。",
+				"enum": []string{"start", "pause", "resume", "complete", "block", "defer"},
 			},
 			"objective": map[string]any{
 				"type":        "string",
@@ -47,6 +48,10 @@ func (t *TaskUpdateTool) Parameters() map[string]any {
 			"max_rounds": map[string]any{
 				"type":        "integer",
 				"description": "可选的轮次上限（1–200），用于 start/resume。",
+			},
+			"delay_seconds": map[string]any{
+				"type":        "integer",
+				"description": "defer 时必填：下一次自主轮次前等待的秒数（受配置上限约束）。",
 			},
 			"blocked_reason": map[string]any{
 				"type":        "string",
@@ -89,11 +94,13 @@ func (t *TaskUpdateTool) Execute(ctx context.Context, args map[string]any) *Tool
 		return t.complete(store, sessionKey, state, found, args, now)
 	case "block":
 		return t.block(store, sessionKey, state, found, args, now)
+	case "defer":
+		return t.deferUpdate(store, sessionKey, state, found, args, now)
 	case "":
 		return ErrorResult("错误：无效参数：`action` 不能为空")
 	default:
 		return ErrorResult(fmt.Sprintf(
-			"错误：无效 action：%q；必须是 start、pause、resume、complete 或 block", action,
+			"错误：无效 action：%q；必须是 start、pause、resume、complete、block 或 defer", action,
 		))
 	}
 }
@@ -308,6 +315,45 @@ func (t *TaskUpdateTool) block(
 	}
 	return NewToolResult(fmt.Sprintf(
 		"任务已标记为阻塞：%s：%s。", reason.Code, reason.Message,
+	))
+}
+
+// deferUpdate 为下一次自主轮次设置最早开始时间。
+// 它不记为进展、不推进轮次；等待期间用户消息或 /stop 仍可抢占。
+func (t *TaskUpdateTool) deferUpdate(
+	store taskstate.Store,
+	sessionKey string,
+	state taskstate.State,
+	found bool,
+	args map[string]any,
+	now time.Time,
+) *ToolResult {
+	if !found {
+		return noTaskStateError(t.Name())
+	}
+	if state.Phase != taskstate.PhaseActive {
+		return ErrorResult(fmt.Sprintf(
+			"错误：只有 active 任务可以 defer，当前阶段为 %s", state.Phase,
+		))
+	}
+	delay, provided, err := getIntArg(args, "delay_seconds")
+	if err != nil {
+		return ErrorResult("错误：无效参数：" + err.Error())
+	}
+	if !provided || delay <= 0 {
+		return ErrorResult("错误：task_update defer 需要 delay_seconds（正整数秒）")
+	}
+	maxDelay := t.opts.deferMaxSeconds()
+	if delay > maxDelay {
+		delay = maxDelay
+	}
+	state.SetNextWakeup(now.Add(time.Duration(delay) * time.Second))
+	if persistResult := persistState(store, sessionKey, state); persistResult != nil {
+		return persistResult
+	}
+	return NewToolResult(fmt.Sprintf(
+		"已设置 defer：下一次自主轮次将在约 %d 秒后开始（上限 %d 秒）；等待期间新的用户消息或 /stop 可提前打断。",
+		delay, maxDelay,
 	))
 }
 

@@ -183,9 +183,12 @@ func (c *RuntimeContextConfig) Validate() error {
 
 // AutonomyConfig 控制一轮结束后自主续跑的轮次。
 type AutonomyConfig struct {
-	Enabled                 bool `json:"enabled"`
-	MaxRounds               int  `json:"max_rounds,omitempty"`
-	RoundDelayMS            int  `json:"round_delay_ms,omitempty"`
+	Enabled      bool `json:"enabled"`
+	MaxRounds    int  `json:"max_rounds,omitempty"`
+	RoundDelayMS int  `json:"round_delay_ms,omitempty"`
+	// DeferMaxSeconds 是 task_update defer 允许的最大等待秒数。
+	// 省略或非正值使用默认值（21600 秒 = 6 小时）。
+	DeferMaxSeconds         int  `json:"defer_max_seconds,omitempty"`
 	NoProgressRounds        int  `json:"no_progress_rounds,omitempty"`
 	ResumeOnStart           bool `json:"resume_on_start,omitempty"`
 	SendIntermediate        bool `json:"send_intermediate,omitempty"`
@@ -199,6 +202,7 @@ func DefaultAutonomyConfig() AutonomyConfig {
 		Enabled:                 true,
 		MaxRounds:               20,
 		RoundDelayMS:            1000,
+		DeferMaxSeconds:         21600,
 		NoProgressRounds:        3,
 		ResumeOnStart:           false,
 		SendIntermediate:        false,
@@ -216,6 +220,9 @@ func (c *AutonomyConfig) ApplyDefaults() {
 	}
 	if c.RoundDelayMS <= 0 {
 		c.RoundDelayMS = 1000
+	}
+	if c.DeferMaxSeconds <= 0 {
+		c.DeferMaxSeconds = 21600
 	}
 	if c.NoProgressRounds <= 0 {
 		c.NoProgressRounds = 3
@@ -238,6 +245,12 @@ func (c *AutonomyConfig) Validate() error {
 	}
 	if c.RoundDelayMS < 0 {
 		return fmt.Errorf("agents.defaults.autonomy.round_delay_ms must be >= 0")
+	}
+	if c.DeferMaxSeconds < 0 || c.DeferMaxSeconds > 604800 {
+		return fmt.Errorf(
+			"agents.defaults.autonomy.defer_max_seconds must be between 0 and 604800, got %d",
+			c.DeferMaxSeconds,
+		)
 	}
 	return nil
 }

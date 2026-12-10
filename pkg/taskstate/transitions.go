@@ -235,6 +235,26 @@ func (s *State) MarkProgress(now time.Time) {
 	s.UpdatedAt = now
 }
 
+// SetNextWakeup 记录下一次自主轮次的最早开始时间（自定步 defer）。
+// 它只影响调度延迟：既不记为进展，也不推进轮次计数器。
+func (s *State) SetNextWakeup(until time.Time) {
+	s.NextWakeupAt = until.UTC()
+}
+
+// ClearNextWakeup 清除剩余的 defer 等待。
+func (s *State) ClearNextWakeup() {
+	s.NextWakeupAt = time.Time{}
+}
+
+// WakeupDelay 返回距离下一次最早开始时间的剩余时长；
+// 未设置或已过期时返回 0。
+func (s *State) WakeupDelay(now time.Time) time.Duration {
+	if s.NextWakeupAt.IsZero() || !s.NextWakeupAt.After(now) {
+		return 0
+	}
+	return s.NextWakeupAt.Sub(now)
+}
+
 // RecordNoProgressRound 递增连续无进展计数器
 // 并返回新值。
 func (s *State) RecordNoProgressRound(now time.Time) int {

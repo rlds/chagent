@@ -191,6 +191,7 @@ func NewAgentInstance(
 		BlockedThreshold:        defaults.Autonomy.NoProgressRounds,
 		DefaultMaxRounds:        defaults.Autonomy.MaxRounds,
 		AllowParallelInProgress: defaults.Autonomy.AllowParallelInProgress,
+		DeferMaxSeconds:         defaults.Autonomy.DeferMaxSeconds,
 	}
 	if cfg.Tools.IsToolEnabled("task") {
 		toolsRegistry.Register(integrationtools.NewTaskGetTool(taskOpts))

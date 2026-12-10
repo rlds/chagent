@@ -37,6 +37,9 @@ type TaskToolOptions struct {
 	// AllowParallelInProgress 允许 todo_write 中存在多个
 	// in_progress 待办。Chess 默认为 false。
 	AllowParallelInProgress bool
+	// DeferMaxSeconds 是 task_update defer 允许的最大等待秒数。
+	// 非正值使用默认 21600（6 小时）。
+	DeferMaxSeconds int
 }
 
 func (o TaskToolOptions) authority() Authority {
@@ -65,6 +68,13 @@ func (o TaskToolOptions) defaultMaxRounds() int {
 		return o.DefaultMaxRounds
 	}
 	return taskstate.DefaultMaxRounds
+}
+
+func (o TaskToolOptions) deferMaxSeconds() int {
+	if o.DeferMaxSeconds > 0 {
+		return o.DeferMaxSeconds
+	}
+	return 21600
 }
 
 // resolveStore 返回任务状态存储；配置的存储不支持任务状态时返回 nil。
