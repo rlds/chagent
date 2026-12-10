@@ -2,6 +2,7 @@ package sessionquery
 
 import (
 	"context"
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"strings"
@@ -479,5 +480,104 @@ func TestSearchBadMetaFallsBackToStem(t *testing.T) {
 	}
 	if !strings.Contains(text, "meta 无法解析") {
 		t.Fatalf("badmeta 缺少诊断:\n%s", text)
+	}
+}
+
+// TestSearchMetaSkipCountsNonEmptyLinesOnly 是 T-MEM-01 的“修复前失败”用例：
+// meta.skip 是 JSONLStore 的“非空物理行”偏移量（readMessages 只对非空行计数），
+// 而 session_search/session_trace 之前按“所有物理行（含空行）”比较 skip，
+// 在崩溃恢复产生空行后会把已逻辑截断的消息检索出来（或漏掉最近消息）。
+func TestSearchMetaSkipCountsNonEmptyLinesOnly(t *testing.T) {
+	workspace, sessionsDir := newTestWorkspace(t)
+	// 物理行：1=已截断, 2=空行（崩溃恢复补的分隔换行）, 3=已截断, 4=最近消息。
+	writeRawSession(t, sessionsDir, "agent_main_blank_skip", []string{
+		`{"role":"user","content":"trimmed-marker 已逻辑截断"}`,
+		"",
+		`{"role":"assistant","content":"trimmed-marker 同样已逻辑截断"}`,
+		`{"role":"user","content":"visible-marker 最近消息"}`,
+	})
+	metaBytes, err := json.Marshal(sessionMetaFile{
+		Key:       "agent:main:blank-skip",
+		Skip:      2,
+		Count:     3,
+		CreatedAt: fixtureT0,
+		UpdatedAt: fixtureT0,
+	})
+	if err != nil {
+		t.Fatalf("序列化 meta 失败: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(sessionsDir, "agent_main_blank_skip.meta.json"), metaBytes, 0o644); err != nil {
+		t.Fatalf("写入 meta 失败: %v", err)
+	}
+
+	trimmed := NewSearchTool(workspace).Execute(context.Background(), map[string]any{
+		"query": "trimmed-marker", "session": "agent:main:blank-skip",
+	})
+	if trimmed.IsError {
+		t.Fatalf("检索返回错误: %s", resultContent(trimmed))
+	}
+	if !strings.Contains(resultContent(trimmed), "未找到匹配") {
+		t.Fatalf("skip 之前（已被逻辑截断）的消息不应被检索:\n%s", resultContent(trimmed))
+	}
+
+	visible := NewSearchTool(workspace).Execute(context.Background(), map[string]any{
+		"query": "visible-marker", "session": "agent:main:blank-skip",
+	})
+	if visible.IsError {
+		t.Fatalf("检索返回错误: %s", resultContent(visible))
+	}
+	text := resultContent(visible)
+	// 行号仍报告物理行号（1 起，便于 `path:line` 定位）：最近消息在第 4 物理行。
+	if !strings.Contains(text, "sessions/agent_main_blank_skip.jsonl:4 user: ") {
+		t.Fatalf("最近消息未按物理行号命中:\n%s", text)
+	}
+	if strings.Contains(text, "sessions/agent_main_blank_skip.jsonl:3 ") {
+		t.Fatalf("检索越过 skip 命中了已截断消息:\n%s", text)
+	}
+
+	// session_trace 使用同一 skip 口径：回合成从第 4 物理行开始。
+	trace := NewTraceTool(workspace).Execute(context.Background(), map[string]any{
+		"session": "agent:main:blank-skip",
+	})
+	if trace.IsError {
+		t.Fatalf("session_trace 返回错误: %s", resultContent(trace))
+	}
+	if traceText := resultContent(trace); !strings.Contains(traceText, "turn 1: lines 4-4") {
+		t.Fatalf("session_trace 回合行号未按 skip 口径对齐:\n%s", traceText)
+	}
+}
+
+// TestSearchSkipOversizeLineCountedAsLine 确保超长行在被 skip 掉时仍计入逻辑行号，
+// 且不会再被当作“可见超长行”重复诊断。
+func TestSearchSkipOversizeLineCountedAsLine(t *testing.T) {
+	workspace, sessionsDir := newTestWorkspace(t)
+	oversize := `{"role":"user","content":"` + repeatRunes("超", 2048) + `"}`
+
+	writeRawSession(t, sessionsDir, "agent_main_oversize_skip", []string{
+		oversize,
+		"",
+		`{"role":"user","content":"keep-visible"}`,
+	})
+	metaBytes, err := json.Marshal(sessionMetaFile{Key: "agent:main:oversize-skip", Skip: 1})
+	if err != nil {
+		t.Fatalf("序列化 meta 失败: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(sessionsDir, "agent_main_oversize_skip.meta.json"), metaBytes, 0o644); err != nil {
+		t.Fatalf("写入 meta 失败: %v", err)
+	}
+
+	tool := NewSearchToolWithOptions(workspace, Options{MaxLineBytes: 256})
+	result := tool.Execute(context.Background(), map[string]any{
+		"query": "keep-visible", "session": "agent:main:oversize-skip",
+	})
+	if result.IsError {
+		t.Fatalf("检索返回错误: %s", resultContent(result))
+	}
+	text := resultContent(result)
+	if !strings.Contains(text, "sessions/agent_main_oversize_skip.jsonl:3 user: ") {
+		t.Fatalf("超长行之后的可见消息未按物理行号命中:\n%s", text)
+	}
+	if strings.Contains(text, "超过单行字节上限") {
+		t.Fatalf("skip 范围内的超长行不应作为可见降级诊断:\n%s", text)
 	}
 }

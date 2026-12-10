@@ -1,6 +1,8 @@
 package session_test
 
 import (
+	"context"
+	"errors"
 	"fmt"
 	"testing"
 
@@ -320,5 +322,91 @@ func TestJSONLBackend_EnsureSessionMetadata_DoesNotOverwriteNonEmptyCanonicalHis
 	history := b.GetHistory(canonicalKey)
 	if len(history) != 1 || history[0].Content != "current canonical history" {
 		t.Fatalf("canonical history overwritten: %+v", history)
+	}
+}
+
+// ---------------------------------------------------------------------------
+// T-MEM-01：区分“读失败”与“没有历史”
+// ---------------------------------------------------------------------------
+
+// failingReadStore 包装真实 store，只在历史/摘要读取上注入错误，
+// 用于验证 JSONLBackend 的读失败上报钩子（不静默把读失败当空历史）。
+type failingReadStore struct {
+	memory.Store
+	historyErr error
+	summaryErr error
+}
+
+func (s failingReadStore) GetHistory(context.Context, string) ([]providers.Message, error) {
+	return nil, s.historyErr
+}
+
+func (s failingReadStore) GetSummary(context.Context, string) (string, error) {
+	return "", s.summaryErr
+}
+
+// TestJSONLBackend_ReportsHistoryReadFailures 是 T-MEM-01 的“修复前失败”用例：
+// 底层读取失败必须通过进程内钩子上报，调用方仍拿到空历史（保持“发后即忘”契约）。
+// 修复前 GetHistory/GetSummary 只写 log，上层无法把“读失败”与“空历史”区分开。
+func TestJSONLBackend_ReportsHistoryReadFailures(t *testing.T) {
+	store, err := memory.NewJSONLStore(t.TempDir())
+	if err != nil {
+		t.Fatalf("NewJSONLStore: %v", err)
+	}
+	t.Cleanup(func() { store.Close() })
+
+	historyErr := errors.New("history disk failure")
+	summaryErr := errors.New("summary disk failure")
+	backend := session.NewJSONLBackend(failingReadStore{
+		Store:      store,
+		historyErr: historyErr,
+		summaryErr: summaryErr,
+	})
+
+	var events []session.HistoryReadError
+	session.SetHistoryReadErrorHook(func(event session.HistoryReadError) {
+		events = append(events, event)
+	})
+	t.Cleanup(func() { session.SetHistoryReadErrorHook(nil) })
+
+	if history := backend.GetHistory("agent:main:broken"); len(history) != 0 {
+		t.Fatalf("读失败时 GetHistory 应返回空历史, got %+v", history)
+	}
+	if summary := backend.GetSummary("agent:main:broken"); summary != "" {
+		t.Fatalf("读失败时 GetSummary 应返回空摘要, got %q", summary)
+	}
+
+	if len(events) != 2 {
+		t.Fatalf("expected 2 read-failure events, got %d: %+v", len(events), events)
+	}
+	if events[0].Operation != "get_history" || events[0].SessionKey != "agent:main:broken" {
+		t.Fatalf("history event = %+v", events[0])
+	}
+	if !errors.Is(events[0].Err, historyErr) {
+		t.Fatalf("history event err = %v, want %v", events[0].Err, historyErr)
+	}
+	if events[1].Operation != "get_summary" || !errors.Is(events[1].Err, summaryErr) {
+		t.Fatalf("summary event = %+v", events[1])
+	}
+}
+
+// TestJSONLBackend_EmptyHistoryIsNotReadFailure 确保“会话不存在”仍是空历史而非读失败。
+func TestJSONLBackend_EmptyHistoryIsNotReadFailure(t *testing.T) {
+	b := newBackend(t)
+
+	var events []session.HistoryReadError
+	session.SetHistoryReadErrorHook(func(event session.HistoryReadError) {
+		events = append(events, event)
+	})
+	t.Cleanup(func() { session.SetHistoryReadErrorHook(nil) })
+
+	if history := b.GetHistory("agent:main:missing"); len(history) != 0 {
+		t.Fatalf("missing session history = %+v", history)
+	}
+	if summary := b.GetSummary("agent:main:missing"); summary != "" {
+		t.Fatalf("missing session summary = %q", summary)
+	}
+	if len(events) != 0 {
+		t.Fatalf("不存在的会话不应上报读失败: %+v", events)
 	}
 }
