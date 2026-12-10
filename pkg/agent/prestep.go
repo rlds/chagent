@@ -220,6 +220,7 @@ func supersedeContextMessages(history []providers.Message) []providers.Message {
 	lastRuntime := -1
 	lastTaskState := -1
 	lastSkillCatalog := -1
+	lastMemory := -1
 	for i, msg := range history {
 		if msg.Context == nil {
 			continue
@@ -231,9 +232,11 @@ func supersedeContextMessages(history []providers.Message) []providers.Message {
 			lastTaskState = i
 		case protocoltypes.ContextKindSkillCatalog:
 			lastSkillCatalog = i
+		case protocoltypes.ContextKindMemory:
+			lastMemory = i
 		}
 	}
-	if lastRuntime < 0 && lastTaskState < 0 && lastSkillCatalog < 0 {
+	if lastRuntime < 0 && lastTaskState < 0 && lastSkillCatalog < 0 && lastMemory < 0 {
 		return history
 	}
 	out := make([]providers.Message, 0, len(history))
@@ -252,6 +255,12 @@ func supersedeContextMessages(history []providers.Message) []providers.Message {
 				// 目录消息是整表替换（或退役通知）；只有最新一条生效。
 				// 因此“已移除”通知必须是最后一条目录消息才能保持可见。
 				if i != lastSkillCatalog {
+					continue
+				}
+			case protocoltypes.ContextKindMemory:
+				// 记忆索引消息同样是整表替换；只有最新一条生效，
+				// 使日记/事实变更只保留当前的索引快照。
+				if i != lastMemory {
 					continue
 				}
 			}

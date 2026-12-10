@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 	"unicode"
@@ -32,6 +33,14 @@ const (
 	memoryInjectMax    = 10 * 1024
 	memoryIndexInject  = 4 * 1024
 	memoryRecentInject = 2 * 1024
+
+	// DefaultMemoryInjectMaxTokens 是记忆注入 token 预算的常量上限
+	// （配置项记忆注入上限接线前使用）。实际预算为
+	// min(该上限, 8%×(ContextWindow - MaxTokens))，见 SetInjectBudget。
+	DefaultMemoryInjectMaxTokens = 4096
+
+	// memoryInjectBudgetPercent 是自适应注入预算占有效上下文窗口的百分比。
+	memoryInjectBudgetPercent = 8
 )
 
 // MemoryFact 是一条可检索的长期事实。
@@ -66,6 +75,34 @@ type MemoryStore struct {
 	editConflicts  atomic.Int64
 	secretRejected atomic.Int64
 	injectedBytes  atomic.Int64
+
+	// --- T-MEM-03：索引脏标记 + 去抖惰性重建 ---
+	// memory_edit/add_fact 成功写入事实后只置脏（毫秒级、不读盘、不做 LLM）；
+	// 下一次读取路径若脏且去抖窗口已过才重建 MEMORY.md。
+	indexMu       sync.Mutex
+	indexDirty    atomic.Bool
+	indexDirtyAt  atomic.Int64 // unix nano；0 表示从未置脏
+	indexAttempt  atomic.Int64 // 上次重建尝试的 unix nano
+	indexRebuilds atomic.Int64
+	indexFailures atomic.Int64
+	indexDebounce time.Duration // 0 表示使用 memoryIndexRebuildDebounce
+
+	// --- T-MEM-04：事实 / 相关上下文内存缓存（mtime 签名失效、并发安全）---
+	factsMu        sync.Mutex
+	factsCache     []MemoryFact
+	factsCacheSig  string
+	factReads      atomic.Int64
+	factCacheLoads atomic.Int64
+	factsHookMu    sync.RWMutex
+	factsReadHook  func(path string) ([]byte, error) // 测试可注入的读函数（nil = os.ReadFile）
+	relevantMu     sync.Mutex
+	relevantCache  map[string]memoryRelevantCacheEntry
+	addFactMu      sync.Mutex // add_fact 的进程内 id 生成/写入串行化
+	injectBudgetMu sync.RWMutex
+	// 0 值表示未接线：注入预算退化为 DefaultMemoryInjectMaxTokens。
+	contextWindow   int
+	maxOutputTokens int
+	injectMaxTokens int
 }
 
 // NewMemoryStore 使用给定工作区创建 MemoryStore，并确保目录存在。
@@ -91,6 +128,10 @@ type MemoryStats struct {
 	EditConflicts  int64 `json:"edit_conflicts"`
 	SecretRejected int64 `json:"secret_rejected"`
 	InjectedBytes  int64 `json:"injected_bytes"`
+	IndexRebuilds  int64 `json:"index_rebuilds"`
+	IndexFailures  int64 `json:"index_failures"`
+	FactCacheReads int64 `json:"fact_cache_reads"`
+	FactCacheLoads int64 `json:"fact_cache_loads"`
 }
 
 func (ms *MemoryStore) Stats() MemoryStats {
@@ -104,6 +145,10 @@ func (ms *MemoryStore) Stats() MemoryStats {
 		EditConflicts:  ms.editConflicts.Load(),
 		SecretRejected: ms.secretRejected.Load(),
 		InjectedBytes:  ms.injectedBytes.Load(),
+		IndexRebuilds:  ms.indexRebuilds.Load(),
+		IndexFailures:  ms.indexFailures.Load(),
+		FactCacheReads: ms.factReads.Load(),
+		FactCacheLoads: ms.factCacheLoads.Load(),
 	}
 }
 
@@ -190,7 +235,9 @@ func (ms *MemoryStore) GetRecentDailyNotes(days int) string {
 }
 
 // LoadIndex 读取索引；不存在时从事实文件生成最小索引。
+// 读取路径是 T-MEM-03 的惰性重建入口：脏且去抖窗口已过时先重建 MEMORY.md。
 func (ms *MemoryStore) LoadIndex() string {
+	ms.maybeRebuildIndex()
 	index := ms.ReadLongTerm()
 	if strings.TrimSpace(index) != "" {
 		return index
@@ -229,33 +276,9 @@ func (ms *MemoryStore) BuildIndex(facts []MemoryFact) string {
 }
 
 // ListFacts 读取 topics 与 experiences 下的事实文件。
+// 读取结果按目录 mtime/大小签名做内存缓存（T-MEM-04）：签名不变时不读文件内容。
 func (ms *MemoryStore) ListFacts() ([]MemoryFact, error) {
-	var facts []MemoryFact
-	for _, dir := range []string{ms.topicsDir, ms.expDir} {
-		entries, err := os.ReadDir(dir)
-		if err != nil {
-			continue
-		}
-		for _, entry := range entries {
-			if entry.IsDir() || !strings.HasSuffix(entry.Name(), ".md") {
-				continue
-			}
-			path := filepath.Join(dir, entry.Name())
-			data, err := os.ReadFile(path)
-			if err != nil {
-				continue
-			}
-			fact := parseMemoryFact(path, data, entry.Name())
-			facts = append(facts, fact)
-		}
-	}
-	sort.Slice(facts, func(i, j int) bool {
-		if facts[i].Type != facts[j].Type {
-			return facts[i].Type < facts[j].Type
-		}
-		return facts[i].Title < facts[j].Title
-	})
-	return facts, nil
+	return ms.listFactsCached()
 }
 
 // ReadFact 按 id 读取事实。
@@ -334,44 +357,29 @@ func (ms *MemoryStore) Search(query string, tags []string, typ string, limit int
 
 // GetMemoryContext 返回供 prompt 使用的记忆上下文。
 // 不再注入全文：索引有预算，事实按需由 memory_search 获取。
+// T-MEM-04：记忆索引+今日日记改为持久上下文消息注入（不再进静态 system prompt），
+// 注入总 token 受 min(配置/常量上限, 8%×(ContextWindow-MaxTokens)) 约束，
+// 超预算时输出"已省略"提示而不是静默截断。
 func (ms *MemoryStore) GetMemoryContext() string {
-
-	index := truncateMemoryText(ms.LoadIndex(), memoryIndexInject)
-	recent := truncateMemoryText(ms.GetRecentDailyNotes(1), memoryRecentInject)
-
-	if strings.TrimSpace(index) == "" && strings.TrimSpace(recent) == "" {
-		return ""
-	}
-
-	var sb strings.Builder
-	if index != "" {
-		sb.WriteString("## 长期记忆索引\n\n")
-		sb.WriteString(index)
-	}
-	if recent != "" {
-		if index != "" {
-			sb.WriteString("\n\n---\n\n")
-		}
-		sb.WriteString("## 最近日记\n\n")
-		sb.WriteString(recent)
-	}
-	result := sb.String()
-	if len(result) > memoryInjectMax {
-		result = truncateMemoryText(result, memoryInjectMax)
-	}
-	ms.injectedBytes.Store(int64(len(result)))
-	return result
+	return ms.renderMemoryContext()
 }
 
-func parseMemoryFact(path string, data []byte, filename string) MemoryFact {
+func parseMemoryFact(path string, data []byte, filename string, modTime time.Time) MemoryFact {
 	text := string(data)
 	fact := MemoryFact{
-		ID:        strings.TrimSuffix(filename, ".md"),
-		Type:      "project",
-		Scope:     "project",
-		Path:      relativeMemoryPath(path),
-		CreatedAt: time.Now().Format("2006-01-02"),
-		UpdatedAt: time.Now().Format("2006-01-02"),
+		ID:         strings.TrimSuffix(filename, ".md"),
+		Type:       "project",
+		Scope:      "project",
+		Confidence: "medium",
+		Path:       relativeMemoryPath(path),
+		CreatedAt:  time.Now().Format("2006-01-02"),
+		UpdatedAt:  time.Now().Format("2006-01-02"),
+	}
+	if !modTime.IsZero() {
+		// 文件 mtime 比 "今天" 更能代表事实的实际更新时间；
+		// frontmatter 显式给出 updated_at 时仍以 frontmatter 为准。
+		fact.CreatedAt = modTime.Format("2006-01-02")
+		fact.UpdatedAt = modTime.Format("2006-01-02")
 	}
 	if strings.HasPrefix(text, "---") {
 		parts := strings.SplitN(text, "---", 3)
@@ -522,20 +530,12 @@ func (ms *MemoryStore) RelevantContext(query string, limit, maxBytes int) string
 	if strings.TrimSpace(query) == "" || limit <= 0 {
 		return ""
 	}
-	facts := ms.Search(query, nil, "", limit)
-	if len(facts) == 0 {
-		return ""
+	key := fmt.Sprintf("%s\x00%d\x00%d", strings.TrimSpace(query), limit, maxBytes)
+	sig := ms.factsCacheSignature()
+	if text, ok := ms.relevantContextCacheLookup(key, sig); ok {
+		return text
 	}
-	var sb strings.Builder
-	for _, f := range facts {
-		snippet := firstLine(f.Content)
-		if len(snippet) > 400 {
-			snippet = snippet[:400] + "..."
-		}
-		sb.WriteString(fmt.Sprintf("- [%s] %s\n  path: %s\n  updated: %s\n  %s\n", f.Type, f.Title, f.Path, f.UpdatedAt, snippet))
-		if sb.Len() >= maxBytes {
-			break
-		}
-	}
-	return truncateMemoryText(sb.String(), maxBytes)
+	text := ms.searchRelevantContext(query, limit, maxBytes)
+	ms.relevantContextCacheStore(key, sig, text)
+	return text
 }

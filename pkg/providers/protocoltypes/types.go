@@ -138,6 +138,9 @@ const (
 	ContextKindSkillCatalog          = "skill-catalog"
 	ContextKindLoopGuard             = "loop-guard"
 	ContextKindContextPressure       = "context-pressure"
+	// ContextKindMemory 是 T-MEM-04 的持久记忆上下文消息（记忆索引 + 今日日记）。
+	// 它必须与 static system prompt 分离，使记忆变更不再破坏静态前缀缓存。
+	ContextKindMemory = "memory-context"
 )
 
 // Context 形态描述上下文消息的渲染方式。
@@ -212,6 +215,11 @@ func (m Message) IsLoopGuard() bool {
 // 与 loop-guard 消息一样，它是合成的、非回合起点的上下文消息。
 func (m Message) IsContextPressure() bool {
 	return m.IsContextMessage() && m.Context.Kind == ContextKindContextPressure
+}
+
+// IsMemoryContext 报告消息是否携带持久记忆上下文（记忆索引 + 今日日记）。
+func (m Message) IsMemoryContext() bool {
+	return m.IsContextMessage() && m.Context.Kind == ContextKindMemory
 }
 
 type ToolDefinition struct {

@@ -196,11 +196,12 @@ func TestBuildMessages_CurrentSenderDynamicContext(t *testing.T) {
 // memory, or skills were invisible until process restart.
 func TestMtimeAutoInvalidation(t *testing.T) {
 	tests := []struct {
-		name       string
-		file       string // relative path inside workspace
-		contentV1  string
-		contentV2  string
-		checkField string // substring to verify in rebuilt prompt
+		name        string
+		file        string // relative path inside workspace
+		contentV1   string
+		contentV2   string
+		checkField  string // substring to verify in rebuilt prompt
+		contextOnly bool   // T-MEM-04：记忆移出静态前缀，只验证缓存失效信号与上下文内容
 	}{
 		{
 			name:       "bootstrap file change",
@@ -210,11 +211,12 @@ func TestMtimeAutoInvalidation(t *testing.T) {
 			checkField: "Updated Agent",
 		},
 		{
-			name:       "memory file change",
-			file:       "memory/MEMORY.md",
-			contentV1:  "# Memory\nUser likes Go.",
-			contentV2:  "# Memory\nUser likes Rust.",
-			checkField: "User likes Rust",
+			name:        "memory file change",
+			file:        "memory/MEMORY.md",
+			contentV1:   "# Memory\nUser likes Go.",
+			contentV2:   "# Memory\nUser likes Rust.",
+			checkField:  "User likes Rust",
+			contextOnly: true,
 		},
 	}
 
@@ -245,6 +247,17 @@ func TestMtimeAutoInvalidation(t *testing.T) {
 
 			// Should auto-rebuild without explicit InvalidateCache()
 			sp2 := cb.BuildSystemPromptWithCache()
+			if tt.contextOnly {
+				// T-MEM-04：记忆变更必须被缓存失效机制感知，但静态前缀
+				// 逐字节不变（记忆已在持久上下文消息中）。
+				if sp1 != sp2 {
+					t.Errorf("static prompt hash changed after %s change; memory must not affect the static prefix", tt.file)
+				}
+				if got := cb.memory.GetMemoryContext(); !strings.Contains(got, tt.checkField) {
+					t.Errorf("memory context missing expected content %q after %s change: %q", tt.checkField, tt.file, got)
+				}
+				return
+			}
 			if sp1 == sp2 {
 				t.Errorf("cache not rebuilt after %s change", tt.file)
 			}
@@ -338,10 +351,11 @@ func TestCacheStability(t *testing.T) {
 // modifiedSince (return false on stat error) would miss.
 func TestNewFileCreationInvalidatesCache(t *testing.T) {
 	tests := []struct {
-		name       string
-		file       string // relative path inside workspace
-		content    string
-		checkField string // substring to verify in rebuilt prompt
+		name        string
+		file        string // relative path inside workspace
+		content     string
+		checkField  string // substring to verify in rebuilt prompt
+		contextOnly bool   // T-MEM-04：记忆移出静态前缀
 	}{
 		{
 			name:       "new bootstrap file",
@@ -350,10 +364,11 @@ func TestNewFileCreationInvalidatesCache(t *testing.T) {
 			checkField: "Be kind and helpful",
 		},
 		{
-			name:       "new memory file",
-			file:       "memory/MEMORY.md",
-			content:    "# Memory\nUser prefers dark mode.",
-			checkField: "User prefers dark mode",
+			name:        "new memory file",
+			file:        "memory/MEMORY.md",
+			content:     "# Memory\nUser prefers dark mode.",
+			checkField:  "User prefers dark mode",
+			contextOnly: true,
 		},
 	}
 
@@ -383,6 +398,16 @@ func TestNewFileCreationInvalidatesCache(t *testing.T) {
 
 			// Cache should auto-invalidate because file went from absent -> present
 			sp2 := cb.BuildSystemPromptWithCache()
+			if tt.contextOnly {
+				// T-MEM-04：静态前缀保持稳定，但缓存失效信号与记忆上下文都更新。
+				if sp1 != sp2 {
+					t.Errorf("static prompt should stay stable when memory file is created")
+				}
+				if got := cb.memory.GetMemoryContext(); !strings.Contains(got, tt.checkField) {
+					t.Errorf("memory context missing expected content %q: %q", tt.checkField, got)
+				}
+				return
+			}
 			if !strings.Contains(sp2, tt.checkField) {
 				t.Errorf("cache not invalidated on new file creation: expected %q in prompt", tt.checkField)
 			}

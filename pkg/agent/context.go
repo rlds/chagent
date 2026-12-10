@@ -37,6 +37,8 @@ type ContextBuilder struct {
 	// 空值规范化为 "context"。
 	skillCatalogMode   string
 	skillCatalogSource *SkillCatalogSource
+	// memoryContextSource 把记忆索引 + 今日日记作为持久上下文发布（T-MEM-04）。
+	memoryContextSource *MemoryContextSource
 
 	// system prompt 缓存，避免每次调用都重新构建。
 	// 修复 issue #607：整个上下文被反复重新处理的问题。
@@ -54,6 +56,11 @@ type ContextBuilder struct {
 	// 这样能捕捉到可能不会更新顶层技能根目录 mtime 的嵌套文件
 	// 创建/删除/mtime 变化。
 	skillFilesAtCache map[string]time.Time
+
+	// memoryFilesAtCache 在构建缓存时快照 memory/ 树的文件集合与 mtime（T-MEM-04）。
+	// 日记（memory/YYYYMM/YYYYMMDD.md）与事实文件（topics/experiences）的
+	// 内容变更不会更新 memory/ 顶层目录 mtime，因此需要递归 mtime 摘要。
+	memoryFilesAtCache map[string]time.Time
 }
 
 // WithToolDiscovery 在 MCP discovery 启用（且存在可发现的延迟加载服务器）
@@ -156,6 +163,14 @@ func NewContextBuilder(workspace string) *ContextBuilder {
 	cb.skillCatalogSource = NewSkillCatalogSource(cb.skillsLoader)
 	if err := cb.RegisterContextSource(cb.skillCatalogSource); err != nil {
 		logger.WarnCF("agent", "Failed to register external skill catalog context source", map[string]any{
+			"error": err.Error(),
+		})
+	}
+	// T-MEM-04：记忆索引 + 今日日记从静态 system prompt 移到持久上下文消息，
+	// 使记忆变更不再破坏静态前缀缓存；来源只在其摘要变化时发布新消息。
+	cb.memoryContextSource = NewMemoryContextSource(cb)
+	if err := cb.RegisterContextSource(cb.memoryContextSource); err != nil {
+		logger.WarnCF("agent", "Failed to register memory context source", map[string]any{
 			"error": err.Error(),
 		})
 	}
@@ -393,21 +408,6 @@ func (cb *ContextBuilder) buildSystemPromptParts(opts systemPromptBuildOptions) 
 		})
 	}
 
-	// 记忆上下文
-	memoryContext := cb.memory.GetMemoryContext()
-	if memoryContext != "" {
-		add(PromptPart{
-			ID:      "context.memory",
-			Layer:   PromptLayerContext,
-			Slot:    PromptSlotMemory,
-			Source:  PromptSource{ID: PromptSourceMemory, Name: "memory:workspace"},
-			Title:   "memory",
-			Content: "# 记忆\n\n" + memoryContext,
-			Stable:  true,
-			Cache:   PromptCacheEphemeral,
-		})
-	}
-
 	// 多消息发送（若启用）
 	if cb.splitOnMarker {
 		add(PromptPart{
@@ -461,6 +461,7 @@ func (cb *ContextBuilder) BuildSystemPromptWithCache() string {
 	cb.cachedAt = baseline.maxMtime
 	cb.existedAtCache = baseline.existed
 	cb.skillFilesAtCache = baseline.skillFiles
+	cb.memoryFilesAtCache = baseline.memoryFiles
 
 	logger.DebugCF("agent", "System prompt cached",
 		map[string]any{
@@ -619,6 +620,7 @@ func (cb *ContextBuilder) InvalidateCache() {
 	cb.cachedAt = time.Time{}
 	cb.existedAtCache = nil
 	cb.skillFilesAtCache = nil
+	cb.memoryFilesAtCache = nil
 
 	logger.DebugCF("agent", "System prompt cache invalidated", nil)
 }
@@ -629,13 +631,19 @@ func (cb *ContextBuilder) InvalidateCache() {
 func (cb *ContextBuilder) sourcePaths() []string {
 	agentDefinition := cb.LoadAgentDefinition()
 	paths := agentDefinition.trackedPaths(cb.workspace)
+	memoryDir := cb.memoryDir()
 	paths = append(paths,
-		filepath.Join(cb.workspace, "memory"),
-		filepath.Join(cb.workspace, "memory", "MEMORY.md"),
-		filepath.Join(cb.workspace, "memory", memoryTopicsDir),
-		filepath.Join(cb.workspace, "memory", memoryExperiences),
+		memoryDir,
+		filepath.Join(memoryDir, memoryIndexFile),
+		filepath.Join(memoryDir, memoryTopicsDir),
+		filepath.Join(memoryDir, memoryExperiences),
 	)
 	return uniquePaths(paths)
+}
+
+// memoryDir 返回工作区记忆目录。
+func (cb *ContextBuilder) memoryDir() string {
+	return filepath.Join(cb.workspace, "memory")
 }
 
 // skillRoots 返回所有可能影响 BuildSkillsSummary 输出的技能根目录
@@ -655,9 +663,10 @@ func (cb *ContextBuilder) skillRoots() []string {
 // cacheBaseline 保存文件存在性快照以及所有被跟踪路径中观测到的
 // 最新 mtime，用作缓存的参照点。
 type cacheBaseline struct {
-	existed    map[string]bool
-	skillFiles map[string]time.Time
-	maxMtime   time.Time
+	existed     map[string]bool
+	skillFiles  map[string]time.Time
+	memoryFiles map[string]time.Time
+	maxMtime    time.Time
 }
 
 // buildCacheBaseline 记录当前存在哪些被跟踪路径，并计算所有被跟踪文件
@@ -671,6 +680,7 @@ func (cb *ContextBuilder) buildCacheBaseline() cacheBaseline {
 
 	existed := make(map[string]bool, len(allPaths))
 	skillFiles := make(map[string]time.Time)
+	memoryFiles := make(map[string]time.Time)
 	var maxMtime time.Time
 
 	for _, p := range allPaths {
@@ -697,6 +707,16 @@ func (cb *ContextBuilder) buildCacheBaseline() cacheBaseline {
 		})
 	}
 
+	// T-MEM-04：递归快照 memory/ 树（索引、事实、日记）。
+	// 日记按天写入 memory/YYYYMM/YYYYMMDD.md，修改既有文件不会更新父目录 mtime，
+	// 因此仅跟踪 memory/ 顶层目录不足以发现日记/事实变更。
+	for path, modTime := range memoryTreeSnapshot(cb.memoryDir()) {
+		memoryFiles[path] = modTime
+		if modTime.After(maxMtime) {
+			maxMtime = modTime
+		}
+	}
+
 	// 如果还没有任何被跟踪文件存在（空工作区），maxMtime 为零。
 	// 此时使用一个非常早的非零时间，以便：
 	// 1. cachedAt.IsZero() 不会触发无休止的重建。
@@ -707,7 +727,7 @@ func (cb *ContextBuilder) buildCacheBaseline() cacheBaseline {
 		maxMtime = time.Unix(1, 0)
 	}
 
-	return cacheBaseline{existed: existed, skillFiles: skillFiles, maxMtime: maxMtime}
+	return cacheBaseline{existed: existed, skillFiles: skillFiles, memoryFiles: memoryFiles, maxMtime: maxMtime}
 }
 
 // sourceFilesChangedLocked 检查自上次构建缓存以来是否有工作区源文件
@@ -741,7 +761,70 @@ func (cb *ContextBuilder) sourceFilesChangedLocked() bool {
 		return true
 	}
 
+	// --- memory/ 递归文件快照（T-MEM-04）---
+	// 日记/事实文件的内容变更不更新 memory/ 顶层目录 mtime，必须比对递归摘要。
+	if memoryFilesChangedSince(cb.memoryDir(), cb.memoryFilesAtCache) {
+		return true
+	}
+
 	return false
+}
+
+// memoryTreeSnapshot 递归返回 root 下所有普通文件的 mtime 快照。
+// 目录不存在时返回空快照（而不是 nil），使"空 memory 目录"成为稳定基线。
+func memoryTreeSnapshot(root string) map[string]time.Time {
+	snp := make(map[string]time.Time)
+	_ = filepath.WalkDir(root, func(path string, d fs.DirEntry, walkErr error) error {
+		if walkErr != nil {
+			return nil
+		}
+		if d.IsDir() {
+			return nil
+		}
+		info, err := os.Stat(path)
+		if err != nil {
+			return nil
+		}
+		snp[path] = info.ModTime()
+		return nil
+	})
+	return snp
+}
+
+// memoryFilesChangedSince 将当前 memory/ 树与缓存快照对比。
+// 任何文件创建/删除/mtime 变化都返回 true；快照为 nil（未初始化）时保守视为已变化。
+func memoryFilesChangedSince(root string, filesAtCache map[string]time.Time) bool {
+	if filesAtCache == nil {
+		return true
+	}
+	for path, cached := range filesAtCache {
+		info, err := os.Stat(path)
+		if err != nil {
+			return true
+		}
+		if !info.ModTime().Equal(cached) {
+			return true
+		}
+	}
+	changed := false
+	_ = filepath.WalkDir(root, func(path string, d fs.DirEntry, walkErr error) error {
+		if walkErr != nil {
+			if !os.IsNotExist(walkErr) {
+				changed = true
+				return errWalkStop
+			}
+			return nil
+		}
+		if d.IsDir() {
+			return nil
+		}
+		if _, ok := filesAtCache[path]; !ok {
+			changed = true
+			return errWalkStop
+		}
+		return nil
+	})
+	return changed
 }
 
 // fileChangedSince 在某个被跟踪的源文件自缓存构建以来被修改、
