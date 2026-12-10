@@ -141,16 +141,12 @@ func warnRemovedToolAllowlist(names []string) {
 	}
 }
 
-// logToolInventory 在启动时输出默认 agent 的工具清单与来源计数。
-func logToolInventory(agent *AgentInstance) {
+// toolSourceCounts 统计 DSH 组与 MCP 来源的工具数量（其余视为 core）。
+func toolSourceCounts(agent *AgentInstance) (dshCount, mcpCount int) {
 	if agent == nil || agent.Tools == nil {
-		return
+		return 0, 0
 	}
-	names := agent.Tools.List()
-	sort.Strings(names)
-	dshCount := 0
-	mcpCount := 0
-	for _, name := range names {
+	for _, name := range agent.Tools.List() {
 		tool, ok := agent.Tools.Get(name)
 		if !ok || tool == nil {
 			continue
@@ -164,11 +160,23 @@ func logToolInventory(agent *AgentInstance) {
 			case toolshared.ToolPromptSlotMCP:
 				mcpCount++
 			}
+			continue
 		}
-		if strings.HasPrefix(name, "mcp_") && mcpCount == 0 {
+		if strings.HasPrefix(name, "mcp_") {
 			mcpCount++
 		}
 	}
+	return dshCount, mcpCount
+}
+
+// logToolInventory 在启动时输出默认 agent 的工具清单与来源计数。
+func logToolInventory(agent *AgentInstance) {
+	if agent == nil || agent.Tools == nil {
+		return
+	}
+	names := agent.Tools.List()
+	sort.Strings(names)
+	dshCount, mcpCount := toolSourceCounts(agent)
 	logger.InfoCF("agent", "Tool inventory loaded", map[string]any{
 		"agent_id": agent.ID,
 		"count":    len(names),

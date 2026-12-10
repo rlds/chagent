@@ -91,11 +91,15 @@ func (al *AgentLoop) GetStartupInfo() map[string]any {
 		return info
 	}
 
-	// 工具信息
+	// 工具信息（含来源计数：core / dsh / mcp）
 	toolsList := agent.Tools.List()
+	dshCount, mcpCount := toolSourceCounts(agent)
 	info["tools"] = map[string]any{
 		"count": len(toolsList),
 		"names": toolsList,
+		"dsh":   dshCount,
+		"mcp":   mcpCount,
+		"core":  len(toolsList) - dshCount - mcpCount,
 	}
 
 	// 技能信息
