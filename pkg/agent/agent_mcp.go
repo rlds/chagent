@@ -306,25 +306,10 @@ func (al *AgentLoop) ensureMCPInitialized(ctx context.Context) error {
 				"agent_count":         agentCount,
 			})
 
-		// 仅在配置启用时才初始化发现（Discovery）工具
+		// 仅在 MCP discovery 启用时才注册统一的 tool_search 发现工具。
+		// 旧的 use_bm25/use_regex 配置项不再决定注册与否：单个工具同时支持
+		// bm25（默认）与 regex 两种 mode，旧项按“安全忽略”处理。
 		if al.cfg.Tools.MCP.Active() && al.cfg.Tools.MCP.Discovery.Enabled {
-			useBM25 := al.cfg.Tools.MCP.Discovery.UseBM25
-			useRegex := al.cfg.Tools.MCP.Discovery.UseRegex
-
-			// 快速失败：已启用发现功能，但没有任何搜索方式被打开
-			if !useBM25 && !useRegex {
-				al.mcp.setInitErr(fmt.Errorf(
-					"tool discovery is enabled but neither 'use_bm25' nor 'use_regex' is set to true in the configuration",
-				))
-				if closeErr := mcpManager.Close(); closeErr != nil {
-					logger.ErrorCF("agent", "Failed to close MCP manager",
-						map[string]any{
-							"error": closeErr.Error(),
-						})
-				}
-				return
-			}
-
 			ttl := al.cfg.Tools.MCP.Discovery.TTL
 			if ttl <= 0 {
 				ttl = 5 // 默认值
@@ -336,7 +321,7 @@ func (al *AgentLoop) ensureMCPInitialized(ctx context.Context) error {
 			}
 
 			logger.InfoCF("agent", "Initializing tool discovery", map[string]any{
-				"bm25": useBM25, "regex": useRegex, "ttl": ttl, "max_results": maxSearchResults,
+				"tool": tools.ToolSearchToolName, "ttl": ttl, "max_results": maxSearchResults,
 			})
 
 			for _, agentID := range agentIDs {
@@ -348,12 +333,7 @@ func (al *AgentLoop) ensureMCPInitialized(ctx context.Context) error {
 					continue
 				}
 
-				if useRegex {
-					agent.Tools.Register(tools.NewRegexSearchTool(agent.Tools, ttl, maxSearchResults))
-				}
-				if useBM25 {
-					agent.Tools.Register(tools.NewBM25SearchTool(agent.Tools, ttl, maxSearchResults))
-				}
+				agent.Tools.Register(tools.NewToolSearchTool(agent.Tools, ttl, maxSearchResults))
 			}
 		}
 

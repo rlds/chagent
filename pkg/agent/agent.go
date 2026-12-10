@@ -151,7 +151,7 @@ const (
 	metadataKeyParentPeerID    = "parent_peer_id"
 )
 
-// registerSharedTools 注册在所有 agent 之间共享的工具（web、message、spawn）。
+// registerSharedTools 注册在所有 agent 之间共享的工具（web、send_file、spawn）。
 
 func (al *AgentLoop) Run(ctx context.Context) error {
 	al.running.Store(true)

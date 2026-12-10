@@ -57,9 +57,7 @@ func TestDefaultChessToolPromptsAreChinese(t *testing.T) {
 		{"append_file", NewAppendFileTool(workspace, false)},
 		{"exec", execTool},
 		{"subagent", NewSubagentTool(nil)},
-		{"message", NewMessageTool()},
-		{"tool_search_tool_regex", NewRegexSearchTool(nil, 0, 0)},
-		{"tool_search_tool_bm25", NewBM25SearchTool(nil, 0, 0)},
+		{"tool_search", NewToolSearchTool(nil, 0, 0)},
 	}
 
 	for _, tt := range tools {
@@ -97,9 +95,7 @@ func TestLegacyEnglishToolDescriptionsGone(t *testing.T) {
 		{"append_file", NewAppendFileTool(workspace, false), "Append content to the end"},
 		{"exec", execTool, "Execute shell commands"},
 		{"subagent", NewSubagentTool(nil), "Execute a subagent task synchronously"},
-		{"message", NewMessageTool(), "Send a text message to the user"},
-		{"tool_search_tool_regex", NewRegexSearchTool(nil, 0, 0), "Search available hidden tools on-demand"},
-		{"tool_search_tool_bm25", NewBM25SearchTool(nil, 0, 0), "Search available hidden tools on-demand"},
+		{"tool_search", NewToolSearchTool(nil, 0, 0), "Search available hidden tools on-demand"},
 	}
 
 	for _, tt := range legacy {

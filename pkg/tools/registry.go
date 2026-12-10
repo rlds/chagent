@@ -237,7 +237,7 @@ func (r *ToolRegistry) HasRegistered(name string) bool {
 }
 
 // HiddenToolSnapshot 保存隐藏工具的一致快照以及拍摄快照时的
-// 注册表版本。供 BM25SearchTool 缓存使用。
+// 注册表版本。供 tool_search 的 BM25 缓存使用。
 type HiddenToolSnapshot struct {
 	Docs    []HiddenToolDoc
 	Version uint64

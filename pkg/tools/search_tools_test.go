@@ -50,34 +50,79 @@ func setupPopulatedRegistry() *ToolRegistry {
 	return reg
 }
 
-func TestRegexSearchTool_Execute(t *testing.T) {
+func TestToolSearchTool_BM25DefaultMode(t *testing.T) {
 	reg := setupPopulatedRegistry()
-	tool := NewRegexSearchTool(reg, 5, 10)
+	tool := NewToolSearchTool(reg, 3, 10)
 	ctx := context.Background()
 
-	t.Run("Empty Pattern Error", func(t *testing.T) {
-		res := tool.Execute(ctx, map[string]any{})
-		if !res.IsError || !strings.Contains(res.ForLLM, "缺少或无效的 'pattern'") {
-			t.Errorf("Expected missing pattern error, got: %v", res.ForLLM)
+	t.Run("Empty Query Error", func(t *testing.T) {
+		res := tool.Execute(ctx, map[string]any{"query": "   "})
+		if !res.IsError || !strings.Contains(res.ForLLM, "缺少或无效的 'query'") {
+			t.Errorf("Expected missing query error, got: %v", res.ForLLM)
+		}
+	})
+
+	t.Run("No Match Found", func(t *testing.T) {
+		res := tool.Execute(ctx, map[string]any{"query": "aliens spaceships"})
+		if res.IsError || !strings.Contains(res.ForLLM, "没有找到匹配查询的工具") {
+			t.Errorf("Expected 'no tools found', got: %v", res.ForLLM)
+		}
+	})
+
+	t.Run("Successful Match & Promotion", func(t *testing.T) {
+		// 不传 mode：默认走 bm25。
+		res := tool.Execute(ctx, map[string]any{"query": "read files"})
+
+		if res.IsError {
+			t.Fatalf("Unexpected error: %v", res.ForLLM)
+		}
+		if !strings.Contains(res.ForLLM, "mcp_read_file") {
+			t.Errorf("Expected 'mcp_read_file' in BM25 results")
+		}
+
+		reg.mu.RLock()
+		defer reg.mu.RUnlock()
+		if reg.tools["mcp_read_file"].TTL != 3 {
+			t.Errorf("Expected TTL of 'mcp_read_file' to be promoted to 3, got %d", reg.tools["mcp_read_file"].TTL)
+		}
+	})
+
+	t.Run("Unsupported Mode", func(t *testing.T) {
+		res := tool.Execute(ctx, map[string]any{"query": "read files", "mode": "fuzzy"})
+		if !res.IsError || !strings.Contains(res.ForLLM, "不支持的 mode") {
+			t.Errorf("Expected unsupported mode error, got: %v", res.ForLLM)
+		}
+	})
+}
+
+func TestToolSearchTool_RegexMode(t *testing.T) {
+	reg := setupPopulatedRegistry()
+	tool := NewToolSearchTool(reg, 5, 10)
+	ctx := context.Background()
+
+	t.Run("Empty Query Error", func(t *testing.T) {
+		res := tool.Execute(ctx, map[string]any{"mode": "regex"})
+		if !res.IsError || !strings.Contains(res.ForLLM, "缺少或无效的 'query'") {
+			t.Errorf("Expected missing query error, got: %v", res.ForLLM)
 		}
 	})
 
 	t.Run("Invalid Regex Syntax", func(t *testing.T) {
-		res := tool.Execute(ctx, map[string]any{"pattern": "[unclosed"})
+		res := tool.Execute(ctx, map[string]any{"mode": "regex", "query": "[unclosed"})
 		if !res.IsError || !strings.Contains(res.ForLLM, "正则表达式语法无效") {
 			t.Errorf("Expected regex syntax error, got: %v", res.ForLLM)
 		}
 	})
 
 	t.Run("No Match Found", func(t *testing.T) {
-		res := tool.Execute(ctx, map[string]any{"pattern": "alien"})
+		res := tool.Execute(ctx, map[string]any{"mode": "regex", "query": "alien"})
 		if res.IsError || !strings.Contains(res.ForLLM, "没有找到匹配查询的工具") {
 			t.Errorf("Expected 'no tools found' message, got: %v", res.ForLLM)
 		}
 	})
 
 	t.Run("Successful Match & Promotion", func(t *testing.T) {
-		res := tool.Execute(ctx, map[string]any{"pattern": "system"})
+		res := tool.Execute(ctx, map[string]any{"mode": "regex", "query": "system"})
 
 		if res.IsError {
 			t.Fatalf("Unexpected error: %v", res.ForLLM)
@@ -101,50 +146,13 @@ func TestRegexSearchTool_Execute(t *testing.T) {
 	})
 }
 
-func TestBM25SearchTool_Execute(t *testing.T) {
+func TestToolSearchTool_RegexPatternTooLong(t *testing.T) {
 	reg := setupPopulatedRegistry()
-	tool := NewBM25SearchTool(reg, 3, 10)
-	ctx := context.Background()
-
-	t.Run("Empty Query Error", func(t *testing.T) {
-		res := tool.Execute(ctx, map[string]any{"query": "   "})
-		if !res.IsError || !strings.Contains(res.ForLLM, "缺少或无效的 'query'") {
-			t.Errorf("Expected missing query error, got: %v", res.ForLLM)
-		}
-	})
-
-	t.Run("No Match Found", func(t *testing.T) {
-		res := tool.Execute(ctx, map[string]any{"query": "aliens spaceships"})
-		if res.IsError || !strings.Contains(res.ForLLM, "没有找到匹配查询的工具") {
-			t.Errorf("Expected 'no tools found', got: %v", res.ForLLM)
-		}
-	})
-
-	t.Run("Successful Match & Promotion", func(t *testing.T) {
-		res := tool.Execute(ctx, map[string]any{"query": "read files"})
-
-		if res.IsError {
-			t.Fatalf("Unexpected error: %v", res.ForLLM)
-		}
-		if !strings.Contains(res.ForLLM, "mcp_read_file") {
-			t.Errorf("Expected 'mcp_read_file' in BM25 results")
-		}
-
-		reg.mu.RLock()
-		defer reg.mu.RUnlock()
-		if reg.tools["mcp_read_file"].TTL != 3 {
-			t.Errorf("Expected TTL of 'mcp_read_file' to be promoted to 3")
-		}
-	})
-}
-
-func TestRegexSearchTool_PatternTooLong(t *testing.T) {
-	reg := setupPopulatedRegistry()
-	tool := NewRegexSearchTool(reg, 5, 10)
+	tool := NewToolSearchTool(reg, 5, 10)
 	ctx := context.Background()
 
 	longPattern := strings.Repeat("a", MaxRegexPatternLength+1)
-	res := tool.Execute(ctx, map[string]any{"pattern": longPattern})
+	res := tool.Execute(ctx, map[string]any{"mode": "regex", "query": longPattern})
 	if !res.IsError || !strings.Contains(res.ForLLM, "pattern 太长") {
 		t.Errorf("Expected pattern too long error, got: %v", res.ForLLM)
 	}
@@ -286,11 +294,11 @@ func TestGet_HiddenToolTTLLifecycle(t *testing.T) {
 	}
 }
 
-func TestBM25CacheInvalidation(t *testing.T) {
+func TestToolSearchTool_BM25CacheInvalidation(t *testing.T) {
 	reg := NewToolRegistry()
 	reg.RegisterHidden(&mockSearchableTool{name: "tool_alpha", desc: "alpha functionality"})
 
-	tool := NewBM25SearchTool(reg, 5, 10)
+	tool := NewToolSearchTool(reg, 5, 10)
 	ctx := context.Background()
 
 	// First search should find tool_alpha

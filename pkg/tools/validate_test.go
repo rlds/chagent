@@ -792,25 +792,6 @@ func TestValidateToolArgs_MCPToolAllowsUnknownProperties(t *testing.T) {
 	require.Contains(t, result.ForLLM, "unexpected property")
 }
 
-// TestValidateToolArgs_AnyOfMapListForm 验证 anyOf 以 []map[string]any 字面量
-// 声明时同样生效（message 工具在启用本地媒体时使用该形式）。
-func TestValidateToolArgs_AnyOfMapListForm(t *testing.T) {
-	messageTool := NewMessageTool()
-	messageTool.ConfigureLocalMedia(t.TempDir(), false, 0, nil)
-
-	schema := messageTool.Parameters()
-	anyOf, ok := schema["anyOf"].([]map[string]any)
-	require.True(t, ok, "message tool with media must declare anyOf as []map[string]any")
-	require.Len(t, anyOf, 2)
-
-	// content 或 media 至少一个。
-	require.Error(t, validateToolArgs(schema, map[string]any{}))
-	require.NoError(t, validateToolArgs(schema, map[string]any{"content": "hi"}))
-	require.NoError(t, validateToolArgs(schema, map[string]any{
-		"media": []any{map[string]any{"path": "a.png"}},
-	}))
-}
-
 // TestValidateToolArgs_LoadImageAnyOf 验证真实的 load_image schema 的 anyOf
 // 约束通过注册表校验生效：path/url 至少提供一个。
 func TestValidateToolArgs_LoadImageAnyOf(t *testing.T) {

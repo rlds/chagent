@@ -8,6 +8,7 @@ import (
 	"github.com/rlds/chagent/pkg/bus"
 	"github.com/rlds/chagent/pkg/config"
 	"github.com/rlds/chagent/pkg/providers"
+	"github.com/rlds/chagent/pkg/tools"
 )
 
 type mockRegistryProvider struct{}
@@ -347,7 +348,7 @@ func TestJSONQueryToolRegisteredWithoutReadFileSwitch(t *testing.T) {
 	}
 }
 
-func TestDefaultMediaAndMessageToolsRegistered(t *testing.T) {
+func TestDefaultMediaToolsRegisteredAndMessageToolRemoved(t *testing.T) {
 	workspace := setupWorkspace(t, map[string]string{"AGENT.md": "# Agent\n"})
 	defer cleanupWorkspace(t, workspace)
 
@@ -363,20 +364,15 @@ func TestDefaultMediaAndMessageToolsRegistered(t *testing.T) {
 	if !ok || agent == nil {
 		t.Fatal("expected main agent")
 	}
-	for _, name := range []string{"message", "send_file", "load_image", "json_query", "memory_search", "memory_edit"} {
+	for _, name := range []string{"send_file", "load_image", "json_query", "memory_search", "memory_edit"} {
 		if _, ok := agent.Tools.Get(name); !ok {
 			t.Fatalf("default tool %q is not registered", name)
 		}
 	}
-	messageTool, ok := agent.Tools.Get("message")
-	if !ok {
-		t.Fatal("message tool missing")
-	}
-	props, ok := messageTool.Parameters()["properties"].(map[string]any)
-	if !ok {
-		t.Fatal("message tool properties missing")
-	}
-	if _, ok := props["media"]; !ok {
-		t.Fatal("message media attachment should be enabled by default")
+	// message 工具已删除（自动最终回复替代），旧工具名不得再注册。
+	for _, name := range []string{"message", tools.ToolSearchToolName} {
+		if _, ok := agent.Tools.Get(name); ok {
+			t.Fatalf("tool %q must not be registered by default", name)
+		}
 	}
 }

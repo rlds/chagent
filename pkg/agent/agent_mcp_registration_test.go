@@ -10,6 +10,7 @@ import (
 	sdkmcp "github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"github.com/rlds/chagent/pkg/config"
+	agenttools "github.com/rlds/chagent/pkg/tools"
 )
 
 const testMCPServerName = "decidesretriage"
@@ -145,4 +146,120 @@ func TestEnsureMCPInitialized_RegistersToolAddedAfterStartup(t *testing.T) {
 		time.Sleep(20 * time.Millisecond)
 	}
 	t.Fatalf("tool %q added after startup was not registered via tools/list_changed", registered)
+}
+
+// newTestAgentWithMCPServerConfig 使用给定的 MCP 配置（discovery/deferred 开关）
+// 启动一个真实 SSE MCP server 的 agent loop，用于断言发现工具的注册行为。
+func newTestAgentWithMCPServerConfig(
+	t *testing.T,
+	server *sdkmcp.Server,
+	mcpCfg config.MCPConfig,
+) (*AgentLoop, func()) {
+	t.Helper()
+	httpServer := httptest.NewServer(sdkmcp.NewSSEHandler(func(*http.Request) *sdkmcp.Server { return server }, nil))
+	al, cfg, _, _, cleanup := newTestAgentLoop(t)
+	mcpCfg.ToolConfig.Enabled = true
+	mcpCfg.Servers = map[string]config.MCPServerConfig{
+		testMCPServerName: {Enabled: true, Type: "sse", URL: httpServer.URL},
+	}
+	cfg.Tools = config.ToolsConfig{MCP: mcpCfg}
+	return al, func() {
+		httpServer.Close()
+		cleanup()
+	}
+}
+
+// TestEnsureMCPInitialized_RegistersUnifiedToolSearchAndBothModesPromote
+// 验证发现族合并后的注册契约：
+//   - 只注册统一的 tool_search（旧 bm25/regex 名与 message 均不再注册）；
+//   - 延迟加载的 MCP 工具初始隐藏；
+//   - bm25（默认模式）与 regex 两种 mode 都能把隐藏工具提升为可见工具。
+func TestEnsureMCPInitialized_RegistersUnifiedToolSearchAndBothModesPromote(t *testing.T) {
+	ctx := context.Background()
+	server := newTestMCPServer("alpha_search_tool", "beta_search_tool")
+	al, cleanup := newTestAgentWithMCPServerConfig(t, server, config.MCPConfig{
+		Discovery: config.ToolDiscoveryConfig{Enabled: true},
+	})
+	defer cleanup()
+	defer al.Close()
+
+	if err := al.ensureMCPInitialized(ctx); err != nil {
+		t.Fatalf("ensureMCPInitialized() error = %v", err)
+	}
+	agent := al.registry.GetDefaultAgent()
+	if agent == nil {
+		t.Fatal("default agent is nil")
+	}
+
+	if _, ok := agent.Tools.Get(agenttools.ToolSearchToolName); !ok {
+		t.Fatalf("unified discovery tool %q is not registered", agenttools.ToolSearchToolName)
+	}
+	for _, legacy := range []string{"tool_search_tool_bm25", "tool_search_tool_regex", "message"} {
+		if _, ok := agent.Tools.Get(legacy); ok {
+			t.Fatalf("legacy tool %q must not be registered", legacy)
+		}
+		if agent.Tools.HasRegistered(legacy) {
+			t.Fatalf("legacy tool %q must not exist in the registry", legacy)
+		}
+	}
+
+	alpha := registeredMCPToolName(testMCPServerName, "alpha_search_tool")
+	beta := registeredMCPToolName(testMCPServerName, "beta_search_tool")
+	for _, name := range []string{alpha, beta} {
+		if !agent.Tools.HasRegistered(name) {
+			t.Fatalf("deferred MCP tool %q was not registered as hidden", name)
+		}
+		if _, ok := agent.Tools.Get(name); ok {
+			t.Fatalf("deferred MCP tool %q must start hidden", name)
+		}
+	}
+
+	// 默认 mode=bm25：按自然语言/名称匹配并提升隐藏工具。
+	if res := agent.Tools.Execute(ctx, agenttools.ToolSearchToolName, map[string]any{
+		"query": "alpha_search_tool",
+	}); res == nil || res.IsError {
+		t.Fatalf("bm25 tool_search failed: %+v", res)
+	}
+	if _, ok := agent.Tools.Get(alpha); !ok {
+		t.Fatal("bm25 mode did not promote hidden tool alpha_search_tool")
+	}
+
+	// mode=regex：按正则匹配工具名并提升另一个隐藏工具。
+	if res := agent.Tools.Execute(ctx, agenttools.ToolSearchToolName, map[string]any{
+		"mode":  agenttools.ToolSearchModeRegex,
+		"query": "beta_search",
+	}); res == nil || res.IsError {
+		t.Fatalf("regex tool_search failed: %+v", res)
+	}
+	if _, ok := agent.Tools.Get(beta); !ok {
+		t.Fatal("regex mode did not promote hidden tool beta_search_tool")
+	}
+}
+
+// TestEnsureMCPInitialized_DoesNotRegisterToolSearchWhenDiscoveryDisabled
+// 验证 MCP discovery 关闭时不注册 tool_search，且 MCP 工具按核心工具直接可见。
+func TestEnsureMCPInitialized_DoesNotRegisterToolSearchWhenDiscoveryDisabled(t *testing.T) {
+	ctx := context.Background()
+	server := newTestMCPServer("alpha_search_tool")
+	al, cleanup := newTestAgentWithMCPServerConfig(t, server, config.MCPConfig{
+		Discovery: config.ToolDiscoveryConfig{Enabled: false},
+	})
+	defer cleanup()
+	defer al.Close()
+
+	if err := al.ensureMCPInitialized(ctx); err != nil {
+		t.Fatalf("ensureMCPInitialized() error = %v", err)
+	}
+	agent := al.registry.GetDefaultAgent()
+	if agent == nil {
+		t.Fatal("default agent is nil")
+	}
+	if agent.Tools.HasRegistered(agenttools.ToolSearchToolName) {
+		t.Fatalf("tool %q must not be registered when MCP discovery is disabled",
+			agenttools.ToolSearchToolName)
+	}
+	registered := registeredMCPToolName(testMCPServerName, "alpha_search_tool")
+	if _, ok := agent.Tools.Get(registered); !ok {
+		t.Fatalf("MCP tool %q should be registered as a visible core tool", registered)
+	}
 }

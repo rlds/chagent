@@ -183,48 +183,11 @@ func registerSharedTools(
 			agent.Tools.Register(loadImageTool)
 		}
 
-		if cfg.Tools.IsToolEnabled("message") {
-			messageTool := tools.NewMessageTool()
-			messageTool.ConfigureLocalMedia(
-				agent.Workspace,
-				cfg.Agents.Defaults.RestrictToWorkspace,
-				cfg.Agents.Defaults.GetMaxMediaSize(),
-				allowReadPaths,
-			)
-			messageTool.SetSendCallback(func(
-				ctx context.Context,
-				channel, chatID, content, replyToMessageID string,
-				mediaParts []bus.MediaPart,
-			) error {
-				context := bus.NewOutboundContext(channel, chatID, replyToMessageID)
-				sessionKey := tools.ToolSessionKey(ctx)
-				if len(mediaParts) > 0 {
-					return msgBus.PublishOutboundMedia(ctx, bus.OutboundMediaMessage{
-						Channel:    channel,
-						ChatID:     chatID,
-						Context:    context,
-						AgentID:    agentID,
-						SessionKey: sessionKey,
-						Parts:      mediaParts,
-					})
-				}
-				return msgBus.PublishOutbound(ctx, bus.OutboundMessage{
-					Channel:          channel,
-					ChatID:           chatID,
-					Context:          context,
-					AgentID:          agentID,
-					SessionKey:       sessionKey,
-					Content:          content,
-					ReplyToMessageID: replyToMessageID,
-				})
-			})
-			agent.Tools.Register(messageTool)
-		}
-
 		// 委派族统一入口：subagent 同时提供同步执行、后台异步（原 spawn）与
 		// 跨 agent 目标（原 delegate）能力，因此 SubagentManager 创建与工具注册
 		// 只由 subagent 开关决定，不再依赖已删除的 spawn/spawn_status 开关。
 		if cfg.Tools.IsToolEnabled("subagent") {
+
 			subagentManager := tools.NewSubagentManager(provider, agent.Model, agent.Workspace)
 			subagentManager.SetLLMOptions(agent.MaxTokens, agent.Temperature)
 

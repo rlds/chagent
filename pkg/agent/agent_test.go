@@ -405,45 +405,42 @@ func TestNewAgentLoop_DoesNotRegisterWebSearchTool_WhenNoReadyProviders(t *testi
 	}
 }
 
-func TestPublishResponseIfNeeded_DismissesToolFeedbackWhenMessageToolAlreadySent(t *testing.T) {
-	al, msgBus, provider, sessions, cleanup := newTestAgentLoop(t)
+func TestPublishResponseIfNeeded_PublishesFinalReplyAfterToolRound(t *testing.T) {
+	al, _, msgBus, _, cleanup := newTestAgentLoop(t)
 	defer cleanup()
-	_ = msgBus
-	_ = provider
-	_ = sessions
-
-	cm := &recordingChannelManager{}
-	al.channelManager = cm
 
 	defaultAgent := al.registry.GetDefaultAgent()
 	if defaultAgent == nil {
 		t.Fatal("expected default agent")
 	}
-	mt := tools.NewMessageTool()
-	mt.SetSendCallback(func(
-		ctx context.Context,
-		channel, chatID, content, replyToMessageID string,
-		mediaParts []bus.MediaPart,
-	) error {
-		return nil
-	})
-	defaultAgent.Tools.Register(mt)
-
-	result := mt.Execute(
-		tools.WithToolSessionContext(context.Background(), "main", "session-1", nil),
-		map[string]any{
-			"content": "ack",
-			"channel": "telegram",
-			"chat_id": "-100123",
-		},
-	)
-	if result == nil || result.IsError {
-		t.Fatalf("message tool execute failed: %+v", result)
+	// message 工具已删除：不存在“已在同一会话发送过 message 就抑制最终回复”
+	// 的旁路，自动最终回复是唯一发布路径。
+	if _, ok := defaultAgent.Tools.Get("message"); ok {
+		t.Fatal("message tool must not be registered")
 	}
-	al.PublishResponseIfNeeded(context.Background(), "telegram", "-100123", "session-1", "final reply", "", nil)
 
-	if got := cm.dismissed; len(got) != 1 || got[0] != "telegram:-100123" {
-		t.Fatalf("dismissed = %v, want [telegram:-100123]", got)
+	al.PublishResponseIfNeeded(context.Background(), "telegram", "-100123", "session-1", "final reply", "test-model", nil)
+
+	select {
+	case outbound := <-msgBus.OutboundChan():
+		if outbound.Content != "final reply" {
+			t.Fatalf("outbound content = %q, want %q", outbound.Content, "final reply")
+		}
+		if outbound.SessionKey != "session-1" {
+			t.Fatalf("outbound session key = %q, want session-1", outbound.SessionKey)
+		}
+		if outbound.Context.Raw[metadataKeyOutboundKind] != outboundKindFinal {
+			t.Fatalf("outbound kind = %q, want %q",
+				outbound.Context.Raw[metadataKeyOutboundKind], outboundKindFinal)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("expected final outbound after tool round")
+	}
+
+	select {
+	case extra := <-msgBus.OutboundChan():
+		t.Fatalf("unexpected duplicate outbound: %+v", extra)
+	case <-time.After(50 * time.Millisecond):
 	}
 }
 
@@ -2469,36 +2466,6 @@ func (m *handledUserProvider) Chat(
 
 func (m *handledUserProvider) GetDefaultModel() string {
 	return "handled-user-model"
-}
-
-type messageToolProvider struct {
-	calls int
-}
-
-func (m *messageToolProvider) Chat(
-	ctx context.Context,
-	messages []providers.Message,
-	tools []providers.ToolDefinition,
-	model string,
-	opts map[string]any,
-) (*providers.LLMResponse, error) {
-	m.calls++
-	if m.calls == 1 {
-		return &providers.LLMResponse{
-			Content: "",
-			ToolCalls: []providers.ToolCall{{
-				ID:        "call_message",
-				Type:      "function",
-				Name:      "message",
-				Arguments: map[string]any{"content": "direct tool message"},
-			}},
-		}, nil
-	}
-	return &providers.LLMResponse{}, nil
-}
-
-func (m *messageToolProvider) GetDefaultModel() string {
-	return "message-tool-model"
 }
 
 type reasoningVisibleToolProvider struct {
