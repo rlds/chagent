@@ -111,6 +111,12 @@ func NewAgentInstance(
 	agentMCPServerAllowlist := resolveAgentMCPServerAllowlist(definition)
 
 	toolsRegistry := tools.NewToolRegistry()
+	if cfg != nil && cfg.Tools.ResultLimits.MaxTokens > 0 {
+		toolsRegistry.SetResultLimits(tools.ResultLimits{MaxTokens: cfg.Tools.ResultLimits.MaxTokens})
+	}
+	if spill := NewSpillStore(workspace); spill != nil {
+		toolsRegistry.SetResultSpillWriter(spill.Save)
+	}
 	toolsRegistry.SetAllowlist(agentToolAllowlist)
 	memoryStore := NewMemoryStore(workspace)
 

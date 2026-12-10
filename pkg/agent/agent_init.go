@@ -16,6 +16,7 @@ import (
 	runtimeevents "github.com/rlds/chagent/pkg/events"
 	"github.com/rlds/chagent/pkg/logger"
 	"github.com/rlds/chagent/pkg/providers"
+	"github.com/rlds/chagent/pkg/session"
 	"github.com/rlds/chagent/pkg/state"
 	"github.com/rlds/chagent/pkg/tools"
 	dshsubagentctl "github.com/rlds/chagent/pkg/tools/dsh/subagentctl"
@@ -27,6 +28,15 @@ func NewAgentLoop(
 	provider providers.LLMProvider,
 	opts ...AgentLoopOption,
 ) *AgentLoop {
+	// T-MEM-01：会话历史读取失败必须可观测，不能静默当作空历史。
+	session.SetHistoryReadErrorHook(func(e session.HistoryReadError) {
+		logger.ErrorCF("agent", "Session history read failed", map[string]any{
+			"operation":   e.Operation,
+			"session_key": e.SessionKey,
+			"error":       e.Err.Error(),
+		})
+	})
+
 	registry := NewAgentRegistry(cfg, provider)
 
 	// 设置带限流的共享回退链。

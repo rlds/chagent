@@ -155,6 +155,9 @@ func newLoopFixFixture(t *testing.T, provider *loopFixProvider) *loopFixFixture 
 	if agent == nil {
 		t.Fatal("expected a default agent")
 	}
+	// 本 fixture 依赖约 41KB 的工具结果跨过 context-pressure band；
+	// 统一结果限长（T-TOOL-02）默认 4k token 会截断它，因此显式放宽。
+	agent.Tools.SetResultLimits(agenttools.ResultLimits{MaxTokens: 100000})
 	store, ok := agent.Sessions.(taskstate.Store)
 	if !ok {
 		t.Fatal("default agent session store does not implement taskstate.Store")
