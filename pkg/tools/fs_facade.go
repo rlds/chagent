@@ -8,17 +8,20 @@ import (
 )
 
 type (
-	ReadFileTool      = fstools.ReadFileTool
-	ReadFileLinesTool = fstools.ReadFileLinesTool
-	WriteFileTool     = fstools.WriteFileTool
-	ListDirTool       = fstools.ListDirTool
-	EditFileTool      = fstools.EditFileTool
-	AppendFileTool    = fstools.AppendFileTool
-	LoadImageTool     = fstools.LoadImageTool
-	SendFileTool      = fstools.SendFileTool
+	ReadFileTool   = fstools.ReadFileTool
+	WriteFileTool  = fstools.WriteFileTool
+	EditFileTool   = fstools.EditFileTool
+	AppendFileTool = fstools.AppendFileTool
+	LoadImageTool  = fstools.LoadImageTool
+	SendFileTool   = fstools.SendFileTool
 )
 
 const MaxReadFileSize = fstools.MaxReadFileSize
+
+const (
+	ReadFileModeBytes = fstools.ReadFileModeBytes
+	ReadFileModeLines = fstools.ReadFileModeLines
+)
 
 func NewReadFileTool(
 	workspace string,
@@ -29,22 +32,16 @@ func NewReadFileTool(
 	return fstools.NewReadFileTool(workspace, restrict, maxReadFileSize, allowPaths...)
 }
 
-func NewReadFileBytesTool(
+// NewReadFileToolWithMode 创建统一 read_file 工具，并指定 mode 缺省值
+// （通常来自配置 tools.read_file.mode）。
+func NewReadFileToolWithMode(
 	workspace string,
 	restrict bool,
 	maxReadFileSize int,
+	mode string,
 	allowPaths ...[]*regexp.Regexp,
 ) *ReadFileTool {
-	return fstools.NewReadFileBytesTool(workspace, restrict, maxReadFileSize, allowPaths...)
-}
-
-func NewReadFileLinesTool(
-	workspace string,
-	restrict bool,
-	maxReadFileSize int,
-	allowPaths ...[]*regexp.Regexp,
-) *ReadFileLinesTool {
-	return fstools.NewReadFileLinesTool(workspace, restrict, maxReadFileSize, allowPaths...)
+	return fstools.NewReadFileToolWithMode(workspace, restrict, maxReadFileSize, mode, allowPaths...)
 }
 
 func NewWriteFileTool(
@@ -53,14 +50,6 @@ func NewWriteFileTool(
 	allowPaths ...[]*regexp.Regexp,
 ) *WriteFileTool {
 	return fstools.NewWriteFileTool(workspace, restrict, allowPaths...)
-}
-
-func NewListDirTool(
-	workspace string,
-	restrict bool,
-	allowPaths ...[]*regexp.Regexp,
-) *ListDirTool {
-	return fstools.NewListDirTool(workspace, restrict, allowPaths...)
 }
 
 func NewEditFileTool(

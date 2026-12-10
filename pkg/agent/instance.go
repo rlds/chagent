@@ -122,12 +122,11 @@ func NewAgentInstance(
 
 	if cfg.Tools.IsToolEnabled("read_file") {
 		maxReadFileSize := cfg.Tools.ReadFile.MaxReadFileSize
-		switch cfg.Tools.ReadFile.EffectiveMode() {
-		case config.ReadFileModeLines:
-			toolsRegistry.Register(tools.NewReadFileLinesTool(workspace, readRestrict, maxReadFileSize, allowReadPaths))
-		default:
-			toolsRegistry.Register(tools.NewReadFileBytesTool(workspace, readRestrict, maxReadFileSize, allowReadPaths))
-		}
+		// 单一 read_file 工具：mode 参数分派 lines/bytes，缺省值来自配置。
+		toolsRegistry.Register(tools.NewReadFileToolWithMode(
+			workspace, readRestrict, maxReadFileSize,
+			cfg.Tools.ReadFile.EffectiveMode(), allowReadPaths,
+		))
 	}
 	// JSON/MCP 结果的结构化只读查询；默认开启，不依赖 read_file 开关或外部配置。
 	toolsRegistry.Register(tools.NewJSONQueryTool(workspace, readRestrict, allowReadPaths))
@@ -136,9 +135,6 @@ func NewAgentInstance(
 	toolsRegistry.Register(NewMemoryEditTool(memoryStore))
 	if cfg.Tools.IsToolEnabled("write_file") {
 		toolsRegistry.Register(tools.NewWriteFileTool(workspace, restrict, allowWritePaths))
-	}
-	if cfg.Tools.IsToolEnabled("list_dir") {
-		toolsRegistry.Register(tools.NewListDirTool(workspace, readRestrict, allowReadPaths))
 	}
 	if cfg.Tools.IsToolEnabled("exec") {
 		execTool, err := tools.NewExecToolWithConfig(workspace, restrict, cfg, allowReadPaths)

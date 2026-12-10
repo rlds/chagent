@@ -8,7 +8,7 @@ import (
 	"testing"
 )
 
-func TestReadFileLinesTool_RegistryValidationSupportsMaxLinesAndRejectsLimit(t *testing.T) {
+func TestReadFileTool_RegistryValidationSupportsModeAndMaxLinesAndRejectsLimit(t *testing.T) {
 	tmpDir := t.TempDir()
 	testFile := filepath.Join(tmpDir, "registry_lines.txt")
 
@@ -18,10 +18,11 @@ func TestReadFileLinesTool_RegistryValidationSupportsMaxLinesAndRejectsLimit(t *
 	}
 
 	reg := NewToolRegistry()
-	reg.Register(NewReadFileLinesTool(tmpDir, false, MaxReadFileSize))
+	reg.Register(NewReadFileToolWithMode(tmpDir, false, MaxReadFileSize, ReadFileModeLines))
 
 	result := reg.Execute(context.Background(), "read_file", map[string]any{
 		"path":       testFile,
+		"mode":       "lines",
 		"start_line": 1,
 		"max_lines":  1,
 	})
@@ -30,6 +31,21 @@ func TestReadFileLinesTool_RegistryValidationSupportsMaxLinesAndRejectsLimit(t *
 	}
 	if !strings.Contains(result.ForLLM, "1|line 1\n") {
 		t.Fatalf("expected first line via max_lines, got: %s", result.ForLLM)
+	}
+
+	// 同一 schema 也接受字节模式及其分页参数。
+	reg.Register(NewReadFileTool(tmpDir, false, MaxReadFileSize))
+	result = reg.Execute(context.Background(), "read_file", map[string]any{
+		"path":   testFile,
+		"mode":   "bytes",
+		"offset": 0,
+		"length": 6,
+	})
+	if result.IsError {
+		t.Fatalf("expected bytes mode to pass registry validation, got: %s", result.ForLLM)
+	}
+	if !strings.Contains(result.ForLLM, "字节 0-5") || !strings.Contains(result.ForLLM, "line 1") {
+		t.Fatalf("expected byte-mode output, got: %s", result.ForLLM)
 	}
 
 	result = reg.Execute(context.Background(), "read_file", map[string]any{

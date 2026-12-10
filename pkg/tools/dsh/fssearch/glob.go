@@ -4,14 +4,20 @@ import (
 	"context"
 	"fmt"
 	"io/fs"
+	"math"
 	"os"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
 	"time"
 
 	toolshared "github.com/rlds/chagent/pkg/tools/shared"
 )
+
+// defaultGlobPattern 是 pattern 省略（或显式传 "*"）时使用的默认 glob 模式。
+// 当 path 指向目录时，该模式同时表示“列举目录下一级条目”（等价旧 list_dir）。
+const defaultGlobPattern = "*"
 
 // GlobTool 查找路径匹配 glob 模式的文件。
 //
@@ -58,10 +64,13 @@ func (t *GlobTool) Name() string { return ToolNameGlob }
 
 // Description 实现 toolshared.Tool。该描述面向模型，使用中文。
 func (t *GlobTool) Description() string {
-	return "按 glob 模式在工作区内查找文件（只返回文件，不返回目录）。" +
-		"支持 **（跨目录）、*、?、[...] 与 {a,b} 花括号；pattern 不含 / 时按文件名在任意深度匹配。" +
-		"默认跳过 .git、.svn、node_modules 等目录，包含隐藏文件；结果按修改时间从新到旧排序，" +
-		fmt.Sprintf("最多返回 %d 个相对路径。", t.maxResults())
+	return "查找工作区文件或列举目录。" +
+		"省略 pattern（或显式传 \"*\"）且 path 是目录时，列举该目录下一级条目：" +
+		"目录以 `目录：` 前缀、文件以 `文件：` 前缀标记，按名称排序并包含隐藏项（与旧 list_dir 等价）。" +
+		"其他 pattern 按 glob 递归查找文件并返回相对路径：支持 **（跨目录）、*、?、[...] 与 {a,b} 花括号；" +
+		"pattern 不含 / 时按文件名在任意深度匹配；默认跳过 .git、.svn、node_modules 等目录，包含隐藏文件，" +
+		"结果按修改时间从新到旧排序。" +
+		fmt.Sprintf("max_results 同时约束目录列举与文件搜索结果（默认 %d 条）。", t.maxResults())
 }
 
 // Parameters 实现 toolshared.Tool。
@@ -70,16 +79,21 @@ func (t *GlobTool) Parameters() map[string]any {
 		"type": "object",
 		"properties": map[string]any{
 			"pattern": map[string]any{
-				"type": "string",
-				"description": "要匹配文件路径的 glob 模式，例如 \"**/*.go\"、\"src/**/*.test.go\"、\"*.md\"。" +
-					"pattern 不含 / 时匹配任意深度下的文件名，例如 \"*.go\" 会搜索整棵树。",
+				"type":        "string",
+				"description": "glob 模式，例如 \"**/*.go\"、\"src/**/*.test.go\"、\"*.md\"；pattern 不含 / 时匹配任意深度下的文件名（\"*.go\" 会搜索整棵树）。省略或传 \"*\" 且 path 是目录时，改为列举该目录下一级条目（目录以 `目录：`、文件以 `文件：` 标记）。",
+				"default":     defaultGlobPattern,
 			},
 			"path": map[string]any{
 				"type":        "string",
-				"description": "要搜索的目录或文件；默认为整个工作区，相对路径相对工作区解析。",
+				"description": "要搜索或列举的目录/文件；默认为工作区根目录，相对路径相对工作区解析。",
+			},
+			"max_results": map[string]any{
+				"type":        "integer",
+				"description": fmt.Sprintf("最多返回的结果条数（目录列举与文件搜索均适用），默认 %d。", t.maxResults()),
+				"default":     t.maxResults(),
 			},
 		},
-		"required": []string{"pattern"},
+		"required": []string{},
 	}
 }
 
@@ -106,24 +120,55 @@ func (t *GlobTool) Execute(ctx context.Context, args map[string]any) *toolshared
 	if err != nil {
 		return toolshared.ErrorResult(err.Error())
 	}
-	if !present || strings.TrimSpace(rawPattern) == "" {
-		return toolshared.ErrorResult("参数错误: pattern 不能为空")
+	pattern := defaultGlobPattern
+	patternProvided := false
+	if present {
+		trimmed := strings.TrimSpace(rawPattern)
+		if trimmed == "" {
+			return toolshared.ErrorResult("参数错误: pattern 不能为空字符串（省略该参数表示列举目录）")
+		}
+		pattern = trimmed
+		patternProvided = true
 	}
 	rawPath, hasPath, err := stringArg(args, "path")
 	if err != nil {
 		return toolshared.ErrorResult(err.Error())
 	}
 	if hasPath && strings.TrimSpace(rawPath) == "" {
-		return toolshared.ErrorResult("参数错误: path 不能为空字符串（省略该参数表示搜索整个工作区）")
+		return toolshared.ErrorResult("参数错误: path 不能为空字符串（省略该参数表示使用工作区根目录）")
 	}
-	matcher, err := compileGlob(rawPattern)
-	if err != nil {
-		return toolshared.ErrorResult("参数错误: " + err.Error())
+
+	maxResults := t.maxResults()
+	if _, exists := args["max_results"]; exists {
+		parsed, parseErr := intArg(args, "max_results", maxResults)
+		if parseErr != nil {
+			return toolshared.ErrorResult("参数错误: " + parseErr.Error())
+		}
+		if parsed <= 0 {
+			return toolshared.ErrorResult("参数错误: max_results 必须 > 0")
+		}
+		maxResults = parsed
 	}
 
 	rootAbs, err := resolveRoot(t.workspace, rawPath, t.restrict, t.allowReadPaths)
 	if err != nil {
 		return toolshared.ErrorResult(err.Error())
+	}
+
+	rootInfo, statErr := os.Stat(rootAbs)
+	if statErr != nil {
+		return toolshared.ErrorResult(fmt.Sprintf("无法访问路径: %v", statErr))
+	}
+
+	// 目录列举模式：与旧 list_dir 等价。只有显式给出非 "*" 的 pattern
+	// 才进入 glob 递归搜索，避免同一次调用同时表达两种语义。
+	if rootInfo.IsDir() && (!patternProvided || pattern == defaultGlobPattern) {
+		return t.listDirectory(rootAbs, maxResults)
+	}
+
+	matcher, err := compileGlob(pattern)
+	if err != nil {
+		return toolshared.ErrorResult("参数错误: " + err.Error())
 	}
 
 	searchCtx, cancel := searchContext(ctx, t.Timeout)
@@ -134,11 +179,6 @@ func (t *GlobTool) Execute(ctx context.Context, args map[string]any) *toolshared
 		if matcher.Match(relPath) || matcher.Match(rootRelative(rootAbs, absPath)) {
 			candidates = append(candidates, globCandidate{display: relPath, modTime: info.ModTime()})
 		}
-	}
-
-	rootInfo, statErr := os.Stat(rootAbs)
-	if statErr != nil {
-		return toolshared.ErrorResult(fmt.Sprintf("无法访问路径: %v", statErr))
 	}
 
 	var stats walkStats
@@ -174,8 +214,8 @@ func (t *GlobTool) Execute(ctx context.Context, args map[string]any) *toolshared
 	sortMatchesByModTimeDesc(candidates)
 	shown := candidates
 	truncated := false
-	if len(shown) > t.maxResults() {
-		shown = shown[:t.maxResults()]
+	if len(shown) > maxResults {
+		shown = shown[:maxResults]
 		truncated = true
 	}
 	lines := make([]string, 0, len(shown))
@@ -184,7 +224,7 @@ func (t *GlobTool) Execute(ctx context.Context, args map[string]any) *toolshared
 	}
 	var footer []string
 	if truncated {
-		footer = append(footer, fmt.Sprintf("共找到 %d 个文件，仅显示前 %d 个；请收窄 pattern 或 path", total, t.maxResults()))
+		footer = append(footer, fmt.Sprintf("共找到 %d 个文件，仅显示前 %d 个；请收窄 pattern 或 path", total, maxResults))
 	}
 	if stats.scanLimited {
 		footer = append(footer, fmt.Sprintf("扫描条目达到上限 %d，结果可能不完整", t.maxEntries()))
@@ -193,6 +233,76 @@ func (t *GlobTool) Execute(ctx context.Context, args map[string]any) *toolshared
 		footer = append(footer, "部分目录不可读，结果可能不完整")
 	}
 	return toolshared.NewToolResult(strings.Join(lines, "\n") + truncateFooter(footer...))
+}
+
+// listDirectory 以旧 list_dir 的等价语义列举目录下一级条目：
+// 目录以“目录：”前缀、文件以“文件：”前缀标记，按名称升序（os.ReadDir 顺序，
+// 包含隐藏条目）；超过 maxResults 时截断并追加页脚。
+func (t *GlobTool) listDirectory(rootAbs string, maxResults int) *toolshared.ToolResult {
+	entries, err := os.ReadDir(rootAbs)
+	if err != nil {
+		return toolshared.ErrorResult(fmt.Sprintf("读取目录失败: %v", err))
+	}
+	if maxResults <= 0 {
+		maxResults = t.maxResults()
+	}
+
+	total := len(entries)
+	truncated := total > maxResults
+	if truncated {
+		entries = entries[:maxResults]
+	}
+
+	var result strings.Builder
+	for _, entry := range entries {
+		if entry.IsDir() {
+			result.WriteString("目录：" + entry.Name() + "\n")
+		} else {
+			result.WriteString("文件：" + entry.Name() + "\n")
+		}
+	}
+
+	if total == 0 {
+		return toolshared.NewToolResult("目录为空")
+	}
+
+	out := result.String()
+	if truncated {
+		out += truncateFooter(fmt.Sprintf("共 %d 个条目，仅显示前 %d 个；请收窄 path 或增大 max_results", total, maxResults))
+	}
+	return toolshared.NewToolResult(out)
+}
+
+// intArg 读取可选的整数参数；键不存在或为 nil 时返回默认值。
+// 兼容 JSON 反序列化得到的 float64 以及字符串形式的整数。
+func intArg(args map[string]any, key string, defaultVal int) (int, error) {
+	raw, exists := args[key]
+	if !exists || raw == nil {
+		return defaultVal, nil
+	}
+
+	switch v := raw.(type) {
+	case float64:
+		if v != math.Trunc(v) {
+			return 0, fmt.Errorf("%s 必须是整数，得到浮点数 %v", key, v)
+		}
+		if v > math.MaxInt64 || v < math.MinInt64 {
+			return 0, fmt.Errorf("%s 的值 %v 超出整数范围", key, v)
+		}
+		return int(v), nil
+	case int:
+		return v, nil
+	case int64:
+		return int(v), nil
+	case string:
+		parsed, err := strconv.Atoi(strings.TrimSpace(v))
+		if err != nil {
+			return 0, fmt.Errorf("%s 参数的整数格式无效: %w", key, err)
+		}
+		return parsed, nil
+	default:
+		return 0, fmt.Errorf("%s 参数不支持类型 %T", key, raw)
+	}
 }
 
 // rootRelative 将 absPath 表示为相对于搜索根目录的路径（使用斜杠分隔）。
