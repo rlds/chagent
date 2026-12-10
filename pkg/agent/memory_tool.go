@@ -125,23 +125,25 @@ func (t *MemoryEditTool) Execute(_ context.Context, args map[string]any) *toolsh
 	if err != nil {
 		return toolshared.ErrorResult(err.Error())
 	}
-	current, err := os.ReadFile(resolved)
-	if err != nil && !os.IsNotExist(err) {
-		return toolshared.ErrorResult(fmt.Sprintf("读取 memory 文件失败：%v", err))
-	}
-	currentText := string(current)
+	rev, _ := args["expected_revision"].(string)
+	rev = strings.TrimSpace(rev)
 
-	if rev, ok := args["expected_revision"].(string); ok && strings.TrimSpace(rev) != "" {
-		if err := memorywrite.CheckRevision(current, rev); err != nil {
-			t.store.editConflicts.Add(1)
-			return toolshared.ErrorResult(err.Error())
+	// 只读 action 不需要写锁：写入端使用原子 rename，读侧只会看到完整的旧/新版本。
+	if action == "list_sections" || action == "read_section" {
+		current, readErr := os.ReadFile(resolved)
+		if readErr != nil && !os.IsNotExist(readErr) {
+			return toolshared.ErrorResult(fmt.Sprintf("读取 memory 文件失败：%v", readErr))
 		}
-	}
-
-	if action == "list_sections" {
-		return toolshared.SilentResult(formatMemorySections(currentText))
-	}
-	if action == "read_section" {
+		if rev != "" {
+			if err := memorywrite.CheckRevision(current, rev); err != nil {
+				t.store.editConflicts.Add(1)
+				return toolshared.ErrorResult(err.Error())
+			}
+		}
+		currentText := string(current)
+		if action == "list_sections" {
+			return toolshared.SilentResult(formatMemorySections(currentText))
+		}
 		if strings.TrimSpace(section) == "" {
 			return toolshared.SilentResult(truncateMemoryText(currentText, memoryFactMax))
 		}
@@ -159,38 +161,49 @@ func (t *MemoryEditTool) Execute(_ context.Context, args map[string]any) *toolsh
 		return toolshared.ErrorResult(err.Error())
 	}
 
-	var updated string
-	switch action {
-	case "upsert_section":
-		if strings.TrimSpace(section) == "" {
-			return toolshared.ErrorResult("upsert_section 需要 section")
+	// 写 action 在 workspace 级 memory 写锁内做原子读-改-写（T-CONC-01）：
+	// 并发 memory_edit 同一文件时不会因为"读旧内容→分别写回"而丢更新。
+	// 锁内只做 Markdown 字符串变换与整文件护栏校验，毫秒级，不做 LLM/索引重建。
+	var oldBytes, newBytes int
+	updated := ""
+	err = memorywrite.Update(t.store.workspace, resolved, func(current []byte) ([]byte, error) {
+		currentText := string(current)
+		oldBytes = len(current)
+		var next string
+		switch action {
+		case "upsert_section":
+			if strings.TrimSpace(section) == "" {
+				return nil, fmt.Errorf("upsert_section 需要 section")
+			}
+			next = upsertMarkdownSection(currentText, section, content)
+		case "append_section":
+			if strings.TrimSpace(section) == "" {
+				next = currentText + "\n" + content
+			} else {
+				next = appendMarkdownSection(currentText, section, content)
+			}
+		case "delete_section":
+			if strings.TrimSpace(section) == "" {
+				return nil, fmt.Errorf("delete_section 需要 section")
+			}
+			next = deleteMarkdownSection(currentText, section)
+		default:
+			return nil, fmt.Errorf("未知 action %q", action)
 		}
-		updated = upsertMarkdownSection(currentText, section, content)
-	case "append_section":
-		if strings.TrimSpace(section) == "" {
-			updated = currentText + "\n" + content
-		} else {
-			updated = appendMarkdownSection(currentText, section, content)
+		updated = next
+		newBytes = len(next)
+		return []byte(next), nil
+	}, memorywrite.Options{Backup: true, RequireRevision: rev})
+	if err != nil {
+		if errors.Is(err, memorywrite.ErrRevisionConflict) {
+			t.store.editConflicts.Add(1)
 		}
-	case "delete_section":
-		if strings.TrimSpace(section) == "" {
-			return toolshared.ErrorResult("delete_section 需要 section")
-		}
-		updated = deleteMarkdownSection(currentText, section)
-	default:
-		return toolshared.ErrorResult(fmt.Sprintf("未知 action %q", action))
-	}
-
-	if err := memorywrite.ValidateFileContent(resolved, updated); err != nil {
-		return toolshared.ErrorResult(err.Error())
-	}
-	if err := memorywrite.Write(t.store.workspace, resolved, updated, memorywrite.Options{Backup: true}); err != nil {
 		return toolshared.ErrorResult(err.Error())
 	}
 
 	t.store.editCount.Add(1)
 	return toolshared.SilentResult(fmt.Sprintf("memory_edit ok: action=%s path=%s section=%s old_bytes=%d new_bytes=%d revision=%s",
-		action, path, section, len(current), len(updated), memorywrite.Revision([]byte(updated))))
+		action, path, section, oldBytes, newBytes, memorywrite.Revision([]byte(updated))))
 }
 
 func (t *MemoryEditTool) resolveMemoryPath(path string) (string, error) {

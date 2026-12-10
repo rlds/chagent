@@ -37,3 +37,28 @@ func resolveMemoryGuardPath(workspace, path string) (string, bool, error) {
 func writeMemoryGuarded(workspace, resolvedPath, content string) error {
 	return memorywrite.Write(workspace, resolvedPath, content, memorywrite.Options{Backup: true})
 }
+
+// updateMemoryGuarded 在 workspace 级 memory 写锁内对 memory 文件做一次
+// 原子读-改-写（T-CONC-01）：并发 edit/append 同一文件时不会丢更新。
+//
+// mutate 在锁内基于当前内容生成新内容，必须快速、无副作用
+// （不调用 LLM、不重建索引、不再调用 memorywrite 写接口）。
+// 返回变更前后的完整内容，供 edit_file 生成 diff。
+func updateMemoryGuarded(
+	workspace, resolvedPath string,
+	mutate func(current []byte) ([]byte, error),
+) (before, after []byte, err error) {
+	err = memorywrite.Update(workspace, resolvedPath, func(current []byte) ([]byte, error) {
+		before = append([]byte(nil), current...)
+		next, mutateErr := mutate(current)
+		if mutateErr != nil {
+			return nil, mutateErr
+		}
+		after = append([]byte(nil), next...)
+		return next, nil
+	}, memorywrite.Options{Backup: true})
+	if err != nil {
+		return nil, nil, err
+	}
+	return before, after, nil
+}

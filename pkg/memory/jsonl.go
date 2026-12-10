@@ -33,6 +33,20 @@ const (
 	// 很重要。
 	numLockShards = 64
 
+	// 全局锁序（T-CONC-01 / T-CONC-05，禁止反向嵌套）：
+	//
+	//	1. memory 文件写锁（pkg/memorywrite 的 workspace keyed mutex +
+	//	   <workspace>/memory/.lock 的跨进程 flock）；
+	//	2. 会话分片锁（本文件的 JSONLStore.locks）。
+	//
+	// 任何代码若同时需要多把锁，必须按上述顺序获取。会话分片锁只允许
+	// 一次获取一把；唯一的多分片路径是 lockSessionPair（PromoteAliasHistory），
+	// 它按**分片索引升序**加锁，同一分片只加一次。
+	//
+	// 当前不存在嵌套持有：会话分片锁内不调用 memorywrite.Write/Update/Append，
+	// memory 写锁内也不访问会话存储，因此两者实际不会互相等待；本表是防止
+	// 未来引入反向嵌套导致死锁的硬约束（见 pkg/memory/lock_order_test.go）。
+
 	// maxLineSize 是 .jsonl 文件中单行 JSON 的最大尺寸。
 	// 工具结果（read_file、web 搜索等）可能很大，因此设置了
 	// 宽松的上限。写侧保证序列化后的单行不超过该值（超出时截断/spill），
@@ -98,13 +112,18 @@ func NewJSONLStore(dir string) (*JSONLStore, error) {
 	return &JSONLStore{dir: dir}, nil
 }
 
-// sessionLock 返回给定会话键对应的互斥锁。
+// shardIndex 返回给定会话键映射到的锁分片索引。
 // 键通过 FNV 哈希映射到固定的分片池，因此无论会话总数
 // 多少，内存占用都是 O(1)。
-func (s *JSONLStore) sessionLock(key string) *sync.Mutex {
+func (s *JSONLStore) shardIndex(key string) int {
 	h := fnv.New32a()
 	h.Write([]byte(key))
-	return &s.locks[h.Sum32()%numLockShards]
+	return int(h.Sum32() % numLockShards)
+}
+
+// sessionLock 返回给定会话键对应的互斥锁。
+func (s *JSONLStore) sessionLock(key string) *sync.Mutex {
+	return &s.locks[s.shardIndex(key)]
 }
 
 func (s *JSONLStore) jsonlPath(key string) string {
@@ -455,26 +474,36 @@ func shouldShortCircuitSessionResolve(sessionKey string) bool {
 	return !strings.ContainsAny(sessionKey, ":/\\")
 }
 
+// sessionPairLocks 按全局锁序返回一次"双会话"操作应先/后获取的分片锁：
+//
+//   - 按**分片索引**升序获取（而不是按会话键字符串排序）。字符串序与
+//     FNV 分片序无关，按字符串排序会让两个不同的键对以相反的分片顺序加锁，
+//     在分片交叉时死锁（T-CONC-05）；
+//   - 两个键落在同一分片时只返回一把锁（single=true），调用方只加锁一次。
+func (s *JSONLStore) sessionPairLocks(keyA, keyB string) (first, second *sync.Mutex, single bool) {
+	indexA, indexB := s.shardIndex(keyA), s.shardIndex(keyB)
+	if indexA == indexB {
+		return &s.locks[indexA], nil, true
+	}
+	if indexA < indexB {
+		return &s.locks[indexA], &s.locks[indexB], false
+	}
+	return &s.locks[indexB], &s.locks[indexA], false
+}
+
+// lockSessionPair 按分片索引升序获取两个会话键对应的分片锁，返回解锁函数。
+// 锁序见 numLockShards 处的全局锁序说明。
 func (s *JSONLStore) lockSessionPair(keyA, keyB string) func() {
-	lockA := s.sessionLock(keyA)
-	lockB := s.sessionLock(keyB)
-	if lockA == lockB {
-		lockA.Lock()
-		return func() { lockA.Unlock() }
+	first, second, single := s.sessionPairLocks(keyA, keyB)
+	if single {
+		first.Lock()
+		return first.Unlock
 	}
-	if keyA <= keyB {
-		lockA.Lock()
-		lockB.Lock()
-		return func() {
-			lockB.Unlock()
-			lockA.Unlock()
-		}
-	}
-	lockB.Lock()
-	lockA.Lock()
+	first.Lock()
+	second.Lock()
 	return func() {
-		lockA.Unlock()
-		lockB.Unlock()
+		second.Unlock()
+		first.Unlock()
 	}
 }
 
