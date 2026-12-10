@@ -38,9 +38,9 @@ func (t *MemorySearchTool) Parameters() map[string]any {
 	return map[string]any{
 		"type": "object",
 		"properties": map[string]any{
-			"query": map[string]any{"type": "string", "description": "检索关键词，可为空。"},
+			"query": map[string]any{"type": "string", "description": "检索关键词（可空）。"},
 			"tags":  map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "标签过滤。"},
-			"type":  map[string]any{"type": "string", "enum": []string{"user", "feedback", "project", "reference"}, "description": "事实类型过滤。"},
+			"type":  map[string]any{"type": "string", "enum": []string{"user", "feedback", "project", "reference"}, "description": "类型过滤。"},
 			"limit": map[string]any{"type": "integer", "description": "最多返回条数，默认 5，最大 20。", "default": 5},
 		},
 	}
@@ -110,15 +110,15 @@ func (t *MemoryEditTool) Parameters() map[string]any {
 		"type": "object",
 		"properties": map[string]any{
 			"action":            map[string]any{"type": "string", "enum": []string{"list_sections", "read_section", "upsert_section", "append_section", "delete_section", "add_fact"}},
-			"path":              map[string]any{"type": "string", "description": "memory 目录内文件，默认 memory/MEMORY.md。"},
-			"section":           map[string]any{"type": "string", "description": "Markdown 标题文本（不含 #）。"},
+			"path":              map[string]any{"type": "string", "description": "memory 目录内文件；默认 memory/MEMORY.md。"},
+			"section":           map[string]any{"type": "string", "description": "标题文本（不含 #）。"},
 			"content":           map[string]any{"type": "string", "description": "section 内容。"},
-			"expected_revision": map[string]any{"type": "string", "description": "可选：当前文件 sha256，用于并发冲突检测。"},
-			"title":             map[string]any{"type": "string", "description": "add_fact：事实标题（必填），用于生成 fact id 与索引条目。"},
-			"type":              map[string]any{"type": "string", "enum": []string{"user", "feedback", "project", "reference"}, "description": "add_fact：事实类型，默认 project；reference 写入 experiences，其余写入 topics。"},
-			"tags":              map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "add_fact：事实标签。"},
-			"why":               map[string]any{"type": "string", "description": "add_fact：为什么成立（Why）。"},
-			"evidence":          map[string]any{"type": "string", "description": "add_fact：最小证据（Evidence，不含密钥）。"},
+			"expected_revision": map[string]any{"type": "string", "description": "可选：文件 sha256（并发冲突检测）。"},
+			"title":             map[string]any{"type": "string", "description": "add_fact 必填：事实标题。"},
+			"type":              map[string]any{"type": "string", "enum": []string{"user", "feedback", "project", "reference"}, "description": "add_fact 类型（默认 project；reference→experiences，其余→topics）。"},
+			"tags":              map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "add_fact 标签。"},
+			"why":               map[string]any{"type": "string", "description": "add_fact：Why。"},
+			"evidence":          map[string]any{"type": "string", "description": "add_fact：Evidence（不含密钥）。"},
 		},
 		"required": []string{"action"},
 	}
