@@ -12,7 +12,10 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	sdkmcp "github.com/modelcontextprotocol/go-sdk/mcp"
 
@@ -28,7 +31,7 @@ func TestMCPRuntimeResetClearsState(t *testing.T) {
 	manager := mcp.NewManager()
 	rt.setManager(manager)
 	rt.setInitErr(errors.New("stale init error"))
-	rt.initOnce.Do(func() {})
+	rt.initialized = true
 
 	got := rt.reset()
 	if got != manager {
@@ -41,10 +44,8 @@ func TestMCPRuntimeResetClearsState(t *testing.T) {
 		t.Fatalf("getInitErr() = %v, want nil", err)
 	}
 
-	reran := false
-	rt.initOnce.Do(func() { reran = true })
-	if !reran {
-		t.Fatal("expected initOnce to be reset")
+	if rt.initialized {
+		t.Fatal("expected MCP initialization state to be reset")
 	}
 }
 
@@ -56,7 +57,7 @@ func TestReloadProviderAndConfig_ResetsMCPRuntime(t *testing.T) {
 	manager := mcp.NewManager()
 	al.mcp.setManager(manager)
 	al.mcp.setInitErr(errors.New("stale init error"))
-	al.mcp.initOnce.Do(func() {})
+	al.mcp.initialized = true
 
 	if !al.mcp.hasManager() {
 		t.Fatal("expected MCP manager to exist before reload")
@@ -73,10 +74,8 @@ func TestReloadProviderAndConfig_ResetsMCPRuntime(t *testing.T) {
 		t.Fatalf("getInitErr() = %v, want nil", err)
 	}
 
-	reran := false
-	al.mcp.initOnce.Do(func() { reran = true })
-	if !reran {
-		t.Fatal("expected MCP initOnce to be reset after reload")
+	if al.mcp.initialized {
+		t.Fatal("expected MCP initialization state to be reset after reload")
 	}
 }
 
@@ -411,5 +410,126 @@ func TestEnsureMCPInitialized_HTTPToolErrorIsPropagated(t *testing.T) {
 	result := tool.Execute(ctx, map[string]any{})
 	if result == nil || !result.IsError || !strings.Contains(result.ForLLM, "claim rejected") {
 		t.Fatalf("MCP error result not propagated: %+v", result)
+	}
+}
+
+// TestMCPDynamicRefreshConcurrentWithReloadAndToolCalls 覆盖 T-CONC-03 的 MCP
+// 生命周期并发：初始化（initMu 串行化）、reload（reset + 重新初始化并关闭旧
+// manager）与在途 MCP 工具调用同时发生。要求不 panic、无 data race；旧 manager
+// 关闭后工具调用只返回错误结果，绝不崩溃。
+func TestMCPDynamicRefreshConcurrentWithReloadAndToolCalls(t *testing.T) {
+	ctx := context.Background()
+	mcpServer := sdkmcp.NewServer(&sdkmcp.Implementation{Name: "dynamic-refresh-test", Version: "1.0.0"}, nil)
+	const toolName = "team_member_task_list"
+	sdkmcp.AddTool(mcpServer, &sdkmcp.Tool{
+		Name: toolName, Description: "list team tasks",
+	}, func(context.Context, *sdkmcp.CallToolRequest, map[string]any) (*sdkmcp.CallToolResult, any, error) {
+		return &sdkmcp.CallToolResult{Content: []sdkmcp.Content{&sdkmcp.TextContent{Text: "task-list-ok"}}}, nil, nil
+	})
+	httpServer := httptest.NewServer(sdkmcp.NewStreamableHTTPHandler(func(*http.Request) *sdkmcp.Server {
+		return mcpServer
+	}, &sdkmcp.StreamableHTTPOptions{JSONResponse: true}))
+	defer httpServer.Close()
+
+	al, cfg, _, _, cleanup := newTestAgentLoop(t)
+	defer cleanup()
+	defer al.Close()
+	cfg.Tools = config.ToolsConfig{
+		MCP: config.MCPConfig{
+			ToolConfig: config.ToolConfig{Enabled: true},
+			Servers: map[string]config.MCPServerConfig{
+				"team": {Enabled: true, Type: "http", URL: httpServer.URL},
+			},
+		},
+	}
+
+	if err := al.ensureMCPInitialized(ctx); err != nil {
+		t.Fatalf("initial ensureMCPInitialized: %v", err)
+	}
+
+	var stop atomic.Bool
+	var wg sync.WaitGroup
+	errCh := make(chan error, 8)
+
+	for i := 0; i < 3; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for !stop.Load() {
+				if err := al.ensureMCPInitialized(ctx); err != nil {
+					errCh <- err
+					return
+				}
+			}
+		}()
+	}
+
+	for i := 0; i < 2; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for !stop.Load() {
+				reloaded := *cfg
+				if err := al.ReloadProviderAndConfig(ctx, &mockProvider{}, &reloaded); err != nil {
+					errCh <- err
+					return
+				}
+			}
+		}()
+	}
+
+	// 在途工具调用：反复用当前 manager 上的 MCP 工具执行；reload 关闭旧
+	// manager 后调用应返回错误结果而不是 panic。
+	for i := 0; i < 2; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for !stop.Load() {
+				manager := al.mcp.getManager()
+				if manager == nil {
+					continue
+				}
+				conn, ok := manager.GetServer("team")
+				if !ok || conn == nil {
+					continue
+				}
+				for _, toolDef := range conn.Tools {
+					tool := agenttools.NewMCPTool(manager, "team", toolDef)
+					if result := tool.Execute(ctx, map[string]any{}); result == nil {
+						errCh <- errors.New("MCP tool returned nil result during reload")
+						return
+					}
+				}
+			}
+		}()
+	}
+
+	time.Sleep(600 * time.Millisecond)
+	stop.Store(true)
+	wg.Wait()
+	close(errCh)
+	for err := range errCh {
+		t.Fatalf("concurrent MCP refresh/call failed: %v", err)
+	}
+
+	// 最终状态必须可用：manager 非 nil，默认 agent 能看到当前 manager 注册的
+	// 全部 MCP 工具（避免“新 registry 工具集合分叉/丢失”）。
+	manager := al.mcp.getManager()
+	if manager == nil {
+		t.Fatal("MCP manager is nil after concurrent reloads")
+	}
+	conn, ok := manager.GetServer("team")
+	if !ok || conn == nil || len(conn.Tools) == 0 {
+		t.Fatalf("MCP server connection missing after concurrent reloads: %+v", conn)
+	}
+	agent := al.GetRegistry().GetDefaultAgent()
+	if agent == nil || agent.Tools == nil {
+		t.Fatal("default agent missing after concurrent reloads")
+	}
+	for _, toolDef := range conn.Tools {
+		want := agenttools.NewMCPTool(manager, "team", toolDef).Name()
+		if _, ok := agent.Tools.Get(want); !ok {
+			t.Fatalf("MCP tool %q missing from current registry after concurrent reloads", want)
+		}
 	}
 }

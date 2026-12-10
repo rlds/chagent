@@ -208,7 +208,7 @@ toolLoop:
 						},
 					)
 
-					if shouldPublishToolFeedback(al.cfg, ts) && ts.channel != "pico" {
+					if shouldPublishToolFeedback(al.GetConfig(), ts) && ts.channel != "pico" {
 						toolFeedbackExplanation := toolFeedbackExplanationForToolCall(
 							exec.response,
 							tc,
@@ -301,16 +301,16 @@ toolLoop:
 					}
 
 					contentForLLM := hookResult.ContentForLLM()
-					if al.cfg.Tools.IsFilterSensitiveDataEnabled() {
-						contentForLLM = al.cfg.FilterSensitiveData(contentForLLM)
+					if al.GetConfig().Tools.IsFilterSensitiveDataEnabled() {
+						contentForLLM = al.GetConfig().FilterSensitiveData(contentForLLM)
 					}
 
 					var toolResultMedia []string
 					if len(hookResult.Media) > 0 && !hookResult.ResponseHandled {
 						hookResult.ArtifactTags = buildArtifactTags(al.mediaStore, hookResult.Media)
 						contentForLLM = hookResult.ContentForLLM()
-						if al.cfg.Tools.IsFilterSensitiveDataEnabled() {
-							contentForLLM = al.cfg.FilterSensitiveData(contentForLLM)
+						if al.GetConfig().Tools.IsFilterSensitiveDataEnabled() {
+							contentForLLM = al.GetConfig().FilterSensitiveData(contentForLLM)
 						}
 						toolResultMedia = append(toolResultMedia, hookResult.Media...)
 					}
@@ -396,7 +396,7 @@ toolLoop:
 						select {
 						case result, ok := <-ts.pendingResults:
 							if ok && result != nil && result.ForLLM != "" {
-								content := al.cfg.FilterSensitiveData(result.ForLLM)
+								content := al.GetConfig().FilterSensitiveData(result.ForLLM)
 								msg := subTurnResultPromptMessage(content)
 								messages = append(messages, msg)
 								if !ts.opts.NoHistory {
@@ -504,7 +504,7 @@ toolLoop:
 			},
 		)
 
-		if shouldPublishToolFeedback(al.cfg, ts) && ts.channel != "pico" {
+		if shouldPublishToolFeedback(al.GetConfig(), ts) && ts.channel != "pico" {
 			toolFeedbackExplanation := toolFeedbackExplanationForToolCall(
 				exec.response,
 				tc,
@@ -538,7 +538,7 @@ toolLoop:
 				return
 			}
 
-			content = al.cfg.FilterSensitiveData(content)
+			content = al.GetConfig().FilterSensitiveData(content)
 
 			logger.InfoCF("agent", "Async tool completed, publishing result",
 				map[string]any{
@@ -714,8 +714,8 @@ toolLoop:
 		}
 		contentForLLM := toolResult.ContentForLLM()
 
-		if al.cfg.Tools.IsFilterSensitiveDataEnabled() {
-			contentForLLM = al.cfg.FilterSensitiveData(contentForLLM)
+		if al.GetConfig().Tools.IsFilterSensitiveDataEnabled() {
+			contentForLLM = al.GetConfig().FilterSensitiveData(contentForLLM)
 		}
 
 		var toolResultMedia []string
@@ -802,7 +802,7 @@ toolLoop:
 			select {
 			case result, ok := <-ts.pendingResults:
 				if ok && result != nil && result.ForLLM != "" {
-					content := al.cfg.FilterSensitiveData(result.ForLLM)
+					content := al.GetConfig().FilterSensitiveData(result.ForLLM)
 					msg := subTurnResultPromptMessage(content)
 					messages = append(messages, msg)
 					if !ts.opts.NoHistory {
@@ -1229,8 +1229,8 @@ func (p *Pipeline) executeToolsConcurrentBatch(
 		}
 
 		contentForLLM := toolResult.ContentForLLM()
-		if al.cfg.Tools.IsFilterSensitiveDataEnabled() {
-			contentForLLM = al.cfg.FilterSensitiveData(contentForLLM)
+		if al.GetConfig().Tools.IsFilterSensitiveDataEnabled() {
+			contentForLLM = al.GetConfig().FilterSensitiveData(contentForLLM)
 		}
 
 		var toolResultMedia []string
@@ -1271,7 +1271,7 @@ func (p *Pipeline) executeToolsConcurrentBatch(
 			select {
 			case result, ok := <-ts.pendingResults:
 				if ok && result != nil && result.ForLLM != "" {
-					content := al.cfg.FilterSensitiveData(result.ForLLM)
+					content := al.GetConfig().FilterSensitiveData(result.ForLLM)
 					msg := subTurnResultPromptMessage(content)
 					messages = append(messages, msg)
 					if !ts.opts.NoHistory {
@@ -1392,7 +1392,7 @@ func (p *Pipeline) executeToolCallForBatch(
 		},
 	)
 
-	if shouldPublishToolFeedback(al.cfg, ts) && ts.channel != "pico" {
+	if shouldPublishToolFeedback(al.GetConfig(), ts) && ts.channel != "pico" {
 		toolFeedbackExplanation := toolFeedbackExplanationForToolCall(
 			exec.response,
 			call,
@@ -1457,7 +1457,7 @@ func (p *Pipeline) batchAsyncCallback(
 			return
 		}
 
-		content = al.cfg.FilterSensitiveData(content)
+		content = al.GetConfig().FilterSensitiveData(content)
 
 		logger.InfoCF("agent", "Async tool completed, publishing result",
 			map[string]any{

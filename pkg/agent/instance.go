@@ -76,6 +76,11 @@ type AgentInstance struct {
 
 	// MemoryStore 是该 agent 的长期记忆存储（运行期维护/索引重建使用）。
 	MemoryStore *MemoryStore
+
+	// registry 指回创建该实例的 AgentRegistry（见 NewAgentRegistry 设置）。
+	// 用于热重载时登记在途回合租约，使旧 registry 延迟到最后一个回合结束后
+	// 才关闭（T-CONC-03）。直接 NewAgentInstance 构造的实例该字段为 nil。
+	registry *AgentRegistry
 }
 
 // NewAgentInstance 根据配置创建 agent 实例。
