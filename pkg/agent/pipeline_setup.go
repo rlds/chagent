@@ -35,7 +35,7 @@ func (p *Pipeline) SetupTurn(ctx context.Context, ts *turnState) (*turnExecution
 		// 已注册的 ContextSource 消息（T4.1）：内置技能目录来源在成员变化时发布持久目录。
 		// 它也必须在回合的第一个请求中就已存在，因为目录不再位于稳定的 system prompt 中（T4.3）。
 		history = ts.injectRegisteredContextSources(ctx, p.al, history)
-		// DSH 对状态型上下文的替换语义：下一次请求只应用最新的运行时快照/任务状态。
+		// 状态型上下文的替换语义：下一次请求只应用最新的运行时快照/任务状态。
 		// 旧副本保留在会话日志中供审计，但不会重放给模型，
 		// 从而避免请求每刷新一次就增长一次。
 		history = supersedeContextMessages(history)

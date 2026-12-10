@@ -8,7 +8,7 @@ import (
 	"github.com/rlds/chagent/pkg/config"
 )
 
-// 策略 prompt golden 测试（DSH P-01/P-02/P-11）。中文定稿定义在
+// 策略 prompt golden 测试（P-01/P-02/P-11）。中文定稿定义在
 // docs/design/agent-workspace-context-prompts.zh.md §4.10；这些测试同时锁定文本与“默认关闭”契约。
 
 const (

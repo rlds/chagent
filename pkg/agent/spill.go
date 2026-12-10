@@ -26,7 +26,7 @@ const (
 	// spillTruncationSuffix 截断；模型可见通知仍然准确，因为它说明存储副本已截断。
 	defaultSpillMaxBytes = 8 << 20
 	// defaultSpillMaxAge 是 spill 条目的保留时长（30 天），
-	// 与 DSH spill-local 的 cleanupPeriodDays 默认值一致。
+	// 默认清理周期。
 	defaultSpillMaxAge = 30 * 24 * time.Hour
 	// spillCleanupInterval 限制 Save 执行的顺带清理频率。
 	spillCleanupInterval = time.Hour
@@ -38,7 +38,7 @@ const (
 
 // SpillStore 把超大的模型可见文本持久化到私有工作区目录，并返回模型之后可读取的定位符。
 //
-// 它对应 DSH 的 spill-local 后端（packages/spill/spill-local）：该接缝只负责持久性
+// 该接缝只负责持久性
 // （路径安全、权限、保留期）；决定溢出什么以及如何渲染省略通知的逻辑在 pruner 中。
 //
 // 零值不可用；请用 NewSpillStore 构造。nil *SpillStore 是合法的，表示“禁用溢出”，

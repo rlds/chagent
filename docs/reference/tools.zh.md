@@ -3,7 +3,7 @@
 > 适用范围：Chagent chess 基础 agent 的内置工具、启用方式、默认清单与安全边界。
 > 关键代码路径：`pkg/agent/instance.go`、`pkg/agent/agent_init.go`、
 > `pkg/tools/registry.go`、`pkg/tools/shell.go`、`pkg/tools/session.go`、
-> `pkg/tools/fs/`、`pkg/tools/dsh/`、`pkg/tools/integration/`、`pkg/config/config.go`。
+> `pkg/tools/fs/`、`pkg/tools/`、`pkg/tools/integration/`、`pkg/config/config.go`。
 > 核对日期：2026-12-10（基线 `feat/integration` 9a2e160）。**以代码为唯一权威**。
 
 工具是否可用由 `config.json` 的 `tools.<group>.<enabled>` 决定；**不写 tools 时使用默认值**。
@@ -47,7 +47,7 @@ Server，chagent 不再注册本地 `cron` 工具。
 | `reaction` | `tools.reaction.enabled=true` | 表情回应；默认关闭。 |
 | `web_search` | `tools.web_search.enabled=true` 且配置 `api_base` | 通用搜索 API；默认不注册。 |
 | MCP 工具 | `tools.mcp.servers` 配置后自动注册 | 工具名 `mcp_<server>_<tool>`；`deferred`/discovery 开启后隐藏，需 `tool_search` 发现。 |
-| MCP resources 三件套 | MCP 连接成功且 `tools.dsh.mcp_resources` 未关闭 | `list_mcp_resources`、`list_mcp_resource_templates`、`read_mcp_resource`。 |
+| MCP resources 三件套 | MCP 连接成功且 `tools.mcp_resources` 未关闭 | `list_mcp_resources`、`list_mcp_resource_templates`、`read_mcp_resource`。 |
 | `tool_search` | MCP discovery 开启 | `mode=bm25`（默认）或 `mode=regex`；搜索并临时解锁隐藏工具。 |
 
 ### 恒注册内核工具（三路径）
@@ -89,7 +89,7 @@ chess 投影三条路径都恒注册**，并被子代理克隆继承。`ask_user
 
 ## 工具开关
 
-标准形状是 `tools.<group>.<enabled>`（如 `tools.dsh.glob.enabled`），不是 `tools.enabled` 映射。
+标准形状是 `tools.<group>.<enabled>`（如 `tools.glob.enabled`），不是 `tools.enabled` 映射。
 默认值已是最优，通常不需要写 `tools`。需要显式关闭可选工具时：
 
 ```json
@@ -102,7 +102,7 @@ chess 投影三条路径都恒注册**，并被子代理克隆继承。`ask_user
     "result_limits": { "max_tokens": 4000 },
     "execute_timeout_seconds": 300,
     "read_file": { "mode": "bytes", "max_read_file_size": 65536 },
-    "dsh": {
+    "tooling": {
       "enabled": true,
       "glob": { "enabled": true },
       "grep": { "enabled": true },
@@ -121,10 +121,10 @@ chess 投影三条路径都恒注册**，并被子代理克隆继承。`ask_user
 |---|---|---|
 | `tools.task_get` / `tools.task_update` | `tools.task.enabled` | 现行 |
 | `tools.skill` | `tools.skill_load.enabled` | 现行 |
-| `tools.glob` / `tools.grep` | `tools.dsh.glob` / `tools.dsh.grep` | 现行 |
-| `tools.session_search` / `tools.session_trace` | `tools.dsh.session_query.enabled` | 现行 |
-| `tools.list_agents` / `wait_agent` / `interrupt_agent` | `tools.dsh.subagent_control.enabled` | 现行 |
-| `tools.list_mcp_resources` / `list_mcp_resource_templates` / `read_mcp_resource` | `tools.dsh.mcp_resources.enabled` | 现行 |
+| `tools.glob` / `tools.grep` | `tools.glob` / `tools.grep` | 现行 |
+| `tools.session_search` / `tools.session_trace` | `tools.session_query.enabled` | 现行 |
+| `tools.list_agents` / `wait_agent` / `interrupt_agent` | `tools.subagent_control.enabled` | 现行 |
+| `tools.list_mcp_resources` / `list_mcp_resource_templates` / `read_mcp_resource` | `tools.mcp_resources.enabled` | 现行 |
 
 规则：
 
@@ -194,7 +194,7 @@ approval 60000ms）。`hooks.enabled` 默认 true，但没有定义 hook 时无�
 
 ## 注册位置
 
-- 文件/任务/技能/DSH 常驻工具（`read_file`/`write_file`/`edit_file`/`append_file`/`exec`/`json_query`/
+- 文件/任务/技能等常驻工具（`read_file`/`write_file`/`edit_file`/`append_file`/`exec`/`json_query`/
   `glob`/`grep`/`session_*`/`goal`/`task_*`/`memory_*`/`skill`）：`pkg/agent/instance.go`；
 - 共享工具（`web_fetch`/`web_search`/`reaction`/`send_file`/`load_image`/`subagent`/控制面）：
   `pkg/agent/agent_init.go`；
@@ -207,8 +207,8 @@ approval 60000ms）。`hooks.enabled` 默认 true，但没有定义 hook 时无�
 当前默认清单已覆盖文件、搜索、Shell/后台任务、任务/目标、技能、会话检索、子代理及控制面、
 消息、Web、MCP tools/resources；定时任务由 Server 负责，chagent 不再提供本地 cron。仍可评估的缺口：
 
-- 子代理消息 steer（DSH `send_message`）：当前只有 list/wait/interrupt，没有向运行中子代理追加消息的能力；
-- 结构化 patch 编辑器（DSH `str_replace_editor`）：已由 `edit_file{mode:"patch"}` 覆盖（多文件/多 hunk、原子回滚、token 更省）；
+- 子代理消息 steer（`send_message` 能力）：当前只有 list/wait/interrupt，没有向运行中子代理追加消息的能力；
+- 结构化 patch 编辑器：已由 `edit_file{mode:"patch"}` 覆盖（多文件/多 hunk、原子回滚、token 更省）；
 - 持久 PTY shell：`exec{pty:true}` + 后台会话已覆盖多数长任务场景。
 
 上述候选需单独评估，不属于当前默认工具缺口。
@@ -218,4 +218,4 @@ approval 60000ms）。`hooks.enabled` 默认 true，但没有定义 hook 时无�
 - [Chess 配置](../guides/chess-config.zh.md)
 - [工作区上下文](../architecture/workspace-context.zh.md)
 - [任务状态与自主](../architecture/taskstate-autonomy.zh.md)
-- [DSH 工具组](dsh-tools.zh.md)
+- [扩展工具](extended-tools.zh.md)

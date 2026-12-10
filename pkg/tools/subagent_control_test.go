@@ -23,7 +23,7 @@ func (b *blockingSpawner) SpawnSubTurn(ctx context.Context, _ SubTurnConfig) (*T
 
 // TestSubagentToolAsync_TracksTaskAndIsInterruptible verifies that the unified
 // subagent tool in async mode registers its background task with the shared
-// SubagentManager so the DSH control plane can list/wait/interrupt it, and that
+// SubagentManager so the control plane can list/wait/interrupt it, and that
 // interrupt actually cancels the execution context.
 func TestSubagentToolAsync_TracksTaskAndIsInterruptible(t *testing.T) {
 	mgr := NewSubagentManager(&MockLLMProvider{}, "test-model", t.TempDir())

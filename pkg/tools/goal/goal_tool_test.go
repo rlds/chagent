@@ -107,7 +107,7 @@ func TestGoalToolSchemaAndMetadata(t *testing.T) {
 	if !ok {
 		t.Fatal("goal tool does not implement PromptMetadataProvider")
 	}
-	want := toolshared.PromptMetadata{Layer: "capability", Slot: "dsh", Source: "tool_registry:dsh"}
+	want := toolshared.PromptMetadata{Layer: "capability", Slot: "tooling", Source: "tool_registry:native"}
 	if got := provider.PromptMetadata(); got != want {
 		t.Fatalf("PromptMetadata = %+v, want %+v", got, want)
 	}
@@ -146,7 +146,7 @@ func TestGoalToolActionsEndToEnd(t *testing.T) {
 		"action":   "update",
 		"id":       created.ID,
 		"status":   StatusComplete,
-		"evidence": []any{"go test ./pkg/tools/dsh/goal/... PASS"},
+		"evidence": []any{"go test ./pkg/tools/goal/... PASS"},
 	}))
 	if updated.Status != StatusComplete || len(updated.Evidence) != 1 {
 		t.Fatalf("updated = %+v", updated)

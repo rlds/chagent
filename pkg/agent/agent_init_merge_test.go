@@ -9,7 +9,7 @@ import (
 
 // TestUnifiedDelegationRegistration locks the merged delegation surface:
 // subagent is the only entry; spawn/spawn_status/delegate must no longer be
-// registered even when their legacy switches are explicitly enabled; the DSH
+// registered even when their legacy switches are explicitly enabled; the
 // control plane stays available on the shared SubagentManager.
 func TestUnifiedDelegationRegistration(t *testing.T) {
 	cfg := testCfg([]config.AgentConfig{

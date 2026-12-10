@@ -1,7 +1,7 @@
-// Package fssearch 以只读、受工作区限制的工具形式，实现 DSH 文件搜索工具组
+// Package fssearch 以只读、受工作区限制的工具形式提供文件搜索工具
 // （glob / grep）。
 //
-// 其行为是对 DSH `packages/fs/tool-fs-search` 工具的 Go 标准库重写，
+// 基于 Go 标准库实现，
 // 裁剪为对棋类 agent 有用的那部分子集：
 //
 //   - glob：`pattern` + 可选 `path`，支持 `**`、`*`、`?`、`[...]` 与 `{a,b}`
@@ -42,15 +42,15 @@ const (
 	ToolNameGrep = "grep"
 
 	// PromptMetadataLayer/Slot/Source 在系统提示注册表中标识本工具组
-	// （"capability" / "dsh" / "tool_registry:dsh"）。
-	PromptMetadataSlot   = "dsh"
-	PromptMetadataSource = "tool_registry:dsh"
+	// （"capability" / "tooling" / "tool_registry:native"）。
+	PromptMetadataSlot   = toolshared.ToolPromptSlotTooling
+	PromptMetadataSource = toolshared.ToolPromptSourceRegistry
 
 	// DefaultGlobMaxResults 限制单次 glob 调用返回的路径数量。
-	// 与 DSH 的 glob 上限一致。
+	// glob 结果上限。
 	DefaultGlobMaxResults = 100
 	// DefaultGrepMaxMatches 限制单次 grep 调用返回的 `path:line: text` 行数。
-	// 与 DSH 的 grep 上限一致。
+	// grep 结果上限。
 	DefaultGrepMaxMatches = 250
 	// DefaultGrepMaxLineBytes 限制单行匹配内容保留的预览长度。
 	DefaultGrepMaxLineBytes = 2000
@@ -236,7 +236,7 @@ func ignoreDirSet(configured []string) map[string]struct{} {
 // --- glob 匹配 -----------------------------------------------------------
 
 // globMatcher 用一个或多个 glob 模式匹配以斜杠分隔的相对路径。不含 "/" 的
-// 模式会在任意深度上匹配文件名本身（DSH / ripgrep 语义），`**` 匹配零个或
+// 模式会在任意深度上匹配文件名本身（大小写敏感/ripgrep 语义），`**` 匹配零个或
 // 多个路径段，`*` / `?` / `[...]` 仅在单个段内生效（Go path.Match 语义）。
 type globMatcher struct {
 	patterns []globPattern
@@ -638,7 +638,7 @@ func splitBraceOptions(body string) ([]string, error) {
 	return options, nil
 }
 
-// validateInclude 落实 DSH 的 `include` 约定：必须且只能是一个正向 glob 过滤
+// validateInclude 落实 `include` 约定：必须且只能是一个正向 glob 过滤
 // （不能为空值、不能以 "!" 开头、不能是顶层逗号列表）。
 func validateInclude(include string) (*globMatcher, error) {
 	if strings.TrimSpace(include) == "" {

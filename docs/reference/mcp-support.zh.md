@@ -58,7 +58,7 @@
 | roots 实际值 | 2024-11-05+ | ⚠️ 能力已声明、列表为空（已知限制） | 未给 SDK client 注册 `file://` workspace root，filesystem 类 server 拿不到工作区路径（`roots/list` 返回空数组）。接线成本低但涉及 manager/connect 重构，本阶段只记录：在 `connectServer` 前 `client.AddRoots(&mcp.Root{URI: fileURI(workspace)})` 即可。 |
 | elicitation（form/url） | 2025-06-18（url 2025-11-25） | ❌ 不支持 | chess/pico 无交互 UI；不声明 capability 避免 server 等待永不返回的请求。后续如需：增加配置开关 `decline_elicitation`，声明 capability 并实现 handler 一律返回 `action=decline`（无 UI 的可安全默认），但会改变 server 行为，需单独评审。 |
 | sampling | 2024-11-05+ | ❌ 不支持 | 不声明 `sampling` capability；不实现 `CreateMessageHandler`。 |
-| resources / prompts | 2024-11-05+ | ⚠️ resources 部分支持（DSH 工具组）；prompts 未暴露 | resources 通过 DSH 工具组 `pkg/tools/dsh/mcpresources` 暴露三件套：`list_mcp_resources`、`list_mcp_resource_templates`、`read_mcp_resource`（只读，大文本/二进制落 `.artifacts/mcp-resources/`，带大小/数量上限）；`resources/list_changed` 与 `resources/subscribe` 尚未处理（工具列表变化不会自动刷新）。prompts 未暴露；后续如需按 `get_prompt` 工具 + 权限边界单独评审。 |
+| resources / prompts | 2024-11-05+ | ⚠️ resources 部分支持（扩展工具）；prompts 未暴露 | resources 通过 扩展工具 `pkg/tools/mcpresources` 暴露三件套：`list_mcp_resources`、`list_mcp_resource_templates`、`read_mcp_resource`（只读，大文本/二进制落 `.artifacts/mcp-resources/`，带大小/数量上限）；`resources/list_changed` 与 `resources/subscribe` 尚未处理（工具列表变化不会自动刷新）。prompts 未暴露；后续如需按 `get_prompt` 工具 + 权限边界单独评审。 |
 | tasks | 2025-11-25 新增 | ❌ 不支持 | Go SDK v1.6.1（含本地 fork）**未实现** tasks（无 `tasks/*` 方法/类型）；协议版本原生支持不等于 tasks 特性支持。后续：升级到实现 tasks 的 SDK 版本，再评估与本地 durable TaskState 的映射。 |
 | logging 通知 | 2024-11-05+ | ❌ 忽略 | 未设置 `LoggingMessageHandler`；服务端日志通知不会进入 chagent 日志（不影响工具调用）。 |
 

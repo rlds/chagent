@@ -44,7 +44,7 @@
 | [FIX-R6](fixed.zh.md#fix-r6-mcp-最新协议同步2025-11-25与-structuredcontent) | MCP 最新协议（2025-11-25）同步与 structuredContent 透传 | 能力补齐 | 专题轮 |
 | [FIX-R7-01](fixed.zh.md#fix-r7-01-provider-返回-nilnil-导致-nil-deref-panic) | provider 返回 (nil,nil) 导致 nil deref panic | P1 | 健壮性轮 |
 | [FIX-R7-02](fixed.zh.md#fix-r7-02-hookactionabortturn-中途中止留下悬空-tool_call) | HookActionAbortTurn 中止留下悬空 tool_call | P1 | 健壮性轮 |
-| [FIX-R8](fixed.zh.md#fix-r8-新增-dsh-独立工具组14-工具-go-重写) | 新增 DSH 独立工具组（14 工具 Go 重写） | 能力补齐 | DSH 工具轮 |
+| [FIX-R8](fixed.zh.md) | 新增 参考实现 独立工具组（14 工具 Go 重写） | 能力补齐 | 扩展工具轮 |
 | [FIX-R9](fixed.zh.md#fix-r9-可选子系统初始化失败导致-agent-消息循环静默退出) | 可选子系统初始化失败致 agent 消息循环静默退出 | P1 | 健壮性修复 |
 | [FIX-R10](fixed.zh.md#fix-r10-mcp-2026-06-30-原生支持不降级) | MCP 2026-06-30 原生支持（不降级） | 能力补齐 | MCP 协议轮 |
 | [FIX-R11](fixed.zh.md#fix-r11-session-metajson-损坏自愈open-12) | session meta 损坏自愈 | P1 | 残余修复轮 |
@@ -60,7 +60,7 @@
 
 | ID | 问题/缺口 | 优先级 |
 |---|---|---|
-| [OPEN-17](open.zh.md#open-17p3dsh-工具组剩余接线限制) | DSH 工具组剩余项：resources/list_changed、同步 subagent 可见性、terminal/working_directory 等不迁移项 | P3 |
+| [OPEN-17](open.zh.md) | 扩展工具剩余项：resources/list_changed、同步 subagent 可见性、terminal/working_directory 等不迁移项 | P3 |
 
 > 其余 OPEN-01..OPEN-19 已在“残余问题修复轮”关闭；逐项解决方式与证据见 [open.zh.md](open.zh.md) §二 的“已解决”表。
 
@@ -70,7 +70,7 @@
 - [ACCEPT-02](open.zh.md#accept-02-并行专题文档已落地历史说明)：并行专题文档已落地，保留历史说明。
 - [ACCEPT-03](open.zh.md#accept-03-d4supersede-只收敛模型可见层)：D4 JSONL 保留审计副本（设计约束）。
 - [ACCEPT-04](open.zh.md#accept-04-go-版本升级流程约束)：Go 版本升级需同步 tidy/CI。
-- [ACCEPT-05](open.zh.md#accept-05-dsh-运行时ui-专属机制不迁移)：DSH 运行时/UI 专属机制不迁移。
+- [ACCEPT-05](open.zh.md)：参考实现 运行时/UI 专属机制不迁移。
 - [ACCEPT-06](open.zh.md#accept-06-agent-循环设计性防御性残余)：Agent 循环设计性/防御性残余。
 
 ## 维护约定

@@ -17,7 +17,7 @@ import (
 	"github.com/rlds/chagent/pkg/logger"
 	"github.com/rlds/chagent/pkg/mcp"
 	"github.com/rlds/chagent/pkg/tools"
-	dshmcpresources "github.com/rlds/chagent/pkg/tools/dsh/mcpresources"
+	mcpresources "github.com/rlds/chagent/pkg/tools/mcpresources"
 )
 
 type mcpRuntime struct {
@@ -385,22 +385,21 @@ func (al *AgentLoop) ensureMCPInitialized(ctx context.Context) error {
 			}
 		}
 
-		// 独立的 DSH 工具组：在同一个已连接的管理器之上
-		// 提供只读的 MCP 资源工具。按 agent 分别注册，因此
-		// 工作区与每个 agent 的工具白名单依然生效。
-		if cfg.Tools.DSH.IsMCPResourcesEnabled() {
+		// 在同一个已连接的管理器之上提供只读的 MCP 资源工具。
+		// 按 agent 分别注册，因此工作区与每个 agent 的工具白名单依然生效。
+		if cfg.Tools.MCPResources.IsEnabled() {
 			for _, agentID := range agentIDs {
 				agent, ok := registry.GetAgent(agentID)
 				if !ok {
 					continue
 				}
-				dshmcpresources.Register(
+				mcpresources.Register(
 					agent.Tools,
 					mcpManager,
-					dshmcpresources.WithWorkspace(agent.Workspace),
+					mcpresources.WithWorkspace(agent.Workspace),
 				)
 			}
-			logger.InfoCF("agent", "Registered DSH MCP resource tools",
+			logger.InfoCF("agent", "Registered MCP resource tools",
 				map[string]any{"agents": len(agentIDs)})
 		}
 

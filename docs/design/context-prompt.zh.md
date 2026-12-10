@@ -1,9 +1,9 @@
-# DSH 上下文窗口管理与 Prompt 插入机制（面向 chagent 的移植研究）
+# 参考实现 上下文窗口管理与 Prompt 插入机制（面向 chagent 的移植研究）
 
-> 研究对象：`/Users/wudaorui/code/deepseek-harness`（DSH，TypeScript / pnpm monorepo / Cordis 插件运行时）。
-> 本文所有 **DSH 证据路径** 均相对 DSH 仓库根；**chagent 证据路径** 相对 chagent 仓库根，并以 `chagent:` 前缀标注。
-> 本文解决的范围是「上下文窗口 → 压缩 → 历史装配 → prompt 插入」这一条链；agent 循环/重试/工具调度请配合同目录 `dsh-agent-loop-model-exec.zh.md` 阅读。
-> 只读研究，未修改 DSH 与 chagent 的生产代码。
+> 研究对象：`/Users/wudaorui/code/deepseek-harness`（参考实现，TypeScript / pnpm monorepo / Cordis 插件运行时）。
+> 本文所有 **参考实现 证据路径** 均相对 参考实现 仓库根；**chagent 证据路径** 相对 chagent 仓库根，并以 `chagent:` 前缀标注。
+> 本文解决的范围是「上下文窗口 → 压缩 → 历史装配 → prompt 插入」这一条链；agent 循环/重试/工具调度请配合同目录 `agent-loop-model-exec.zh.md` 阅读。
+> 只读研究，未修改 参考实现 与 chagent 的生产代码。
 
 ### 阅读约定
 
@@ -15,7 +15,7 @@
 | Projection | 由日志增量折叠出的 O(1) 纯状态（usage、压缩压力、todos、plan、time…） | `sessionProjections` 注册 |
 | Context 注入 | 以 `user/message` 形式进入 surface 的“上下文消息”（runtime/skill/time…） | 事件日志（可回放） |
 
-结论先行：DSH 的上下文管理不是「拼 prompt 字符串」，而是 **日志 + surface 折叠 + O(1) 投影 + 事务化压缩 + 有序 prompt 注册表**。每一层都可从持久事件重放，因此压缩、spill、prompt 注入都能做到「崩溃可恢复、重复执行幂等、缓存前缀稳定」。
+结论先行：参考实现的上下文管理不是「拼 prompt 字符串」，而是 **日志 + surface 折叠 + O(1) 投影 + 事务化压缩 + 有序 prompt 注册表**。每一层都可从持久事件重放，因此压缩、spill、prompt 注入都能做到「崩溃可恢复、重复执行幂等、缓存前缀稳定」。
 
 ---
 
@@ -39,7 +39,7 @@ Go 移植要点：先把「日志事件 → surface 节点 → 请求消息」�
 
 ### 2.1 两层定价：固定启发式 + 路由定价
 
-DSH 有且只有一个计量服务 `ctx.tokenMeter`（`packages/llm/token-meter/src/index.ts:87-101`），但价格分两层：
+参考实现 有且只有一个计量服务 `ctx.tokenMeter`（`packages/llm/token-meter/src/index.ts:87-101`），但价格分两层：
 
 - **固定启发式** `estimate.ts`：`CHARS_PER_TOKEN = 4`、每块 `BLOCK_OVERHEAD = 4`、每条消息 `ROLE_OVERHEAD = 4`；文本/推理按 `ceil(len/4)+4`，tool-call 按 name+arguments，其它块按 JSON 结构价。证据：`packages/llm/token-meter/src/estimate.ts:13-19, 42-63, 73-91, 99-102`。
 - **路由定价** `route-pricing.ts`：图片按其路由声明的视觉 token + 模型可见文本重定价；文件按其 request 时投影的 handle 文本重定价。证据：`packages/llm/token-meter/src/route-pricing.ts:32-75`，图片价来源 `LlmRuntime.imageRequestPricing`（`packages/llm/llm/src/index.ts:681-683`）。
@@ -135,7 +135,7 @@ Go 移植要点：
 
 ### 2.6 超限检测的三条路径
 
-DSH 同时从三条路径识别“超窗”，互补：
+参考实现 同时从三条路径识别“超窗”，互补：
 
 1. **错误文本分类**：`isContextWindowExceededError(detail)` 用 4 组正则覆盖 `context length/window exceeded`、`too large for context`、`exceeds model context` 等措辞（`packages/llm/llm/src/error.ts:53-89`），DeepSeek transport 将其映射为稳定 code `CONTEXT_WINDOW_EXCEEDED`（`packages/llm/llm-deepseek/src/transport.ts:32`）。
 2. **usage 回推**：pi-ai 的 `isContextOverflow(message, contextWindow)` 用「返回 usage ≥ catalog 窗口」或「length 且零输出」判定（`packages/llm/llm-pi-ai/src/stream.ts:75-105, 222-236`）。
@@ -147,7 +147,7 @@ Go 移植要点：错误分类必须产生**稳定 code**，绝不能依赖 mess
 
 ## 3. 压缩（compaction）
 
-DSH 的压缩是独立的 capability seam（`ctx.compaction`），不属于 agent loop 主干；三种角色：Service Definition（`packages/compaction/compaction`）、Provider（`compaction-basic`、`command-compact`、`compaction-tool-result-pruner`、`compaction-image-offload`）、Consumer（`/compact` 命令）。证据：`docs/subsystems/compaction.zh.md`，`packages/compaction/compaction/src/index.ts:119-193`。
+参考实现的压缩是独立的 capability seam（`ctx.compaction`），不属于 agent loop 主干；三种角色：Service Definition（`packages/compaction/compaction`）、Provider（`compaction-basic`、`command-compact`、`compaction-tool-result-pruner`、`compaction-image-offload`）、Consumer（`/compact` 命令）。证据：`docs/subsystems/compaction.zh.md`，`packages/compaction/compaction/src/index.ts:119-193`。
 
 ### 3.1 持久事务：start / summary / end + 一次 surface replace
 
@@ -556,19 +556,19 @@ Go 移植要点：目录用 digest 去重、变更时发**替换**语义消息�
 ## 8. 对 chagent 的映射与差距线索（供后续设计参考）
 
 > 以下为代码对照后的线索，不构成结论；chagent 侧已有 P-08/P-09 等机制，差距是“结构”而非“有没有”。
-> **注意**：调研期间 chagent 工作树正被并行修改（`context_budget.go`、`context.go`、`prestep` 等均有改动），故 chagent 侧以**文件 + 符号名**为准，行号仅为调研时的快照；DSH 侧行号可复核。
+> **注意**：调研期间 chagent 工作树正被并行修改（`context_budget.go`、`context.go`、`prestep` 等均有改动），故 chagent 侧以**文件 + 符号名**为准，行号仅为调研时的快照；参考实现 侧行号可复核。
 
-1. **计量粒度**：chagent 目前是纯字符/权重启发式（`chagent: pkg/tokenizer/estimator.go` 的 `EstimateMessageTokens`/`EstimateToolDefsTokens`，CJK 加权）+ 静态窗口预算（`pkg/agent/context_budget.go` 的 `isOverContextBudget`）。DSH 的差异是「provider usage 锚点 + 路由图片/文件定价 + surface 增量 O(1) 折叠」（`packages/llm/token-meter/src/index.ts:151-196`, `route-pricing.ts:32-75`）。缺少这层会导致图片/附件成本不可见、压缩阈值只能拍脑袋。
-2. **压缩安全边界**：chagent 的切点仍是 Turn 起点（`pkg/agent/context_budget.go` 的 `isTurnBoundary/parseTurnBoundaries/findSafeBoundary`；已能排除注入型 context 消息，但仍是“轮”粒度），同一 Turn 内超大工具轮无法安全压缩；DSH 用 tool-call/result 配对平衡作为切点，允许在 turn 内已闭合的 step 处压缩（`packages/compaction/compaction/src/tool-pairing.ts:29-126`）。移植时应把“安全切点”做成独立纯函数服务，而不是继续扩 `parseTurnBoundaries`。
+1. **计量粒度**：chagent 目前是纯字符/权重启发式（`chagent: pkg/tokenizer/estimator.go` 的 `EstimateMessageTokens`/`EstimateToolDefsTokens`，CJK 加权）+ 静态窗口预算（`pkg/agent/context_budget.go` 的 `isOverContextBudget`）。参考实现的差异是「provider usage 锚点 + 路由图片/文件定价 + surface 增量 O(1) 折叠」（`packages/llm/token-meter/src/index.ts:151-196`, `route-pricing.ts:32-75`）。缺少这层会导致图片/附件成本不可见、压缩阈值只能拍脑袋。
+2. **压缩安全边界**：chagent 的切点仍是 Turn 起点（`pkg/agent/context_budget.go` 的 `isTurnBoundary/parseTurnBoundaries/findSafeBoundary`；已能排除注入型 context 消息，但仍是“轮”粒度），同一 Turn 内超大工具轮无法安全压缩；参考实现 用 tool-call/result 配对平衡作为切点，允许在 turn 内已闭合的 step 处压缩（`packages/compaction/compaction/src/tool-pairing.ts:29-126`）。移植时应把“安全切点”做成独立纯函数服务，而不是继续扩 `parseTurnBoundaries`。
 3. **压缩落点/回放**：legacy 路径把摘要拼进 system prompt（`chagent: pkg/agent/context.go` 的 `contextSummaryPrefix` 与 `BuildMessagesFromPrompt`），会随每次摘要变化破坏前缀缓存；虽然已有 P-08 runtime snapshot/P-09 task state 消息（`pkg/agent/workspace_context_runtime.go` 的 `injectRuntimeContext`/`injectTaskStateContext`），但摘要本身没有“作为 user 消息 replace 旧区间”的语义（对照 `region.ts:506-509`）。需要引入 surface replace 事件，才能做到压缩可重放、可审计。
-4. **触发与收敛**：chagent 有 proactive/retry/summarize 三类触发（`pkg/agent/event_payloads.go` 的 `ContextCompressReason`，调用点在 `pipeline_setup.go`/`pipeline_llm.go`/`pipeline_execute.go`/`pipeline_finalize.go`），但 retry 侧主要是丢轮重试（`context_budget.go` 的 `trimHistoryToFitContextWindow`）与压缩路径 `pkg/agent/context_legacy.go` 的 `forceCompression`（先 `PruneToolResultsWithSpill` 做确定性裁剪并把原始内容落盘到 spill，再按 Turn 丢弃）；缺少 DSH 的「模型切换前必须压到阈值」「overflow 恢复用 replaceGeneration 证明确有进度」「压缩尝试次数有界」三条收敛规则（`compaction-basic/src/index.ts:183-203, 225-256, 353-370`）。
-5. **prompt 插入与缓存稳定**：chagent 每次把 static + dynamic + summary 拼成单个 system message（`pkg/agent/context.go` 的 `BuildMessagesFromPrompt`），skill 目录内联在静态提示中（同文件 `buildSystemPromptParts` 的 `capability.skill_catalog`）；对照 DSH 的「system prompt 作为 surface 节点 + in-history 更新 + skill 目录 digest 重发布」（`packages/core/agent-loop/src/runtime-context.ts:68-116`, `packages/skill/tool-skill/src/index.ts:215-253, 330-337`）。差距是动态事实会污染前缀缓存，且缺少目录/正文两级渐进披露的“替换而非追加”语义。
+4. **触发与收敛**：chagent 有 proactive/retry/summarize 三类触发（`pkg/agent/event_payloads.go` 的 `ContextCompressReason`，调用点在 `pipeline_setup.go`/`pipeline_llm.go`/`pipeline_execute.go`/`pipeline_finalize.go`），但 retry 侧主要是丢轮重试（`context_budget.go` 的 `trimHistoryToFitContextWindow`）与压缩路径 `pkg/agent/context_legacy.go` 的 `forceCompression`（先 `PruneToolResultsWithSpill` 做确定性裁剪并把原始内容落盘到 spill，再按 Turn 丢弃）；缺少 参考实现的「模型切换前必须压到阈值」「overflow 恢复用 replaceGeneration 证明确有进度」「压缩尝试次数有界」三条收敛规则（`compaction-basic/src/index.ts:183-203, 225-256, 353-370`）。
+5. **prompt 插入与缓存稳定**：chagent 每次把 static + dynamic + summary 拼成单个 system message（`pkg/agent/context.go` 的 `BuildMessagesFromPrompt`），skill 目录内联在静态提示中（同文件 `buildSystemPromptParts` 的 `capability.skill_catalog`）；对照 参考实现的「system prompt 作为 surface 节点 + in-history 更新 + skill 目录 digest 重发布」（`packages/core/agent-loop/src/runtime-context.ts:68-116`, `packages/skill/tool-skill/src/index.ts:215-253, 330-337`）。差距是动态事实会污染前缀缓存，且缺少目录/正文两级渐进披露的“替换而非追加”语义。
 
 > 调研时工作树中还有并行在做的未跟踪实现（`pkg/agent/context_pressure.go`、`tool_result_prune.go`、`prestep.go`、`prompt_policy.go`、`loop_guard.go` 等），可能正在收窄上述第 1/3/4/5 条差距；引用前请以当时实际代码为准，避免重复实现。
 
 ---
 
-## 9. 已验证的 DSH 路径清单（本文证据来源）
+## 9. 已验证的 参考实现 路径清单（本文证据来源）
 
 | 主题 | 已读取文件 |
 |---|---|

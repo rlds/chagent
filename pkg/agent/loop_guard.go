@@ -16,7 +16,7 @@ import (
 	"github.com/rlds/chagent/pkg/providers/protocoltypes"
 )
 
-// 重复工具调用守卫（移植自 DSH packages/guard/repeat-tool-reminder）。
+// 重复工具调用守卫。
 //
 // 守卫观察 agent 连续的工具调用。当同一工具以*相同*参数连续调用足够多次时，
 // 它返回模型可见的提示：首次阈值给简短警告，后续阈值给详细报告
@@ -27,7 +27,7 @@ import (
 //
 // 该类型不持有全局状态；单个守卫属于一个会话/回合，不得在 goroutine 之间共享。
 
-// 默认重复守卫策略值，与 DSH 默认值对齐。
+// 默认重复守卫策略值，与参考默认值对齐。
 var (
 	defaultLoopGuardThresholds = []int{3, 5, 8}
 	defaultLoopGuardExcludes   = []string{"task_get", "task_update"}
@@ -56,7 +56,7 @@ type LoopGuardConfig struct {
 	ArgumentsPreviewChars int
 }
 
-// DefaultLoopGuardConfig 返回可用且启用的守卫策略：DSH 默认阈值、默认排除项与参数预览上限。
+// DefaultLoopGuardConfig 返回可用且启用的守卫策略：默认阈值、排除项与参数预览上限。
 // 返回的切片是副本，调用方可以自由修改。
 func DefaultLoopGuardConfig() LoopGuardConfig {
 	return LoopGuardConfig{

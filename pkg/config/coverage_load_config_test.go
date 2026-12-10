@@ -44,12 +44,10 @@ func TestCoverageIsToolEnabled(t *testing.T) {
 	tools.SendFile.Enabled = true
 	tools.WriteFile.Enabled = true
 	tools.MCP.Enabled = true
-	enabled := true
-	tools.DSH.Enabled = &enabled
 
 	for _, name := range []string{
 		"web", "exec", "skills", "media_cleanup", "append_file",
-		"skill_view", "web_fetch", "send_file", "write_file", "mcp", "dsh",
+		"skill_view", "web_fetch", "send_file", "write_file", "mcp",
 	} {
 		if !tools.IsToolEnabled(name) {
 			t.Fatalf("IsToolEnabled(%q) = false, want true", name)
@@ -69,10 +67,6 @@ func TestCoverageIsToolEnabled(t *testing.T) {
 		if off.IsToolEnabled(name) {
 			t.Fatalf("IsToolEnabled(%q) = true on zero config", name)
 		}
-	}
-	// The DSH tool group is default-enabled when its switch is omitted.
-	if !off.IsToolEnabled("dsh") {
-		t.Fatal("IsToolEnabled(\"dsh\") = false on zero config, want default-enabled")
 	}
 }
 

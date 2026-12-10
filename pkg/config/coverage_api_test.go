@@ -257,41 +257,6 @@ func TestCoverageModelAPIKeys(t *testing.T) {
 	}
 }
 
-// TestCoverageDSHGroup 覆盖 DSH 工具组开关分支。
-func TestCoverageDSHGroup(t *testing.T) {
-	var g DSHGroupConfig
-	if !g.IsEnabled() {
-		t.Fatal("zero DSH group should be enabled")
-	}
-	disabled := false
-	g.Enabled = &disabled
-	if g.IsEnabled() {
-		t.Fatal("disabled DSH group reported enabled")
-	}
-	if g.IsGoalEnabled() || g.IsFSSearchEnabled() ||
-		g.IsMCPResourcesEnabled() || g.IsSessionQueryEnabled() || g.IsSubagentControlEnabled() {
-		t.Fatal("disabled group reported an enabled tool family")
-	}
-
-	truthy := true
-	g = DSHGroupConfig{Enabled: &truthy}
-	if !g.IsEnabled() || !g.IsGoalEnabled() {
-		t.Fatal("enabled group/tool family not reported")
-	}
-	off := false
-	g.Goal.Enabled = &off
-	if g.IsGoalEnabled() {
-		t.Fatal("explicitly disabled goal family reported enabled")
-	}
-	if !g.IsGlobEnabled() || !g.IsGrepEnabled() {
-		t.Fatal("other DSH families should stay enabled")
-	}
-	var nilTool DSHToolConfig
-	if !nilTool.isEnabled() {
-		t.Fatal("nil tool config should default enabled")
-	}
-}
-
 // TestCoverageSecureStringAPI 覆盖 SecureString/SecureStrings 的编解码与零值语义。
 func TestCoverageSecureStringAPI(t *testing.T) {
 	var nilStr *SecureString

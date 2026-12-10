@@ -1,4 +1,4 @@
-// Package subagentctl 实现 DSH subagent 控制面工具组：
+// Package subagentctl 实现子代理控制面工具：
 // list_agents、wait_agent 和 interrupt_agent。
 //
 // 这些工具只暴露共享 tools.SubagentManager 的真实能力：
@@ -22,15 +22,14 @@ import (
 	toolshared "github.com/rlds/chagent/pkg/tools/shared"
 )
 
-// 工具名和提示词元数据，按 DSH 工具注册表的要求提供。
 const (
 	ListAgentsToolName     = "list_agents"
 	WaitAgentToolName      = "wait_agent"
 	InterruptAgentToolName = "interrupt_agent"
 
 	PromptLayer  = "capability"
-	PromptSlot   = "dsh"
-	PromptSource = "tool_registry:dsh"
+	PromptSlot   = "tooling"
+	PromptSource = "tool_registry:native"
 )
 
 const (

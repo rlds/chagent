@@ -85,7 +85,7 @@ func (t *GoalTool) Parameters() map[string]any {
 }
 
 // PromptMetadata 实现 toolshared.PromptMetadataProvider。
-func (t *GoalTool) PromptMetadata() toolshared.PromptMetadata { return dshPromptMetadata() }
+func (t *GoalTool) PromptMetadata() toolshared.PromptMetadata { return goalPromptMetadata() }
 
 // Execute 实现 toolshared.Tool。
 func (t *GoalTool) Execute(_ context.Context, args map[string]any) *toolshared.ToolResult {

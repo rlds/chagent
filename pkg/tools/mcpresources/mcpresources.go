@@ -1,7 +1,7 @@
-// Package mcpresources 实现 DSH 工具组 3：基于 pkg/mcp 已管理连接会话的
+// Package mcpresources 基于 pkg/mcp 已管理连接会话提供
 // 只读 MCP 资源工具。
 //
-// 这三个工具对应 DSH 参考实现
+// 这三个工具提供
 // (packages/mcp/mcp-resources/src/tools.ts)：
 //
 //	list_mcp_resources           resources/list
@@ -30,16 +30,16 @@ import (
 	toolshared "github.com/rlds/chagent/pkg/tools/shared"
 )
 
-// 工具名遵循 DSH 的命名约定。
+// 工具名遵循 MCP 资源命名约定。
 const (
 	ToolListResources         = "list_mcp_resources"
 	ToolListResourceTemplates = "list_mcp_resource_templates"
 	ToolReadResource          = "read_mcp_resource"
 
-	// DSH 工具组的 PromptMetadata 约定。
+	// MCP 资源类别的 PromptMetadata。
 	promptLayer  = "capability"
-	promptSlot   = "dsh"
-	promptSource = "tool_registry:dsh"
+	promptSlot   = toolshared.ToolPromptSlotMCP
+	promptSource = toolshared.ToolPromptSourceRegistry
 )
 
 // 默认限制。均可通过选项覆盖。

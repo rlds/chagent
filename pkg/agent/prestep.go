@@ -14,12 +14,12 @@ import (
 
 // pre-step 上下文来源。
 //
-// DSH 把所有每步上下文注入放进一条有序的 `agent/pre-step` 瀑布，并用中央顺序表
+// 每步上下文注入放在一条有序的 `agent/pre-step` 瀑布，并用中央顺序表
 // （`SECTION_ORDERS` / `CONTEXT_ORDERS`）承载顺序，而不是在回合驱动中硬编码。
 // chagent 保留同一契约的轻量版本：每个来源声明稳定的顺序和一个纯函数，
 // 最多向消息列表追加一条持久上下文消息。
 //
-// 下面的顺序对应 chess profile 关心的 DSH 序列：
+// 下面的顺序是 chess profile 关心的注入序列：
 // 易变事实（运行时快照）在任务状态渲染前刷新，工具执行产生的循环卫生提示
 // 最后刷新，使模型在下一次请求前立即读到它们。
 const (
@@ -124,7 +124,7 @@ func (ts *turnState) runPreStepContextSources(
 }
 
 // enqueueStepContextMessage 为在本回合下一次 LLM 请求前投递而排队一条合成上下文消息。
-// 它对应 DSH 的“additionalContexts 被推入下一步收件箱”规则：
+// 它对应“additionalContexts 被推入下一步收件箱”规则：
 // 工具执行绝不直接编辑 assistant/tool 消息，只排队一条消息，由 pre-step 注入器按顺序刷新。
 func (ts *turnState) enqueueStepContextMessage(msg providers.Message) {
 	if ts == nil {
@@ -158,7 +158,7 @@ func (ts *turnState) observeToolCallForLoopGuard(toolName string, args map[strin
 }
 
 // resetLoopGuardChain 清空连续重复链。它在中途注入真实用户指令时调用：
-// 跨新用户提示的重复不构成循环（DSH 在每次用户提示时重置链）。
+// 跨新用户提示的重复不构成循环（每次用户提示时重置链）。
 func (ts *turnState) resetLoopGuardChain() {
 	if ts == nil || ts.loopGuard == nil {
 		return
@@ -209,7 +209,7 @@ func (ts *turnState) flushStepContextMessages(
 	return messages
 }
 
-// supersedeContextMessages 实现 DSH 对状态型持久上下文的“替换”语义：只应用最新的运行时快照、
+// supersedeContextMessages 实现 状态型持久上下文的“替换”语义：只应用最新的运行时快照、
 // 任务状态和技能目录，因此旧副本会从模型可见历史中丢弃，而不是每刷新一次就累积一份。
 // 工作区指令消息是 baseline/delta 记录，故意保留；loop-guard 与上下文压力通知是独立事件，全部保留。
 // 这里不改动会话 JSONL 历史；压缩负责缩小它。

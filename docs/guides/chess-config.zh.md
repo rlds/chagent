@@ -118,7 +118,7 @@ CHAGENT_WORKSPACE=/path/workspace \
     },
     "task": { "enabled": true },
     "skill_load": { "enabled": true },
-    "dsh": { "goal": { "enabled": true } },
+    "tooling": { "goal": { "enabled": true } },
     "result_limits": { "max_tokens": 4000 },
     "execute_timeout_seconds": 300,
     "web": { "enabled": false },

@@ -35,8 +35,8 @@ func TestToolMetadataAndSchema(t *testing.T) {
 
 	wantMeta := toolshared.PromptMetadata{
 		Layer:  "capability",
-		Slot:   "dsh",
-		Source: "tool_registry:dsh",
+		Slot:   "tooling",
+		Source: "tool_registry:native",
 	}
 	if got := search.PromptMetadata(); got != wantMeta {
 		t.Fatalf("SearchTool.PromptMetadata() = %+v, want %+v", got, wantMeta)

@@ -19,10 +19,10 @@ import (
 	"github.com/rlds/chagent/pkg/routing"
 	"github.com/rlds/chagent/pkg/session"
 	"github.com/rlds/chagent/pkg/tools"
-	dshfssearch "github.com/rlds/chagent/pkg/tools/dsh/fssearch"
-	dshgoal "github.com/rlds/chagent/pkg/tools/dsh/goal"
-	dshsessionquery "github.com/rlds/chagent/pkg/tools/dsh/sessionquery"
+	fssearch "github.com/rlds/chagent/pkg/tools/fssearch"
+	goal "github.com/rlds/chagent/pkg/tools/goal"
 	integrationtools "github.com/rlds/chagent/pkg/tools/integration"
+	sessionquery "github.com/rlds/chagent/pkg/tools/sessionquery"
 )
 
 // AgentInstance 表示一个完整配置的 agent，拥有自己的工作区、
@@ -165,22 +165,21 @@ func NewAgentInstance(
 		toolsRegistry.Register(tools.NewAppendFileTool(workspace, restrict, allowWritePaths))
 	}
 
-	// 独立 DSH 工具组：这些工具与现有 Chagent 工具的功能并不等同，
-	// 从 DSH 移植而来并放在专属分组中（PromptMetadata slot "dsh"）。
-	// 该分组默认启用，并可通过 tools.dsh.* 按子组调整。
-	if cfg.Tools.DSH.IsGlobEnabled() {
-		toolsRegistry.Register(dshfssearch.NewGlobTool(workspace, readRestrict, allowReadPaths))
+	// 扩展工具按功能类别注册（文件搜索、会话查询、目标），默认启用，
+	// 可通过 tools.glob、tools.grep、tools.session_query、tools.goal 调整。
+	if cfg.Tools.Glob.IsEnabled() {
+		toolsRegistry.Register(fssearch.NewGlobTool(workspace, readRestrict, allowReadPaths))
 	}
-	if cfg.Tools.DSH.IsGrepEnabled() {
-		toolsRegistry.Register(dshfssearch.NewGrepTool(workspace, readRestrict, allowReadPaths))
+	if cfg.Tools.Grep.IsEnabled() {
+		toolsRegistry.Register(fssearch.NewGrepTool(workspace, readRestrict, allowReadPaths))
 	}
-	if cfg.Tools.DSH.IsSessionQueryEnabled() {
-		toolsRegistry.Register(dshsessionquery.NewSearchTool(workspace))
-		toolsRegistry.Register(dshsessionquery.NewTraceTool(workspace))
+	if cfg.Tools.SessionQuery.IsEnabled() {
+		toolsRegistry.Register(sessionquery.NewSearchTool(workspace))
+		toolsRegistry.Register(sessionquery.NewTraceTool(workspace))
 	}
-	if cfg.Tools.DSH.IsGoalEnabled() {
-		goalManager := dshgoal.NewManager(workspace)
-		dshgoal.RegisterMerged(toolsRegistry, goalManager)
+	if cfg.Tools.Goal.IsEnabled() {
+		goalManager := goal.NewManager(workspace)
+		goal.RegisterMerged(toolsRegistry, goalManager)
 	}
 
 	sessionsDir := filepath.Join(workspace, "sessions")
@@ -643,7 +642,7 @@ func mediaTempDirPattern() string {
 
 // Close 释放 agent 持有的资源（会话存储等）。
 // 后台 exec 会话由 SessionManager 的进程级看护与 30 分钟清理策略管理，
-// 不再有独立的 DSH jobs manager。
+// 不再有独立的后台任务管理器。
 func (a *AgentInstance) Close() error {
 	var firstErr error
 	if a.Sessions != nil {

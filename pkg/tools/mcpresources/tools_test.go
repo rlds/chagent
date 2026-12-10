@@ -100,8 +100,8 @@ func TestToolMetadataAndRegister(t *testing.T) {
 	descriptions := []string{list.Description(), templates.Description(), read.Description()}
 	for i := range wantNames {
 		meta := metas[i]
-		if meta.Layer != "capability" || meta.Slot != "dsh" || meta.Source != "tool_registry:dsh" {
-			t.Fatalf("tool[%d].PromptMetadata() = %+v, want capability/dsh/tool_registry:dsh", i, meta)
+		if meta.Layer != "capability" || meta.Slot != toolshared.ToolPromptSlotMCP || meta.Source != toolshared.ToolPromptSourceRegistry {
+			t.Fatalf("tool[%d].PromptMetadata() = %+v, want capability/mcp/tool_registry:native", i, meta)
 		}
 		if !strings.Contains(descriptions[i], "MCP") {
 			t.Fatalf("tool[%d].Description() = %q, want MCP description", i, descriptions[i])

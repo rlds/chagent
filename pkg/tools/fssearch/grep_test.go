@@ -37,7 +37,7 @@ func TestGrepTool_Metadata(t *testing.T) {
 		t.Errorf("Description is not the expected Chinese text: %q", tool.Description())
 	}
 	meta := tool.PromptMetadata()
-	if meta.Layer != "capability" || meta.Slot != "dsh" || meta.Source != "tool_registry:dsh" {
+	if meta.Layer != "capability" || meta.Slot != "tooling" || meta.Source != "tool_registry:native" {
 		t.Errorf("PromptMetadata = %+v", meta)
 	}
 	params := tool.Parameters()

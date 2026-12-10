@@ -14,7 +14,7 @@ import (
 )
 
 // fileTouchTools 是那些成功调用后可能暴露嵌套工作区说明文件的结构化工具。
-// 有意不解析 shell 导航：按照 chess/DSH 的设计，文件系统工具接口是唯一可靠的
+// 有意不解析 shell 导航：按照 chess/参考实现的设计，文件系统工具接口是唯一可靠的
 // 信号。
 var fileTouchTools = map[string]struct{}{
 	"read_file":   {},

@@ -1,7 +1,7 @@
 // session_search：在 workspace 会话历史中检索关键词/正则。
 //
-// 对应 DSH `packages/experimental/tool-session-query` 的 `session_search` 工具，
-// 但适配 chagent 的 `workspace/sessions/*.jsonl` 持久化格式：DSH 按“每会话一条最佳
+// `session_search` 工具，
+// 但适配 chagent 的 `workspace/sessions/*.jsonl` 持久化格式：每会话一条最佳
 // 事件命中”返回；chagent 没有事件投影，因此按“每条消息命中”返回会话、回合、文件
 // 行号、角色与摘要片段。
 
@@ -41,8 +41,8 @@ func (t *SearchTool) Description() string {
 	return "在 workspace 会话历史（sessions/*.jsonl）检索关键词/正则，返回会话、回合、行号、角色与摘要片段。只读；默认当前会话，session=\"*\" 全部。"
 }
 
-// PromptMetadata 返回 DSH 工具组的提示元数据。
-func (t *SearchTool) PromptMetadata() toolshared.PromptMetadata { return dshPromptMetadata() }
+// PromptMetadata 返回会话检索工具类别的提示元数据。
+func (t *SearchTool) PromptMetadata() toolshared.PromptMetadata { return promptMetadata() }
 
 // ConcurrencySafe 声明该工具只读，可与其他只读工具并行执行。
 func (t *SearchTool) ConcurrencySafe() bool { return true }

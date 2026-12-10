@@ -973,6 +973,17 @@ func (c AskUserQuestionConfig) EffectiveMaxOptions() int {
 	return maxOptions
 }
 
+// OptionalToolConfig 是默认启用、可显式关闭的功能类别开关。
+// Enabled 为 nil 时视为启用；显式 false 才关闭。
+type OptionalToolConfig struct {
+	Enabled *bool `json:"enabled,omitempty" yaml:"-"`
+}
+
+// IsEnabled 报告功能类别是否启用（缺省启用）。
+func (c OptionalToolConfig) IsEnabled() bool {
+	return c.Enabled == nil || *c.Enabled
+}
+
 type ToolsConfig struct {
 	AllowReadPaths  []string `json:"allow_read_paths"  yaml:"-"`
 	AllowWritePaths []string `json:"allow_write_paths" yaml:"-"`
@@ -1009,9 +1020,14 @@ type ToolsConfig struct {
 	Reaction ToolConfig `json:"reaction" yaml:"-"`
 	// AskUserQuestion 控制交互提问工具；默认关闭，只有显式 enabled=true 才注册。
 	AskUserQuestion AskUserQuestionConfig `json:"ask_user_question" yaml:"-"`
-	// DSH 是独立的 DSH 工具组（glob/grep、MCP 资源、
-	// 会话查询、子代理控制、持久化目标）。参见 dsh_tools_config.go。
-	DSH DSHGroupConfig `json:"dsh" yaml:"-"`
+	// 扩展工具按功能类别注册（与来源无关）：
+	// 文件搜索、会话查询、子代理控制、MCP 资源、持久化目标。
+	Glob            OptionalToolConfig `json:"glob"               yaml:"-"`
+	Grep            OptionalToolConfig `json:"grep"               yaml:"-"`
+	SessionQuery    OptionalToolConfig `json:"session_query"      yaml:"-"`
+	SubagentControl OptionalToolConfig `json:"subagent_control"   yaml:"-"`
+	MCPResources    OptionalToolConfig `json:"mcp_resources"      yaml:"-"`
+	Goal            OptionalToolConfig `json:"goal"               yaml:"-"`
 	// FlatToolAliases 兼容外部界面按工具名输出的扁平开关。
 	// 标准配置仍使用上面的分组字段；加载时由 ApplyFlatToolAliases 归一化。
 	FlatToolAliases
@@ -1531,8 +1547,18 @@ func (t *ToolsConfig) IsToolEnabled(name string) bool {
 		return t.WriteFile.Enabled
 	case "mcp":
 		return t.MCP.Active()
-	case "dsh":
-		return t.DSH.IsEnabled()
+	case "glob":
+		return t.Glob.IsEnabled()
+	case "grep":
+		return t.Grep.IsEnabled()
+	case "session_search", "session_trace":
+		return t.SessionQuery.IsEnabled()
+	case "list_agents", "wait_agent", "interrupt_agent":
+		return t.SubagentControl.IsEnabled()
+	case "list_mcp_resources", "list_mcp_resource_templates", "read_mcp_resource":
+		return t.MCPResources.IsEnabled()
+	case "goal":
+		return t.Goal.IsEnabled()
 	case "reaction":
 		return t.Reaction.Enabled
 	case "ask_user_question":

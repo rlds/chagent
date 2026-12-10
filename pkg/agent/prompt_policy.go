@@ -5,7 +5,7 @@ import (
 	"strings"
 )
 
-// 策略 prompt 文本（DSH 风格 prompt 目录 P-01/P-02/P-11，
+// 策略 prompt 文本（参考风格 prompt 目录 P-01/P-02/P-11，
 // 中文定稿来自 docs/design/agent-workspace-context-prompts.zh.md §4.10）。
 //
 // 这些片段是模型可见的，因此用中文书写；代码标识符、工具名和字段名

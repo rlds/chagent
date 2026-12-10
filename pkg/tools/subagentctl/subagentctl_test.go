@@ -138,8 +138,8 @@ func TestTools_MetadataAndParameters(t *testing.T) {
 		"wait_agent":      {waitMeta.Layer, waitMeta.Slot, waitMeta.Source},
 		"interrupt_agent": {interruptMeta.Layer, interruptMeta.Slot, interruptMeta.Source},
 	} {
-		if meta.layer != "capability" || meta.slot != "dsh" || meta.source != "tool_registry:dsh" {
-			t.Errorf("%s PromptMetadata = %+v, want capability/dsh/tool_registry:dsh", name, meta)
+		if meta.layer != "capability" || meta.slot != "tooling" || meta.source != "tool_registry:native" {
+			t.Errorf("%s PromptMetadata = %+v, want capability/tooling/tool_registry:native", name, meta)
 		}
 	}
 

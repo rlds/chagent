@@ -20,9 +20,8 @@ import (
 	"github.com/rlds/chagent/pkg/session"
 	"github.com/rlds/chagent/pkg/state"
 	"github.com/rlds/chagent/pkg/tools"
-	dshsubagentctl "github.com/rlds/chagent/pkg/tools/dsh/subagentctl"
 	integrationtools "github.com/rlds/chagent/pkg/tools/integration"
-	toolshared "github.com/rlds/chagent/pkg/tools/shared"
+	subagentctl "github.com/rlds/chagent/pkg/tools/subagentctl"
 )
 
 func NewAgentLoop(
@@ -141,47 +140,16 @@ func warnRemovedToolAllowlist(names []string) {
 	}
 }
 
-// toolSourceCounts 统计 DSH 组与 MCP 来源的工具数量（其余视为 core）。
-func toolSourceCounts(agent *AgentInstance) (dshCount, mcpCount int) {
-	if agent == nil || agent.Tools == nil {
-		return 0, 0
-	}
-	for _, name := range agent.Tools.List() {
-		tool, ok := agent.Tools.Get(name)
-		if !ok || tool == nil {
-			continue
-		}
-		if provider, ok := tool.(interface {
-			PromptMetadata() toolshared.PromptMetadata
-		}); ok {
-			switch provider.PromptMetadata().Slot {
-			case "dsh":
-				dshCount++
-			case toolshared.ToolPromptSlotMCP:
-				mcpCount++
-			}
-			continue
-		}
-		if strings.HasPrefix(name, "mcp_") {
-			mcpCount++
-		}
-	}
-	return dshCount, mcpCount
-}
-
-// logToolInventory 在启动时输出默认 agent 的工具清单与来源计数。
+// logToolInventory 在启动时输出默认 agent 的工具清单（不标注工具来源）。
 func logToolInventory(agent *AgentInstance) {
 	if agent == nil || agent.Tools == nil {
 		return
 	}
 	names := agent.Tools.List()
 	sort.Strings(names)
-	dshCount, mcpCount := toolSourceCounts(agent)
 	logger.InfoCF("agent", "Tool inventory loaded", map[string]any{
 		"agent_id": agent.ID,
 		"count":    len(names),
-		"dsh":      dshCount,
-		"mcp":      mcpCount,
 		"tools":    names,
 	})
 }
@@ -369,10 +337,10 @@ func registerSharedTools(
 			})
 			agent.Tools.Register(subagentTool)
 
-			// 独立的 DSH 工具组：在同一个管理器之上提供 subagent 控制面
-			// （list/wait/interrupt）。仅在 subagent 运行时可用时才有意义。
-			if cfg.Tools.DSH.IsSubagentControlEnabled() {
-				dshsubagentctl.Register(agent.Tools, subagentManager)
+			// 子代理控制面（list/wait/interrupt）按功能类别开关，
+			// 仅在 subagent 运行时可用时才有意义。
+			if cfg.Tools.SubagentControl.IsEnabled() {
+				subagentctl.Register(agent.Tools, subagentManager)
 			}
 		}
 

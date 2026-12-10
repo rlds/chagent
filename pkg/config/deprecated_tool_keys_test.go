@@ -25,7 +25,6 @@ func TestRemovedToolConfigWarnings(t *testing.T) {
 	    "job_kill": {"enabled": true},
 	    "tool_search_tool_bm25": {"enabled": true},
 	    "tool_search_tool_regex": {"enabled": false},
-	    "dsh": {"jobs": {"enabled": false}},
 	    "mcp": {"discovery": {"use_bm25": false, "use_regex": true}}
 	  }
 	}`)
@@ -33,7 +32,6 @@ func TestRemovedToolConfigWarnings(t *testing.T) {
 	want := []string{
 		"tools.create_goal",
 		"tools.delegate",
-		"tools.dsh.jobs",
 		"tools.get_goal",
 		"tools.job_kill",
 		"tools.job_list",

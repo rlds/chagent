@@ -164,15 +164,3 @@ func TestRemovedToolNameReplacementsCoverContract(t *testing.T) {
 	warnRemovedToolAllowlist(nil)
 	warnRemovedToolAllowlist([]string{})
 }
-
-// TestToolSourceCounts 锁定默认工具来源计数（启动 banner/日志使用）。
-func TestToolSourceCounts(t *testing.T) {
-	al := newContractAgent(t, nil)
-	dsh, mcp := toolSourceCounts(al.registry.GetDefaultAgent())
-	if dsh != 8 {
-		t.Fatalf("dsh tool count = %d, want 8 (glob/grep/goal/session_search/session_trace/list_agents/wait_agent/interrupt_agent)", dsh)
-	}
-	if mcp != 0 {
-		t.Fatalf("mcp tool count = %d, want 0", mcp)
-	}
-}

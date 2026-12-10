@@ -104,7 +104,7 @@ func (t *GrepTool) Parameters() map[string]any {
 }
 
 // PromptMetadata 实现 toolshared.PromptMetadataProvider：该工具属于
-// 独立的 "dsh" 工具组。
+// 工具类别：文件搜索。
 func (t *GrepTool) PromptMetadata() toolshared.PromptMetadata { return metadataFor() }
 
 func (t *GrepTool) maxMatches() int {

@@ -192,8 +192,7 @@ func runGateway(
 
 	fmt.Println("\n📦 Agent Status:")
 	startupStatus := collectGatewayStartupStatus(agentLoop.GetStartupInfo())
-	fmt.Printf("  • Tools: %d loaded (core=%d, dsh=%d, mcp=%d)\n",
-		startupStatus.toolsCount, startupStatus.coreCount, startupStatus.dshCount, startupStatus.mcpCount)
+	fmt.Printf("  • Tools: %d loaded\n", startupStatus.toolsCount)
 	fmt.Printf("  • Skills: %d/%d available\n", startupStatus.skillsAvailable, startupStatus.skillsTotal)
 
 	logger.InfoCF("agent", "Agent initialized", startupStatus.logFields)
@@ -306,9 +305,6 @@ func preCheckConfig(cfg *config.Config) error {
 
 type gatewayStartupStatus struct {
 	toolsCount      int
-	coreCount       int
-	dshCount        int
-	mcpCount        int
 	skillsAvailable int
 	skillsTotal     int
 	logFields       map[string]any
@@ -321,18 +317,6 @@ func collectGatewayStartupStatus(startupInfo map[string]any) gatewayStartupStatu
 		if count, ok := startupInfoInt(toolsInfo["count"]); ok {
 			status.toolsCount = count
 			status.logFields["tools_count"] = count
-		}
-		if count, ok := startupInfoInt(toolsInfo["core"]); ok {
-			status.coreCount = count
-			status.logFields["tools_core"] = count
-		}
-		if count, ok := startupInfoInt(toolsInfo["dsh"]); ok {
-			status.dshCount = count
-			status.logFields["tools_dsh"] = count
-		}
-		if count, ok := startupInfoInt(toolsInfo["mcp"]); ok {
-			status.mcpCount = count
-			status.logFields["tools_mcp"] = count
 		}
 	}
 

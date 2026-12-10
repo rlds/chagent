@@ -1,14 +1,14 @@
-# DSH → Chagent Agent Loop 机制迁移报告
+# 参考实现 → Chagent Agent Loop 机制迁移报告
 
 > 状态：本轮迁移已完成（模型执行 / 上下文窗口管理 / Agent 循环 / Prompt 注入四条线）
 > 日期：2026-10-30
 > 关联文档：
 > - 执行审计：`docs/design/chagent-taskbook-audit.zh.md`
-> - DSH 模型执行与循环：`docs/design/dsh-agent-loop-model-exec.zh.md`
-> - DSH 上下文与 prompt：`docs/design/dsh-context-prompt.zh.md`
+> - 参考实现 模型执行与循环：`docs/design/agent-loop-model-exec.zh.md`
+> - 参考实现 上下文与 prompt：`docs/design/context-prompt.zh.md`
 > - 任务书：`docs/design/agent-workspace-context-task-book.zh.md`
 > - Prompt 规范：`docs/design/agent-workspace-context-prompts.zh.md`
-> 参考仓库：`/Users/wudaorui/code/deepseek-harness`（DSH）
+> 参考仓库：`/Users/wudaorui/code/deepseek-harness`（参考实现）
 
 ---
 
@@ -16,14 +16,14 @@
 
 ### 0.1 本轮做了什么
 
-在 **不引入事件日志重写、不改 provider 协议** 的前提下，把 DSH 中与 agent loop 直接相关、且在 chagent 现有架构里可落地的机制迁移进来，并在原有实现上改造：
+在 **不引入事件日志重写、不改 provider 协议** 的前提下，把 参考实现 中与 agent loop 直接相关、且在 chagent 现有架构里可落地的机制迁移进来，并在原有实现上改造：
 
 | # | 迁移机制 | 落点 | 状态 |
 |---|---|---|---|
 | 1 | pre-step 有序注入表 + next-step 队列（`additionalContexts` 语义） | `pkg/agent/prestep.go`；`turn_coord.go` / `pipeline_setup.go` 接线 | 已接入 |
 | 2 | repeat-tool-reminder 循环卫生 guard（阈值 3/5/8、规范化参数、透明排除、用户插话重置） | `pkg/agent/loop_guard.go` + `pipeline_execute.go` 接线 | 已接入 |
 | 3 | tool-result pruner（8192/4096/1024、rune 安全、幂等）+ 压缩时“先裁剪后丢 turn” | `pkg/agent/tool_result_prune.go` + `context_legacy.go` | 已接入 |
-| 4 | 上下文压力策略（DSH 0.8 / 0.16 / 65536） | `pkg/agent/context_pressure.go` | 库层完成，触发点尚未切换（见 §4） |
+| 4 | 上下文压力策略（参考实现 0.8 / 0.16 / 65536） | `pkg/agent/context_pressure.go` | 库层完成，触发点尚未切换（见 §4） |
 | 5 | Turn 边界语义：context 消息不是 user turn（T2.3） | `pkg/agent/context_budget.go` | 已接入 |
 | 6 | 摘要跳过 context 正文；摘要/压缩提示中文化 | `pkg/agent/context_legacy.go` | 已接入 |
 | 7 | state 型 context 的 replace 语义（runtime snapshot / task-state 只保留最新） | `pkg/agent/prestep.go: supersedeContextMessages` | 已接入（模型可见层） |
@@ -73,7 +73,7 @@
 
 ### 2.1 模型执行
 
-| DSH 机制 | chagent 迁移前 | 本轮动作 | 结论 |
+| 参考实现 机制 | chagent 迁移前 | 本轮动作 | 结论 |
 |---|---|---|---|
 | provider 抽象 + 路由 + fallback | `providers.LLMProvider`、`FallbackChain`、light-model routing | 未改 | 已具备 |
 | 请求构建（单 system、history、tools） | `ContextBuilder.BuildMessagesFromPrompt` | 未改 | 已具备 |
@@ -86,7 +86,7 @@
 
 ### 2.2 上下文窗口管理
 
-| DSH 机制 | 迁移前 | 本轮动作 | 结论 |
+| 参考实现 机制 | 迁移前 | 本轮动作 | 结论 |
 |---|---|---|---|
 | token 估算 + 预算检查 | `pkg/tokenizer` + `isOverContextBudget` | 未改 | 已具备 |
 | 压缩触发（proactive / overflow-retry / summarize） | 三类触发已有 | 保留 | 已具备 |
@@ -99,7 +99,7 @@
 
 ### 2.3 Agent 循环
 
-| DSH 机制 | 迁移前 | 本轮动作 | 结论 |
+| 参考实现 机制 | 迁移前 | 本轮动作 | 结论 |
 |---|---|---|---|
 | 主循环 + 阶段状态机 | `turnState` 阶段 + `runTurn` 协调器 | 未改 | 已具备 |
 | SubTurn / subagent | `subturn.go` | 未改 | 已具备 |
@@ -113,7 +113,7 @@
 
 ### 2.4 Prompt 注入
 
-| DSH 机制 | 迁移前 | 本轮动作 | 结论 |
+| 参考实现 机制 | 迁移前 | 本轮动作 | 结论 |
 |---|---|---|---|
 | PromptRegistry 分层/slot/order | `prompt.go` 已有 | 未改 | 已具备 |
 | 中央 pre-step 注入表 | 硬编码 3 处调用 | **新增 `builtinPreStepContextSources`**（显式 order） | 本轮迁移 |
@@ -149,7 +149,7 @@ type preStepContextSource struct {
 ```
 
 - `runPreStepContextSources`：turn 内每次 LLM 调用前按 order 升序执行（第一轮只有 100/200/300/400；第二轮新增 350（context-pressure）与 400（skill-catalog）、loop-guard 从 400 调整为 500）：`context.workspace`(100) → `context.runtime`(200) → `context.task_state`(300) → `context.pressure_notice`(350) → `context.skill_catalog`(400) → `context.loop_guard`(500)；`NoHistory` 只 flush 临时提醒、不注入持久 context。
-- `enqueueStepContextMessage` / `flushStepContextMessages`：工具执行只“投递到 next-step 队列”，由 pre-step flush 统一追加并持久化——对应 DSH `additionalContexts` 语义，工具不再直接改消息切片。
+- `enqueueStepContextMessage` / `flushStepContextMessages`：工具执行只“投递到 next-step 队列”，由 pre-step flush 统一追加并持久化——对应 参考实现 `additionalContexts` 语义，工具不再直接改消息切片。
 - `supersedeContextMessages`：模型可见历史里 runtime-context / task-state 只保留最新一条；workspace baseline/delta 保留（它们是增量记录）。旧副本仍留在 session JSONL 供审计，压缩时再收敛。
 
 ### 3.2 repeat-tool guard（`pkg/agent/loop_guard.go` + 接线）
@@ -162,7 +162,7 @@ type preStepContextSource struct {
 
 ### 3.3 tool-result pruner + 压缩优先裁剪（`pkg/agent/tool_result_prune.go`）
 
-- 默认 `ThresholdChars=8192`、`HeadChars=4096`、`TailChars=1024`（对齐 DSH）。
+- 默认 `ThresholdChars=8192`、`HeadChars=4096`、`TailChars=1024`（对齐 参考实现）。
 - 仅 `role=="tool"` 的纯文本结果；按 Unicode 码点切片；已含标记则跳过（幂等）；返回新切片不改入参。
 - `forceCompression`：先裁剪；若裁剪后估算已回到预算内，则只持久化裁剪结果、**不丢任何 Turn**；否则在裁剪后的历史上继续按 Turn 丢弃。
 - 第二轮已补齐 spill：裁剪前把原始中间内容写入 `<workspace>/.chagent/spill/`（目录 0700、文件 0600、默认保留 30 天），marker 回填文件路径；session JSONL 仍是 append-only、无 replace 语义，但被裁剪的原始内容可通过 spill 路径回放（见 §7）。
@@ -206,7 +206,7 @@ func (p ContextPressurePolicy) Pressure(...) Pressure
 
 ### P0（影响“agent 长任务可靠性”）
 
-1. **并行工具调度**（DSH `executeToolBatch`）：排他屏障、滚动并发池、模型序提交、abort 时为未启动调用补合成结果。前置条件：把“每个 tool-call 必有 tool-result”写成硬不变量。**第二轮已完成**（见 §7 第 5 项；R5 收尾补齐相邻调用的 capability 判定）。
+1. **并行工具调度**（参考实现 `executeToolBatch`）：排他屏障、滚动并发池、模型序提交、abort 时为未启动调用补合成结果。前置条件：把“每个 tool-call 必有 tool-result”写成硬不变量。**第二轮已完成**（见 §7 第 5 项；R5 收尾补齐相邻调用的 capability 判定）。
 2. **自主闭环收敛**（T5.4/T5.5/T5.7）：steering/pending 守卫、complete/blocked 最终总结、`KindAgentAutonomyRound` 事件、provider 错误 checkpoint、`resume_on_start`、`max_tool_iterations` 改为安全阀。**第二轮已完成**（见 §7 第 1 项）。
 3. **skill catalog 迁 context**（T4.3）+ `skills.catalog_mode`：避免技能目录污染 system 前缀缓存。**第二轮已完成**（见 §7 第 2 项）。
 4. **Context source 对外注册**（T4.1）：把 `builtinPreStepContextSources` 变成可注册接口，插件/hook 可贡献 context。**第二轮已完成**（见 §7 第 3 项）。
@@ -215,7 +215,7 @@ func (p ContextPressurePolicy) Pressure(...) Pressure
 ### P1
 
 6. 上下文压力策略切换为触发判据（`context_pressure.go` 接入 `isOverContextBudget` / SetupTurn / CallLLM 的 pre-call 检查，并保持旧阈值可回退）。**R5 部分完成**：首次 LLM 调用前已能评估并注入 `context-pressure` 提醒（`pipeline_setup.go` + `prestep.go` order 350），硬保护仍是 `isOverContextBudget`；把触发判据完全替换为策略阈值仍待做。
-7. usage 锚定 token 计量（DSH `TokenMeter` 投影）：用最近一次 provider `prompt_tokens` 做锚点，估算增量。**R5 已完成**：`turn_coord.go` 主回合 `CallLLM` 改传 `turnCtx`，`pipeline_llm.go` 的 usage 锚点记录已命中主回合（回归测试 `TestCallLLMMainTurnRecordsUsageAnchor`）。
+7. usage 锚定 token 计量（参考实现 `TokenMeter` 投影）：用最近一次 provider `prompt_tokens` 做锚点，估算增量。**R5 已完成**：`turn_coord.go` 主回合 `CallLLM` 改传 `turnCtx`，`pipeline_llm.go` 的 usage 锚点记录已命中主回合（回归测试 `TestCallLLMMainTurnRecordsUsageAnchor`）。
 8. 结构化失败对象 + 持久 retry 记录 + “切模型前先压缩”收敛。
 9. `turn-stopping` 收尾注入点；plan mode。
 10. 摘要从 system prompt 迁出（作为可 replace 的 context 消息），彻底稳定 system 前缀缓存。
@@ -223,8 +223,8 @@ func (p ContextPressurePolicy) Pressure(...) Pressure
 
 ### 已知限制（本轮明确不解决）
 
-- session JSONL 仍是 append-only，没有 DSH 的 `surface replace`；`supersedeContextMessages` 只在模型可见层生效，磁盘历史仍会增长，依赖压缩收敛。
-- 压缩切点仍以 Turn 边界为准：同一 Turn 内出现超大工具轮时无法安全压缩（DSH 用 tool-call/result 配对平衡做切点，见 `dsh-context-prompt.zh.md` §8.2），这是后续升级点。
+- session JSONL 仍是 append-only，没有 参考实现的 `surface replace`；`supersedeContextMessages` 只在模型可见层生效，磁盘历史仍会增长，依赖压缩收敛。
+- 压缩切点仍以 Turn 边界为准：同一 Turn 内出现超大工具轮时无法安全压缩（参考实现 用 tool-call/result 配对平衡做切点，见 `context-prompt.zh.md` §8.2），这是后续升级点。
 - session JSONL 仍是 append-only：spill 文件让被裁剪的原始内容可按路径回放，但 JSONL 内的旧消息不会被原地替换，磁盘历史增长仍依赖压缩与 spill 30 天过期清理收敛。
 - `go test -race ./pkg/agent` 仍有 3 个仓库既有测试基础设施 DATA RACE（审计报告已定位），本轮新增代码未引入 race。
 - 本轮未新增外部依赖、未改 provider 协议、未改 config 外部配置格式。
@@ -278,10 +278,10 @@ forceCompression 裁剪优先分支   6 条消息全保留，DroppedMessages=0�
 
 ## 6. 结论
 
-- **模型执行**：chagent 原有 provider/流式/重试已接近 DSH 可用水平；差距集中在并行工具调度、结构化失败与持久重试、usage 锚定计量。
-- **上下文窗口**：本轮补齐了 DSH 最关键的“安全 turn 边界 + 工具结果先裁剪 + 变化才替换”三件套，使压缩不再误伤 context/tool-call 结构；spill 与压力阈值接线已在第二轮补齐（见 §7）。
+- **模型执行**：chagent 原有 provider/流式/重试已接近 参考实现 可用水平；差距集中在并行工具调度、结构化失败与持久重试、usage 锚定计量。
+- **上下文窗口**：本轮补齐了 参考实现 最关键的“安全 turn 边界 + 工具结果先裁剪 + 变化才替换”三件套，使压缩不再误伤 context/tool-call 结构；spill 与压力阈值接线已在第二轮补齐（见 §7）。
 - **Agent 循环**：主循环/subturn/steering 已具备；本轮补了循环卫生 guard（重复工具调用）；自主闭环与 plan mode 仍是最大缺口（自主闭环已在第二轮补齐，见 §7）。
-- **Prompt 注入**：从“硬编码 3 处调用 + 全在 system prompt”变为“有序 pre-step 表 + 开关式策略层”，与 DSH 的结构对齐；context source 对外注册与 skill 渐进披露是下一步（均已在第二轮补齐，见 §7）。
+- **Prompt 注入**：从“硬编码 3 处调用 + 全在 system prompt”变为“有序 pre-step 表 + 开关式策略层”，与 参考实现的结构对齐；context source 对外注册与 skill 渐进披露是下一步（均已在第二轮补齐，见 §7）。
 ---
 
 ## 7. 第二轮迁移（2026-10-30 下午）
@@ -306,7 +306,7 @@ forceCompression 裁剪优先分支   6 条消息全保留，DroppedMessages=0�
 
 1. **surface replace**（架构级，需单独设计；当前为模型可见层 supersede + append-only JSONL）。**事件日志已具备**：`pkg/events` 的 `agent.*` / `gateway.*` / `mcp.*` 等 runtime event 与 `docs/architecture/runtime-events.zh.md`；R5 收尾后 `agent-autonomy-round`、`agent.context.compress` 等事件均有稳定的 payload。
 2. **压缩切点用 tool-pairing 而非 Turn 边界**（同 Turn 内超大工具轮仍不可压）。
-3. **plan mode / turn-stopping 注入 / jobs 交付历史**（DSH 次级循环，chess profile 暂不需要）。
+3. **plan mode / turn-stopping 注入 / jobs 交付历史**（参考实现 次级循环，chess profile 暂不需要）。
 4. **T7.3/T7.4 破坏性裁剪**：已完成。非 chess CLI、Makefile 目标、docker/CLI 文档之外，
    第二批又删除了 `pkg/audio`、`pkg/evolution`、`pkg/seahorse`、非 pico 通道 schema、
    硬件/语音配置与 bus audio/voice 流，并 `go mod tidy` 清理 8 个无用依赖；

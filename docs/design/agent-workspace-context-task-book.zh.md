@@ -537,7 +537,7 @@ func DiscoverBaseline(cfg Config, workspace string, excludePath string) ([]Candi
 
 **验收**：
 
-- fixture 下发现顺序与 DSH 规则一致；
+- fixture 下发现顺序与 参考实现 规则一致；
 - definition 排除生效；
 - 权限错误不被吞掉。
 
@@ -553,7 +553,7 @@ func DiscoverBaseline(cfg Config, workspace string, excludePath string) ([]Candi
 | 依赖 | T1.1 |
 | 文件 | `pkg/agent/workspacecontext/discovery.go`、`digest.go`、`*_test.go` |
 
-**目标**：安全地读取候选内容，按 DSH 规则去重。
+**目标**：安全地读取候选内容，按 参考实现 规则去重。
 
 **接口**：
 
@@ -608,7 +608,7 @@ func DedupeByCandidateGroup(candidates []Candidate) (kept []Candidate, deduped [
 | 依赖 | T1.2 |
 | 文件 | `pkg/agent/workspacecontext/render.go`、`render_test.go`、`testdata/` |
 
-**目标**：实现与 DSH 对齐的 frame 文本，纯函数、可单测。
+**目标**：实现与 参考实现 对齐的 frame 文本，纯函数、可单测。
 
 **接口**：
 
@@ -957,7 +957,7 @@ func (p *Projector) Compose(ctx context.Context, history []providers.Message, to
 3. identity 不兼容：
    - 生成 replacement baseline；
    - 旧 scope 中不在新 baseline 的生成 remove；
-   - 同一消息中携带 baseline + removals（DSH 语义）。
+   - 同一消息中携带 baseline + removals（参考实现 语义）。
 4. 压缩丢弃 baseline → 下一次生成完整 baseline（`replace=true`）。
 5. 旧 session 没有 context → 首次注入 baseline。
 6. 旧 session 的 system prompt 已含根 AGENTS.md → 排除 definition，避免重复。
@@ -1328,7 +1328,7 @@ type PromptPart struct {
 
 **实施步骤**：
 
-1. 以 [Prompt 规范 §4.10 中文 Prompt 定稿](agent-workspace-context-prompts.zh.md) 为唯一上线文本；英文 DSH 原文仅对照。
+1. 以 [Prompt 规范 §4.10 中文 Prompt 定稿](agent-workspace-context-prompts.zh.md) 为唯一上线文本；英文 参考实现 原文仅对照。
 2. 翻译 `pkg/agent/context.go`：
    - identity（`# chagent`、Rules、Workspace 说明）；
    - `LoadBootstrapFiles` 的 section 标题/引导（`## AGENTS.md` 等保持文件路径，说明改中文）；
@@ -1684,7 +1684,7 @@ func (al *AgentLoop) runAutonomyRound(ctx context.Context, agent *AgentInstance,
    - 无 `no-progress`。
 3. 调度：
    - 生成 P-10 `task_round` 消息（用 `RenderTaskRound`）；
-   - 递增 `Round` 并持久化（在真正进入模型历史时递增，或进入前 reserve + 进入后 commit；建议与 DSH 一样 reserve/commit，避免空转消耗）；
+   - 递增 `Round` 并持久化（在真正进入模型历史时递增，或进入前 reserve + 进入后 commit；建议与 参考实现 一样 reserve/commit，避免空转消耗）；
    - 延迟 `RoundDelayMS`（默认 1s）；
    - **异步**调度下一轮（`go al.runAutonomyRound(...)`，受 session 锁/active turn 状态约束），不要在当前 `runAgentLoop` 栈内递归，避免长任务栈增长；
    - 直接调用 `runAgentLoop`（同 session，`NoHistory=false`，`SendResponse=false`，`SuppressToolFeedback=true`）；`processOptions` 需要：

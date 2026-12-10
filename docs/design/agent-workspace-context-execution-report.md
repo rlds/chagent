@@ -118,7 +118,7 @@ pkg/config   FAIL
 |---|---|---|
 | 2026-10-28 | 基线 `pkg/config` 3 个旧测试失败 | 由 config-compat 判断；若为旧测试期望问题，修正测试；若为真实回归，修代码 |
 | 2026-10-28 | Linux 单例只识别 `chagent` | 改为识别 `chagent`/`chagent`；T7.1/T7.2 测试 |
-| 2026-10-28 | 模型可见 Prompt 语言 | 中文；DSH 英文仅对照；T4.6 翻译现有英文 |
+| 2026-10-28 | 模型可见 Prompt 语言 | 中文；参考实现 英文仅对照；T4.6 翻译现有英文 |
 
 ---
 
@@ -330,16 +330,16 @@ commit `f08a0141`：
 
 ---
 
-## 16. DSH agent-loop 机制迁移（模型执行/上下文窗口/Agent 循环/Prompt 注入）
+## 16. 参考实现 agent-loop 机制迁移（模型执行/上下文窗口/Agent 循环/Prompt 注入）
 
 日期：2026-10-30。任务书执行情况由独立审计给出（`docs/design/chagent-taskbook-audit.zh.md`）：
 43 项中完成 11、部分 23、未完成 9；169 个指定命名测试字面存在 69 个（40.8%）。
-本轮按用户要求，重新对标 DSH（`/Users/wudaorui/code/deepseek-harness`）迁移
+本轮按用户要求，重新对标 参考实现（`/Users/wudaorui/code/deepseek-harness`）迁移
 agent loop 直接关联机制，并在 chagent 既有实现上改造。证据报告：
 
-- DSH 模型执行与循环：`docs/design/dsh-agent-loop-model-exec.zh.md`
-- DSH 上下文与 prompt：`docs/design/dsh-context-prompt.zh.md`
-- 迁移报告：`docs/design/dsh-migration-report.zh.md`
+- 参考实现 模型执行与循环：`docs/design/agent-loop-model-exec.zh.md`
+- 参考实现 上下文与 prompt：`docs/design/context-prompt.zh.md`
+- 迁移报告：`docs/design/tool-migration-report.zh.md`
 
 ### 16.1 本轮落地
 

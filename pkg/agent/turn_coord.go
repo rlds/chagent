@@ -172,7 +172,7 @@ func (al *AgentLoop) runTurn(ctx context.Context, ts *turnState, pipeline *Pipel
 					})
 			}
 			// 真实用户插话会改变上下文：跨它的重复不构成循环，
-			// 因此重置重复工具守卫链（DSH 在每次用户提示时重置）。
+			// 因此重置重复工具守卫链（每次用户提示时重置）。
 			ts.resetLoopGuardChain()
 			al.emitEvent(
 				runtimeevents.KindAgentSteeringInjected,
@@ -195,7 +195,7 @@ func (al *AgentLoop) runTurn(ctx context.Context, ts *turnState, pipeline *Pipel
 				messages = ts.flushStepContextMessages(turnCtx, al, messages)
 			} else {
 				messages = ts.runPreStepContextSources(turnCtx, al, messages)
-				// DSH 的替换语义不只在回合起点成立：回合内每步注入的 runtime /
+				// 替换语义不只在回合起点成立：回合内每步注入的 runtime /
 				// task-state / skill-catalog 也必须在本次请求前收敛为最新一份，
 				// 否则模型会同时看到新旧两份状态（会话 JSONL 保留全部副本供审计）。
 				messages = supersedeContextMessages(messages)

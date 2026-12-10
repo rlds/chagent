@@ -1,7 +1,7 @@
-# DSH 模型执行与 Agent 循环机制（面向 chagent 的移植研究）
+# 参考实现 模型执行与 Agent 循环机制（面向 chagent 的移植研究）
 
-> 研究对象：`/Users/wudaorui/code/deepseek-harness`（DSH，TypeScript / pnpm monorepo / Cordis 插件运行时）。
-> 本文所有证据路径均相对 DSH 仓库根。只读研究，未修改 DSH 任何文件。
+> 研究对象：`/Users/wudaorui/code/deepseek-harness`（参考实现，TypeScript / pnpm monorepo / Cordis 插件运行时）。
+> 本文所有证据路径均相对 参考实现 仓库根。只读研究，未修改 参考实现 任何文件。
 >
 > 阅读约定：
 > - **Turn（轮）**：一次用户可见的输入批次驱动的一段连续工作；以 `turn/start`…`turn/end` 成对持久化。
@@ -13,7 +13,7 @@
 
 ## 1. 总体架构：事件日志 + 服务注册 + 扩展点
 
-DSH 的 agent 外壳很薄，真正的机制在"事件 + 投影"里：
+参考实现的 agent 外壳很薄，真正的机制在"事件 + 投影"里：
 
 1. **服务注册**（Cordis `Service`）：`ctx.agents`、`ctx.sessions`、`ctx.llm`、`ctx.tools`、`ctx.systemPrompt`、`ctx.sessionProjections`、`ctx.jobs`、`ctx.goals` 等。
 2. **会话事件日志**：`Session.append(type, data, surfaceOp?)` 落盘；`surfaceOp`（`append` / `replace`）决定该事件是否成为"模型可见历史"的一个节点（surface node）。见 `packages/core/session/src/index.ts:999`（`deriveMessages()`）与 `packages/core/session/src/types.ts:294-400`（事件表）。
@@ -200,7 +200,7 @@ async step(decision) {
 5. 取消 → `aborted`。
 6. 错误（LlmError / 工具激活失败 / 其它）→ `error`。
 
-**DSH 没有"每轮最大 step 数"配置**。搜索 `maxSteps/maxIterations` 无命中；唯一相关配置是 `maxParallelToolCalls`（`packages/core/agent-loop/src/index.ts:295-307`，默认 10）。防止失控靠三层：外层 turn 只能由 inbox 驱动（有界输入）、`max-tokens` 粘性、以及取消/超时（`guard/timeout-policy`）。需要长跑时用 goal round driver 跨 turn 续跑（见 §5.2），而不是提高迭代上限。
+**参考实现 没有"每轮最大 step 数"配置**。搜索 `maxSteps/maxIterations` 无命中；唯一相关配置是 `maxParallelToolCalls`（`packages/core/agent-loop/src/index.ts:295-307`，默认 10）。防止失控靠三层：外层 turn 只能由 inbox 驱动（有界输入）、`max-tokens` 粘性、以及取消/超时（`guard/timeout-policy`）。需要长跑时用 goal round driver 跨 turn 续跑（见 §5.2），而不是提高迭代上限。
 
 ---
 
@@ -227,7 +227,7 @@ async step(decision) {
 - 注册表按 `provider` 字符串路由，一个 provider 一个 adapter 实例；`registration(provider)` 缺失抛 `LlmError(code: 'NO_ADAPTER')`（`index.ts:1024-1027`）。
 - **`prepareCall` 返回一次性句柄**（`index.ts:956-1020`）：在记录 header 前绑定"这一次调用的 adapter 注册 + 解析后的 modelInfo + 默认值"，因此 HMR/热更新不会把 A 适配器的能力结果配到 B 适配器的请求上。句柄 `stream()` 只能派发一次，且校验传入 config 与已解析 config 深度相等（否则 `INVALID_PREPARED_CALL`）。
 - `adapterDefaults`：区分"调用者显式选择"和"适配器兜底"。`requestProposal()`（`agent.ts:264-272`）在下一步提议配置时会把兜底字段删掉，避免把默认值错误固化成用户选择。
-- 路由选择是**显式**的：`AgentModel`（`packages/core/agent/src/model-selection.ts`）持久化 `lastUsed / pending`；`agent/request` waterfall 可以改配置，但改 provider/model/reasoningEffort 会直接报错（`agent.ts:628-633`），必须在 pre-step 之前用 `agent.model.select()`。**DSH 没有"失败后自动 fallback 到另一个模型"的内置机制** —— 只有重试（同路由）与 compaction-on-model-switch（§3.6）。降级必须由上层显式切模型。
+- 路由选择是**显式**的：`AgentModel`（`packages/core/agent/src/model-selection.ts`）持久化 `lastUsed / pending`；`agent/request` waterfall 可以改配置，但改 provider/model/reasoningEffort 会直接报错（`agent.ts:628-633`），必须在 pre-step 之前用 `agent.model.select()`。**参考实现 没有"失败后自动 fallback 到另一个模型"的内置机制** —— 只有重试（同路由）与 compaction-on-model-switch（§3.6）。降级必须由上层显式切模型。
 
 ### 3.3 流式协议
 
@@ -398,7 +398,7 @@ drive(state):
 - 宿主 pause 时若 agent 正在跑：`agent.cancel({kind:'user'}, {keepInbox:true})` 立刻停手；模型自己调 `update_goal` pause 则让本回合正常收尾（:305-315）。
 - 每回合提示词写明"以当前 workspace / 工具结果 / 会话状态为准，不要相信之前的叙述"（`goal-round-driver/src/prompt.ts:10-24`）—— 对抗模型对陈旧上下文的自信。
 
-> 与 §2.5 呼应：DSH 用"回合数上限 + 每回合无 step 上限"，而不是"单轮 step 上限"。这是可移植性最强的一个决策。
+> 与 §2.5 呼应：参考实现 用"回合数上限 + 每回合无 step 上限"，而不是"单轮 step 上限"。这是可移植性最强的一个决策。
 
 ### 5.3 plan mode：把"模式"做成 prompt section + pre-step 事件
 
@@ -490,13 +490,13 @@ CONTEXT：WORKING_DIRECTORY 100 | SANDBOX_POLICY 110 | APPROVAL_POLICY 115 |
 - 投影状态在构造时从日志尾部恢复（找最新的、仍在 surface 上的 own 消息），因此 resume 后不会重复注入。
 - 每一步在请求前 `refreshContext()` 重算（`agent.ts:439-443`），所以"同一 turn 的多步之间时间/状态更新"能反映到下一步。
 
-对比：chagent 的 runtime snapshot 是每轮按 digest 决定是否追加（`pkg/agent/runtime_context.go`）。DSH 多出来的是"**替代**语义 + 清空标记 + resume 恢复"，需要 surface replace 支持。
+对比：chagent 的 runtime snapshot 是每轮按 digest 决定是否追加（`pkg/agent/runtime_context.go`）。参考实现 多出来的是"**替代**语义 + 清空标记 + resume 恢复"，需要 surface replace 支持。
 
 ### 6.4 pre-step：每步注入与守卫的公共入口
 
 `agent/pre-step` 是 waterfall，签名 `{agent, messages, turn, step, signal, modelSelection} + next() → PreStepDecision`（`packages/core/agent/src/runtime-types.ts:350`），`PreStepDecision = reject | enter{messages, startsRequestSeries?}`。
 
-DSH 内已挂载的监听者（可作为清单直接移植）：
+参考实现 内已挂载的监听者（可作为清单直接移植）：
 
 | 监听者 | 文件:行 | 作用 |
 |---|---|---|
@@ -571,7 +571,7 @@ type Request struct {
 ### 7.3 与 Go 生态的适配
 
 - `context.Context` 传递取消；**取消原因**用 `context.WithCancelCause` + 自定义 cause 枚举（对应 `user/parent/hook/disposed`）。
-- 事件日志建议用 append-only JSONL（DSH 的 `session-persistence-jsonl` 同构），写句柄独占（类似 `flock`/单写者），resume 先拿写权限再读。
+- 事件日志建议用 append-only JSONL（参考实现的 `session-persistence-jsonl` 同构），写句柄独占（类似 `flock`/单写者），resume 先拿写权限再读。
 - waterfall 钩子用 `[]func(next func()) ...` 链 + 决策 union；不要用 Go 的 `error` 表达"拒绝/重试"这类**正常控制流**。
 - 投影用 `map[ProjectionKey]any` + `Apply(event) (newState, changed)`，并记录"已消费到 seq"以支持增量重放。
 
@@ -582,19 +582,19 @@ type Request struct {
 > 以下基于对 `pkg/agent` 的抽样阅读（`pipeline_*.go`、`agent.go`、`steering.go`、`context_manager.go`、`runtime_context.go`、`config/defaults.go`），仅供设计对照，不代表 chagent 现状的全部。
 
 1. **缺少"事件日志 + surface 投影"作为唯一真源。**
-   chagent 的会话历史由 `Sessions.AddFullMessage` / `exec.messages` 维护（如 `pkg/agent/pipeline_execute.go:156`、`:332`），compaction 通过 context manager 改内存/重写历史。DSH 的 `surfaceOp: append|replace` 让"历史真的被替换"这件事成为一等公民（`packages/core/session/src/index.ts:999-1035`），system prompt 归一化、compaction、resume 修复、KV cache 前缀优化全都建立在它上面。**建议：先引入带 surface 操作的事件日志，再迁移 compaction**，否则每个新注入点都要单独处理"重写历史"。
+   chagent 的会话历史由 `Sessions.AddFullMessage` / `exec.messages` 维护（如 `pkg/agent/pipeline_execute.go:156`、`:332`），compaction 通过 context manager 改内存/重写历史。参考实现的 `surfaceOp: append|replace` 让"历史真的被替换"这件事成为一等公民（`packages/core/session/src/index.ts:999-1035`），system prompt 归一化、compaction、resume 修复、KV cache 前缀优化全都建立在它上面。**建议：先引入带 surface 操作的事件日志，再迁移 compaction**，否则每个新注入点都要单独处理"重写历史"。
 
 2. **缺少统一的 `pre-step` 扩展点与声明式 prompt 序位。**
-   chagent 的注入是 pipeline 里的硬编码顺序 + hooks（`BeforeLLM/BeforeTool/...`，`pkg/agent/hooks.go`），没有"插件拿到本步 claimed 输入 → 返回 enter{messages}/reject"的契约，也没有 section/context 的中央 order 表。DSH 用一张表就把 20+ 个注入源（plan/todo/team/time/workspace/sandbox/subagent/…）排序好，并允许任何插件否决本步（`agent/pre-step` + `SECTION_ORDERS/CONTEXT_ORDERS`）。**建议：先抽出 `PromptSection{Name, Order, Text, Required, Complete}` 注册表与 `PreStepDecision` 契约**，把现有 runtime snapshot / taskstate / workspace context 迁进去。
+   chagent 的注入是 pipeline 里的硬编码顺序 + hooks（`BeforeLLM/BeforeTool/...`，`pkg/agent/hooks.go`），没有"插件拿到本步 claimed 输入 → 返回 enter{messages}/reject"的契约，也没有 section/context 的中央 order 表。参考实现 用一张表就把 20+ 个注入源（plan/todo/team/time/workspace/sandbox/subagent/…）排序好，并允许任何插件否决本步（`agent/pre-step` + `SECTION_ORDERS/CONTEXT_ORDERS`）。**建议：先抽出 `PromptSection{Name, Order, Text, Required, Complete}` 注册表与 `PreStepDecision` 契约**，把现有 runtime snapshot / taskstate / workspace context 迁进去。
 
 3. **工具执行是串行 `for` 循环，没有调度器语义。**
-   `pkg/agent/pipeline_execute.go:127` 逐个 `range normalizedToolCalls`，因此没有"排他屏障/滚动并发池/模型序提交/abort 合成结果"这些不变量。DSH 的 `executeToolBatch` + `runGroup`（`packages/core/tools/src/batch.ts:50-235`）在保证日志平衡（每个 call 必有 result）的前提下并行化。**建议：先把 `tool/call`–`tool/result` 配对写成硬不变量（含 abort 合成结果），再引入可配置并发度**；否则并行化会立刻产生"有调用无结果"的不可恢复尾巴。
+   `pkg/agent/pipeline_execute.go:127` 逐个 `range normalizedToolCalls`，因此没有"排他屏障/滚动并发池/模型序提交/abort 合成结果"这些不变量。参考实现的 `executeToolBatch` + `runGroup`（`packages/core/tools/src/batch.ts:50-235`）在保证日志平衡（每个 call 必有 result）的前提下并行化。**建议：先把 `tool/call`–`tool/result` 配对写成硬不变量（含 abort 合成结果），再引入可配置并发度**；否则并行化会立刻产生"有调用无结果"的不可恢复尾巴。
 
-4. **终止语义：`max_tool_iterations=300` 这类硬上限 vs. DSH 的"输入有界 + 回合制"。**
-   chagent 用迭代计数做主终止判据（`pkg/config/defaults.go:33`，触发文案在 `pkg/agent/agent.go:124`）。DSH 主循环无 step 上限，靠"无 tool-call / concludesTurn / max-tokens / inbox 空 / cancel"收敛，需要长跑时用 goal round driver 的**回合上限**（`maxGoalRounds`，`packages/goal/goal-round-driver/src/index.ts:182-195`）+ 每回合可见的续跑提示（`prompt.ts`）。这个模型对"模型自我驱动长任务"更友好，也更可解释。**建议：把 `max_tool_iterations` 降级为安全阀，并引入"目标回合"概念（每回合一条可见 user 提示 + 回合上限 + 守卫校验）**。
+4. **终止语义：`max_tool_iterations=300` 这类硬上限 vs. 参考实现的"输入有界 + 回合制"。**
+   chagent 用迭代计数做主终止判据（`pkg/config/defaults.go:33`，触发文案在 `pkg/agent/agent.go:124`）。参考实现 主循环无 step 上限，靠"无 tool-call / concludesTurn / max-tokens / inbox 空 / cancel"收敛，需要长跑时用 goal round driver 的**回合上限**（`maxGoalRounds`，`packages/goal/goal-round-driver/src/index.ts:182-195`）+ 每回合可见的续跑提示（`prompt.ts`）。这个模型对"模型自我驱动长任务"更友好，也更可解释。**建议：把 `max_tool_iterations` 降级为安全阀，并引入"目标回合"概念（每回合一条可见 user 提示 + 回合上限 + 守卫校验）**。
 
 5. **失败/重试/中断的结构化程度不足，且"降级"与"重试"耦合在同一处。**
-   chagent 是 `FallbackChain` + `transientLLMRetryReason`（`pkg/agent/pipeline_llm.go:699-740`）在 pipeline 内换模型/重试。DSH 把它拆成：结构化 `LlmFailure`（含 status/retryAfter/requestId）+ provider 自带的 retry policy + 可插拔的 `agent/request-error` waterfall + 每次重试先落 `llm/retry` 的持久记录（`packages/llm/llm-retry/src/index.ts:160-247`）+ "切模型必须先 compaction 且提示模型"（`compaction-basic/src/index.ts:184-215`、`model-selection.ts:159-186`）。**建议：把"重试"（同路由、可观测、可取消）与"降级"（显式切路由、需要上下文保护）拆成两条路径，并给失败一个可序列化的分类结构**，否则日志里无法区分"供应商抖动"和"我们主动换模型"。
+   chagent 是 `FallbackChain` + `transientLLMRetryReason`（`pkg/agent/pipeline_llm.go:699-740`）在 pipeline 内换模型/重试。参考实现 把它拆成：结构化 `LlmFailure`（含 status/retryAfter/requestId）+ provider 自带的 retry policy + 可插拔的 `agent/request-error` waterfall + 每次重试先落 `llm/retry` 的持久记录（`packages/llm/llm-retry/src/index.ts:160-247`）+ "切模型必须先 compaction 且提示模型"（`compaction-basic/src/index.ts:184-215`、`model-selection.ts:159-186`）。**建议：把"重试"（同路由、可观测、可取消）与"降级"（显式切路由、需要上下文保护）拆成两条路径，并给失败一个可序列化的分类结构**，否则日志里无法区分"供应商抖动"和"我们主动换模型"。
 
 ---
 

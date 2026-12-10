@@ -8,18 +8,18 @@ import (
 	toolshared "github.com/rlds/chagent/pkg/tools/shared"
 )
 
-// DSH goal 工具对外声明的提示层/槽位/来源。它们由 DSH 工具组注册，
+// goal 工具对外声明的提示元数据。
 // 并作为能力工具（capability tooling）呈现。
 const (
 	PromptLayer  = toolshared.ToolPromptLayerCapability
-	PromptSlot   = "dsh"
-	PromptSource = "tool_registry:dsh"
+	PromptSlot   = toolshared.ToolPromptSlotTooling
+	PromptSource = toolshared.ToolPromptSourceRegistry
 )
 
 const defaultListLimit = 20
 
-// dshPromptMetadata 由三个 goal 工具共用。
-func dshPromptMetadata() toolshared.PromptMetadata {
+// goalPromptMetadata 由三个 goal 工具共用。
+func goalPromptMetadata() toolshared.PromptMetadata {
 	return toolshared.PromptMetadata{Layer: PromptLayer, Slot: PromptSlot, Source: PromptSource}
 }
 

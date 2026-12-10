@@ -184,7 +184,7 @@ func TestSupersedeContextMessages(t *testing.T) {
 	}
 }
 
-// TestSupersedeKeepsOnlyNewestRuntimeSnapshot 覆盖长会话下的 DSH 替换语义：
+// TestSupersedeKeepsOnlyNewestRuntimeSnapshot 覆盖长会话下的替换语义：
 // 多次周期性快照不会让请求不断增长。
 func TestSupersedeKeepsOnlyNewestRuntimeSnapshot(t *testing.T) {
 	var history []providers.Message

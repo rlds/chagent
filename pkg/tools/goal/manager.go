@@ -1,7 +1,7 @@
-// Package goal 实现 Chagent 的 DSH goal 工具族：持久化、
+// Package goal 实现持久化目标工具：
 // 以工作区为作用域的 goal，并提供 create/get/update 控制。
 //
-// 该实现是用 Go 重写的 DSH `packages/goal/tool-goal` 中面向模型的部分，
+// 该实现提供面向模型的持久化目标能力，
 // 以及 `packages/goal/goal` 中的持久化 goal 领域逻辑，范围收窄为
 // chess 所需的单个合并工具：
 //

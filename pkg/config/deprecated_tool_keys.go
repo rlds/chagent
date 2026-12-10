@@ -27,7 +27,6 @@ var removedToolConfigReplacements = map[string]string{
 	"tools.job_list":                "exec{action:list}",
 	"tools.job_output":              "exec{action:read}",
 	"tools.job_kill":                "exec{action:kill}",
-	"tools.dsh.jobs":                "exec{action:run,background:true}",
 	"tools.mcp.discovery.use_bm25":  "tool_search{mode:bm25}",
 	"tools.mcp.discovery.use_regex": "tool_search{mode:regex}",
 }
@@ -57,15 +56,7 @@ func RemovedToolConfigWarnings(raw []byte) []string {
 			found = append(found, "tools."+key)
 		}
 	}
-	// 嵌套键：tools.dsh.jobs、tools.mcp.discovery.use_bm25/use_regex。
-	if dsh, ok := tools["dsh"]; ok {
-		var nested map[string]json.RawMessage
-		if json.Unmarshal(dsh, &nested) == nil {
-			if _, exists := nested["jobs"]; exists {
-				found = append(found, "tools.dsh.jobs")
-			}
-		}
-	}
+	// 嵌套键：tools.mcp.discovery.use_bm25/use_regex。
 	if mcp, ok := tools["mcp"]; ok {
 		var nested map[string]json.RawMessage
 		if json.Unmarshal(mcp, &nested) == nil {

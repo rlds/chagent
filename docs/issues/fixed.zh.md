@@ -92,12 +92,12 @@
 
 ## FIX-P2-06 文档漂移
 
-- **现象**：迁移报告 pre-step 顺序写成 4 项/loop-guard=400（实际 6 项/500）、"不写 spill"过期；执行报告 §5/§9/§13 指标与 token 说明过期；`configuration.zh.md` 未说明根 `AGENTS.md` 作为 agent definition 不重复注入；routing/session 文档仍引用 web；`troubleshooting.zh.md` 仍用复数 `api_keys`；`dsh-context-prompt.zh.md` 引用已删 `context_seahorse.go`；pico token 文档过期。
+- **现象**：迁移报告 pre-step 顺序写成 4 项/loop-guard=400（实际 6 项/500）、"不写 spill"过期；执行报告 §5/§9/§13 指标与 token 说明过期；`configuration.zh.md` 未说明根 `AGENTS.md` 作为 agent definition 不重复注入；routing/session 文档仍引用 web；`troubleshooting.zh.md` 仍用复数 `api_keys`；`context-prompt.zh.md` 引用已删 `context_seahorse.go`；pico token 文档过期。
 - **修复（工作树，未提交）**：
-  - `docs/design/dsh-migration-report.zh.md`：pre-step 100/200/300/350/400/500、spill 已接入、§7.1/P1/§7.2 与 R5 状态更新；
+  - `docs/design/tool-migration-report.zh.md`：pre-step 100/200/300/350/400/500、spill 已接入、§7.1/P1/§7.2 与 R5 状态更新；
   - `docs/design/agent-workspace-context-execution-report.md`：§9 指标（20,596,658B→当前测量口径）、§13 md5(--name) token、§5/§10/§17 audio/evolution 状态、新增 §20 R5 链接；
   - `docs/guides/configuration.zh.md`：根 AGENTS.md 语义 + 显式 0 校验说明整理；
-  - `docs/architecture/{routing-system,session-system}.zh.md`、`docs/guides/{routing-guide,session-guide}.zh.md`、`docs/operations/troubleshooting.zh.md`、`docs/design/dsh-context-prompt.zh.md` 对齐当前实现；
+  - `docs/architecture/{routing-system,session-system}.zh.md`、`docs/guides/{routing-guide,session-guide}.zh.md`、`docs/operations/troubleshooting.zh.md`、`docs/design/context-prompt.zh.md` 对齐当前实现；
   - 新增 `docs/chess-integration.md` 并在 `docs/README.md` 索引。
 - **验证证据**：`./scripts/lint-docs.sh` OK；compat 06 的文档检查项 PASS；`docs/issues/` 记录了各项证据。
 
@@ -164,15 +164,15 @@
 - **状态**：工作树（未提交）。
 
 
-## FIX-R8 新增 DSH 独立工具组（14 工具 Go 重写）
+## FIX-R8 新增扩展工具组（14 工具 Go 重写）
 
-- **背景**：DSH 中与 Chagent 功能不完全一致且对 chess 有价值的工具需迁移；功能完全一致的不迁移。
-- **实现**：独立分组 `tools.dsh`（`pkg/tools/dsh/*`，PromptMetadata slot `dsh`），默认启用、整组/子组可关：
+- **背景**：参考实现 中与 Chagent 功能不完全一致且对 chess 有价值的工具需迁移；功能完全一致的不迁移。
+- **实现**：独立分组 `tools`（`pkg/tools/{fssearch,goal,mcpresources,sessionquery,subagentctl}`，PromptMetadata slot `tooling`），默认启用、整组/子组可关：
   `glob`/`grep`、`job_run`/`job_list`/`job_output`/`job_kill`、`list_mcp_resources`/`list_mcp_resource_templates`/`read_mcp_resource`、
   `session_search`/`session_trace`、`list_agents`/`wait_agent`/`interrupt_agent`、`create_goal`/`get_goal`/`update_goal`（共 14 个）。
 - **安全/清理**：workspace 边界、符号链接不跟随、只读/资源上限、密钥遮罩；jobs 按进程组杀、`AgentInstance.Close`/reload 清理。
-- **测试**：各子包 52/29/13/24/18/30 测试 PASS；`pkg/agent/dsh_tools_test.go` 锁定默认注册与组/子组开关。
-- **证据**：[DSH 工具组](../reference/dsh-tools.zh.md)；`go test ./pkg/tools/dsh/... ./pkg/agent -run TestDSHToolGroup`。
+- **测试**：各子包 52/29/13/24/18/30 测试 PASS；`pkg/agent/extended_tools_test.go` 锁定默认注册与组/子组开关。
+- **证据**：[扩展工具](../reference/extended-tools.zh.md)；`go test ./pkg/tools/... ./pkg/agent -run Test参考实现ToolGroup`。
 - **状态**：工作树（未提交）。
 
 ## FIX-R9 可选子系统初始化失败导致 agent 消息循环静默退出
@@ -222,7 +222,7 @@
 ## FIX-R15 background jobs stale 清理 + MCP tools/list_changed 重注册（OPEN-17 部分）
 
 - **修复**：jobs Manager 启动时清理上一进程遗留的 running/stopping job 目录（pid 仍存活的保留）；MCP `tools/list_changed` 回调接入 agent 层，动态注册新工具并用新增的 `ToolRegistry.Unregister` 移除已消失工具。
-- **证据**：`pkg/tools/dsh/jobs` 测试；`pkg/mcp/tool_list_changed_test.go`；agent 构建/测试通过。
+- **证据**：`pkg/tools/jobs` 测试；`pkg/mcp/tool_list_changed_test.go`；agent 构建/测试通过。
 
 ## FIX-R16 负 usage / 负迭代上限 / session.Save 失败可观测性（OPEN-16）
 

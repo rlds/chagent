@@ -9,7 +9,7 @@ import (
 
 // T-AUTO-04：edit_file{mode:"patch"} 多文件/多 hunk 补丁。
 //
-// 补丁文本是面向模型的高 token 效率格式（与 DSH apply_patch 同构）：
+// 补丁文本是面向模型的高 token 效率格式（与通用 apply_patch 格式同构）：
 //
 //	*** Begin Patch
 //	*** Update File: path/to/a.go

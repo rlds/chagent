@@ -6,7 +6,7 @@
 > 环境：macOS darwin/arm64，`go version go1.27.3`，`go.mod` go 指令 `1.27.3`，vendor 构建
 > 依据：
 > - 任务书：`docs/design/agent-workspace-context-task-book.zh.md`（v0.2，§0 执行契约、§11 测试验证矩阵）
-> - 迁移设计：`docs/design/dsh-migration-report.zh.md`、`dsh-agent-loop-model-exec.zh.md`、`dsh-context-prompt.zh.md`
+> - 迁移设计：`docs/design/tool-migration-report.zh.md`、`agent-loop-model-exec.zh.md`、`context-prompt.zh.md`
 > - 独立审计：`docs/design/chagent-taskbook-audit.zh.md`
 > - 追加用户要求（本轮）：工具控制、MCP、外部路径与权限控制、Hooks、其他重要参数调整、上下文窗口管理
 > 原则：**只做测试验证，不修改生产代码/测试**；所有产物在 `build/functest-20261030/`（gitignored），
@@ -613,7 +613,7 @@ artifact 独立验证重跑（最终结论见 `build/functest-20261030/verify/ve
 1. **优先修复 P0-1（reload→SIGTERM 死锁）**：这是 chess 真实部署链路（配置刷新/热重载）的硬阻断；
    修复后必须补 `reload → SIGTERM ≤5s + pid 删除` 回归测试（当前 `chess-e2e.sh` 未覆盖）。
 2. **修复 P1-1（usage 锚定死路径）**：一行级修复（`turn_coord.go:209` 传 `turnCtx`）+ 集成测试；
-   否则 DSH 迁移声明的「usage 锚定计量」名不副实。
+   否则 参考实现 迁移声明的「usage 锚定计量」名不副实。
 3. **收敛 P1-2/P1-3**：pre-step 增加可观测日志与 iteration>1 的集成测试；明确 context-pressure 的触发语义。
 4. **P2 清理**：配置校验顺序（0 值可诊断）、删除残留 5 项、文档漂移（含执行报告指标与 token 说明）、
    go.mod go 指令决策、覆盖率补测。

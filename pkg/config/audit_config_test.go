@@ -66,8 +66,8 @@ func TestAuditFlatAliasExplicitFalseDisablesWholeGroup(t *testing.T) {
 		t.Fatalf("期望 task 分组被扁平别名关闭，实际仍启用")
 	}
 	// 未触及的分组不应被副作用修改。
-	if tools.DSH.Glob.Enabled != nil {
-		t.Fatalf("未设置的 glob 分组被改写为 %v", *tools.DSH.Glob.Enabled)
+	if !tools.Glob.IsEnabled() {
+		t.Fatalf("未设置的 glob 分组被意外关闭")
 	}
 }
 

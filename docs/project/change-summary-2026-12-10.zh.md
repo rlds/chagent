@@ -39,13 +39,16 @@ session_trace skill subagent task_get task_update wait_agent web_fetch write_fil
 ## 2. 配置兼容：旧键安全忽略 + WARN
 
 - 旧工具配置键（`tools.spawn`、`tools.job_run`、`tools.todo_write`、`tools.message`、
-  `tools.list_dir`、`tools.create_goal`、`tools.dsh.jobs`、`tools.mcp.discovery.use_bm25` 等）
+  `tools.list_dir`、`tools.create_goal`、`tools.jobs`、`tools.mcp.discovery.use_bm25` 等）
   **不阻断启动**：加载时忽略并输出一次 WARN，日志给出替代写法
   （`pkg/config/deprecated_tool_keys.go`）。
 - 扁平开关归一化保留：`tools.glob`/`grep`、`task_get`/`task_update`、`session_search`/`trace`、
   `list_agents`/`wait_agent`/`interrupt_agent`、MCP resources 三键、旧 goal 三键等。
 - 已删除工具的旧配置字段/扁平别名已从配置结构与 `cmd/gen-tools-contract` 契约中移除；
   旧 JSON 键由原始文本扫描安全忽略并在启动时 WARN（不再作为现行能力）。
+- 扩展工具改为按功能类别配置（不体现工具来源）：`tools.glob`、`tools.grep`、
+  `tools.session_query`、`tools.subagent_control`、`tools.mcp_resources`、`tools.goal`
+  （缺省启用，显式 `enabled:false` 关闭）；旧 `tools.dsh.*` 分组不再识别，按未知键忽略。
 - 新增配置项（缺省可用、不新增必填键）：`tools.result_limits.max_tokens`、
   `tools.execute_timeout_seconds`、`tools.read_file.mode`、`tools.ask_user_question.enabled`；
   记忆域新增 `memory.inject_max_tokens` 与 `memory.maintenance.*`（enabled/idle_seconds/
@@ -63,7 +66,7 @@ session_trace skill subagent task_get task_update wait_agent web_fetch write_fil
 
 ## 3.1 多文件补丁（T-AUTO-04）
 
-- `edit_file{mode:"patch"}`：一次调用多文件/多 hunk；格式与 DSH apply_patch 同构
+- `edit_file{mode:"patch"}`：一次调用多文件/多 hunk；格式与 参考实现 apply_patch 同构
   （`*** Begin Patch`/`Update File`/`Add File`/`Delete File`/`End Patch`，行首 ` `/`-`/`+`，`@@` 分隔）。
 - 所有文件先在内存应用并校验，再按顺序写入；任一写入失败回滚已写文件；old 行不匹配/重复匹配、
   Add 已存在、同一文件多次操作均整份拒绝。memory 路径必须走 `memory_edit`（patch 模式拒绝）。
@@ -94,7 +97,7 @@ session_trace skill subagent task_get task_update wait_agent web_fetch write_fil
   `task_update{todos}`、`goal`、`subagent` 使用边界；`ask_user_question` 仅在显式启用（tools.ask_user_question.enabled=true）时
   引用（不硬编码）；修正 memory 维护策略为“独立维护任务执行清理”。
 - 模型可见的旧工具引用清理：`pkg/agent/discovery.go`（spawn→subagent agent_id）、
-  `pkg/tools/dsh/subagentctl`（list_agents 描述）、`pkg/heartbeat/service.go` 默认 HEARTBEAT 模板
+  `pkg/tools/subagentctl`（list_agents 描述）、`pkg/heartbeat/service.go` 默认 HEARTBEAT 模板
   （spawn→subagent async / exec background）。
 - 文档刷新：
   - `docs/reference/tools.zh.md`（重写：23 工具、参数、删除映射、配置兼容、结果/超时策略）；
@@ -102,10 +105,10 @@ session_trace skill subagent task_get task_update wait_agent web_fetch write_fil
   - `docs/architecture/session-system.zh.md`（移除 `manager.go`/`loop*.go` 旧引用，JSONL 单后端 fail-fast）；
   - `docs/design/chagent-memory-management-task-book.zh.md`、`chagent-memory-prompt.zh.md`
     （目标态 vs 落地态、子串检索/20 条 6 KB/add_fact/异步索引/非阻断维护）；
-  - `docs/reference/dsh-tools.zh.md`、`dsh-parity.zh.md`、`taskstate-autonomy.zh.md`、
+  - `docs/reference/extended-tools.zh.md`、`extended-tools.zh.md`、`taskstate-autonomy.zh.md`、
     `guides/{configuration,chess-config,spawn-tasks}.zh.md`、`reference/model-facing-text.zh.md`。
 - 契约测试 `cmd/gen-tools-contract/main_test.go`：现行键断言去除 `job_run`/`todo_write`，
-  新增 `goal`（`tools.dsh.goal`）与旧键→新工具替代映射断言。
+  新增 `goal`（`tools.goal`）与旧键→新工具替代映射断言。
 
 ## 6. 验证
 
@@ -122,7 +125,7 @@ go test ./pkg/agent ./cmd/gen-tools-contract -count=1
 
 - `pkg/agent/loop_guard.go` 的重复工具排除名单仍含旧 `todo_write`（行为无影响，可后续清理）。
 - `pkg/config` 仍保留部分旧工具字段与扁平别名（只为安全忽略 + WARN，不影响注册）。
-- 子代理消息 steer（DSH `send_message`）仍为后续候选；结构化 patch 已实现 `edit_file{mode:"patch"}`。
+- 子代理消息 steer（参考实现 `send_message`）仍为后续候选；结构化 patch 已实现 `edit_file{mode:"patch"}`。
 - `memory.maintenance.*` / `memory.inject_max_tokens` 已接线（默认维护开启、注入 4096 token /
   8% 窗口；consolidate LLM 显式 `consolidate_llm:true` 才启用）。
 - 后台 exec 在回合结束后才完成的写入，回合末审计无法在本次回合捕获（下一回合首次 exec 基线可覆盖；

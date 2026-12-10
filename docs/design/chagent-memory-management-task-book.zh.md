@@ -5,7 +5,7 @@
 > 日期：2026-12-09  
 > 适用仓库：`chagent`  
 > 目标读者：编码 agent、测试者、评审者  
-> 调研来源：DSH、Codex、Claude Code/OpenClaw 的 memory/instructions 实现
+> 调研来源：参考实现、Codex、Claude Code/OpenClaw 的 memory/instructions 实现
 
 ## 0.4 落地状态（2026-12-10 核对，以代码为唯一权威）
 
@@ -88,7 +88,7 @@
 
 ## 2. 调研结论与采纳方案
 
-### 2.1 DSH 可复用
+### 2.1 参考实现 可复用
 
 - 模型可见 ⟺ 已记录；记忆应作为有来源的持久事件；
 - 明确字节预算 + 可见截断提示；
@@ -125,7 +125,7 @@
 
 - Codex 的全局单库（chagent 需要 per-workspace 隔离）；
 - Claude 的 LLM 二选一检索（先做确定性关键词/标签检索，后续可加）；
-- DSH 的“无长期记忆”模型（chagent 有明确 MEMORY.md 需求）。
+- 参考实现的“无长期记忆”模型（chagent 有明确 MEMORY.md 需求）。
 
 ---
 

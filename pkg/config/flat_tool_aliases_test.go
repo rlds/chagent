@@ -36,19 +36,19 @@ func TestLoadConfigFlatToolAliases(t *testing.T) {
 		t.Fatalf("LoadConfig() error = %v", err)
 	}
 
-	if cfg.Tools.DSH.IsGlobEnabled() {
+	if cfg.Tools.Glob.IsEnabled() {
 		t.Fatal("glob should be disabled by flat alias")
 	}
-	if !cfg.Tools.DSH.IsGrepEnabled() {
+	if !cfg.Tools.Grep.IsEnabled() {
 		t.Fatal("grep should stay enabled (flat alias true)")
 	}
-	if cfg.Tools.DSH.IsSessionQueryEnabled() {
+	if cfg.Tools.SessionQuery.IsEnabled() {
 		t.Fatal("session query group should be disabled when session_search is false")
 	}
-	if cfg.Tools.DSH.IsSubagentControlEnabled() {
+	if cfg.Tools.SubagentControl.IsEnabled() {
 		t.Fatal("subagent control group should be disabled when list_agents is false")
 	}
-	if cfg.Tools.DSH.IsMCPResourcesEnabled() {
+	if cfg.Tools.MCPResources.IsEnabled() {
 		t.Fatal("MCP resources group should be disabled when read_mcp_resource is false")
 	}
 	if cfg.Tools.WebSearch.Enabled {
@@ -86,10 +86,10 @@ func TestLoadConfigFlatToolAliasesAllTrue(t *testing.T) {
 	if err != nil {
 		t.Fatalf("LoadConfig() error = %v", err)
 	}
-	if !cfg.Tools.DSH.IsGlobEnabled() || !cfg.Tools.DSH.IsGrepEnabled() ||
-		!cfg.Tools.DSH.IsGoalEnabled() || !cfg.Tools.DSH.IsSessionQueryEnabled() ||
-		!cfg.Tools.DSH.IsSubagentControlEnabled() || !cfg.Tools.DSH.IsMCPResourcesEnabled() {
-		t.Fatalf("DSH groups should stay enabled: %+v", cfg.Tools.DSH)
+	if !cfg.Tools.Glob.IsEnabled() || !cfg.Tools.Grep.IsEnabled() ||
+		!cfg.Tools.Goal.IsEnabled() || !cfg.Tools.SessionQuery.IsEnabled() ||
+		!cfg.Tools.SubagentControl.IsEnabled() || !cfg.Tools.MCPResources.IsEnabled() {
+		t.Fatalf("functional tool groups should stay enabled: %+v", cfg.Tools)
 	}
 	if !cfg.Tools.Task.Enabled || !cfg.Tools.SkillLoad.Enabled {
 		t.Fatalf("task/skill should stay enabled: %+v", cfg.Tools)

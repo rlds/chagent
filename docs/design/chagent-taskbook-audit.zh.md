@@ -194,7 +194,7 @@ race 失败明细（**2026-10-30 12:57 勘误**：此前把 3 个 race 都归为
 - seahorse（可选）：`context_seahorse.go:26 newSeahorseContextManager`、`:90 Assemble`、`:127 Compact`、`:197 providerToSeahorseMessage`、`:248 seahorseToProviderMessages`、`:289 init()` 注册 `"seahorse"`。
 - 预算/裁剪：`context_budget.go:20 parseTurnBoundaries`、`:33 isSafeBoundary`、`:44 findSafeBoundary`、`:102 isOverContextBudget`（messages+toolDefs+maxTokens > window）、`:122 trimHistoryToFitContextWindow`、`:152 nextHistoryTrimStart`。
 - 用量：`context_usage.go:17 computeContextUsage`（`/context` 与 outbound 用）。
-- 本轮工作树新增（未接入）：`context_pressure.go`（DSH 80%/16%/65536 阈值模型）、`tool_result_prune.go`（8192/4096/1024 字符中段剪除）。
+- 本轮工作树新增（未接入）：`context_pressure.go`（参考实现 80%/16%/65536 阈值模型）、`tool_result_prune.go`（8192/4096/1024 字符中段剪除）。
 
 ### 3.4 上下文装配（ContextBuilder）
 

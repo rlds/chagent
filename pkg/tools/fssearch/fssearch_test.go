@@ -246,7 +246,7 @@ func TestMatchWindowFor(t *testing.T) {
 
 func TestMetadataFor(t *testing.T) {
 	meta := metadataFor()
-	if meta.Layer != "capability" || meta.Slot != "dsh" || meta.Source != "tool_registry:dsh" {
+	if meta.Layer != "capability" || meta.Slot != "tooling" || meta.Source != "tool_registry:native" {
 		t.Fatalf("unexpected PromptMetadata: %+v", meta)
 	}
 }

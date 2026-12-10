@@ -47,7 +47,6 @@ pkg/
   taskstate/             会话任务状态（状态机/轮次/待办）
   tokenizer/             token 估算
   tools/                 工具注册表与全部工具
-    dsh/                 DSH 移植工具组（fssearch/goal/mcpresources/sessionquery/subagentctl）
     fs/                  文件与图片/发送文件工具
     integration/         任务/技能/Web/MCP 等集成工具
     shared/              工具结果与 diff 公共结构
@@ -104,7 +103,7 @@ docs/                    本文档集（只保留有效中文文档）
 - `context_config.go`：工作区上下文 / 运行时上下文 / 自主配置的默认值与校验
   （见 [workspace-context](workspace-context.zh.md)、[runtime-context](runtime-context.zh.md)、
   [taskstate-autonomy](taskstate-autonomy.zh.md)）。
-- `dsh_tools_config.go`：`tools.dsh.*` 工具组配置（glob/grep/goal/session_query 等）。
+- `config.go`：`tools.*` 工具组配置（glob/grep/goal/session_query 等）。
 - `flat_tool_aliases.go`：兼容外部界面的扁平工具开关归一化。
 - `deprecated_tool_keys.go`：已删除/合并工具键 → 替代映射；加载时输出 WARN、不阻断启动。
 - `gateway.go` / `config_channel.go` / `security.go`：gateway 配置、通道设置、敏感值安全存储。
@@ -187,7 +186,7 @@ docs/                    本文档集（只保留有效中文文档）
 - `pkg/taskstate/transitions.go`：状态机转换（active/paused/blocked/complete）。
 - 相关工具：`pkg/tools/integration/task_get.go`、`task_update.go`（`todos` 待办清单）；
   `pkg/agent/taskstate_context.go`、`pkg/agent/autonomy_runtime.go`。
-- 持久目标：`pkg/tools/dsh/goal/`（`goal` 工具，`state/goals/*.json`）。
+- 持久目标：`pkg/tools/goal/`（`goal` 工具，`state/goals/*.json`）。
 
 ## 记忆写入护栏：pkg/memorywrite
 
@@ -209,11 +208,11 @@ docs/                    本文档集（只保留有效中文文档）
 - `pkg/tools/fs/`：`read_file`（lines/bytes 单实现）、`write_file`、`edit_file`
   （`mode=replace` 单文件替换 / `mode=patch` 多文件多 hunk 原子补丁，`patch.go`）、
   `append_file`、`load_image`、`send_file`、memory 写入护栏接线。
-- `pkg/tools/dsh/fssearch/`：`glob`、`grep`。
-- `pkg/tools/dsh/goal/`：`goal`（create/get/update/list）。
-- `pkg/tools/dsh/sessionquery/`：`session_search`、`session_trace`。
-- `pkg/tools/dsh/subagentctl/`：`list_agents`、`wait_agent`、`interrupt_agent`。
-- `pkg/tools/dsh/mcpresources/`：MCP resources 三件套。
+- `pkg/tools/fssearch/`：`glob`、`grep`。
+- `pkg/tools/goal/`：`goal`（create/get/update/list）。
+- `pkg/tools/sessionquery/`：`session_search`、`session_trace`。
+- `pkg/tools/subagentctl/`：`list_agents`、`wait_agent`、`interrupt_agent`。
+- `pkg/tools/mcpresources/`：MCP resources 三件套。
 - `pkg/tools/integration/`：任务（`task_get`/`task_update`）、技能（`skill`）、
   Web（`web_fetch`/`web_search`）、MCP 工具、`reaction`。
 - `pkg/tools/shared/`：工具结果、diff 公共结构。

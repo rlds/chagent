@@ -264,7 +264,7 @@ type turnState struct {
 	contextTouches []string
 
 	// pendingStepContexts 保存由工具执行排队（例如 loop-guard 通知）的合成上下文消息，
-	// 由 pre-step 注入器在下一次 LLM 请求前刷新。它对应 DSH 的
+	// 由 pre-step 注入器在下一次 LLM 请求前刷新。它对应参考实现的
 	// “additionalContexts 被推入下一步收件箱”契约，因此工具绝不直接编辑 tool/assistant 消息。
 	pendingStepContexts []providers.Message
 

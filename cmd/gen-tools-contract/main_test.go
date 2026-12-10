@@ -28,10 +28,10 @@ func TestToolsContractContainsCoreKeys(t *testing.T) {
 		flats[k] = true
 	}
 
-	// 标准分组键：文件/Shell/Web/任务/DSH/子代理/MCP。
+	// 标准分组键：文件/Shell/Web/任务/功能分组/子代理/MCP。
 	for _, want := range []string{
 		"exec", "read_file", "write_file", "web_fetch",
-		"task", "dsh", "subagent", "mcp",
+		"task", "glob", "grep", "session_query", "subagent_control", "mcp_resources", "goal", "subagent", "mcp",
 	} {
 		if !groups[want] {
 			t.Fatalf("工具契约缺少分组键 %q", want)
@@ -39,7 +39,6 @@ func TestToolsContractContainsCoreKeys(t *testing.T) {
 	}
 	// 现行扁平工具键：glob/grep、任务、会话检索、技能、子代理控制面。
 	for _, want := range []string{
-		"glob", "grep",
 		"task_get", "task_update",
 		"session_search", "session_trace",
 		"skill",
@@ -55,15 +54,11 @@ func TestToolsContractContainsCoreKeys(t *testing.T) {
 }
 
 // TestToolsContractGoalFamily 锁定目标工具合并后的契约：
-// goal 是 tools.dsh 下的子组键（无独立顶层/扁平键），旧的 create_goal/get_goal/update_goal
+// goal 是顶层功能分组键（不体现工具来源），旧的 create_goal/get_goal/update_goal
 // 只作为兼容别名存在，加载时映射到 goal{action:...} 并 WARN。
 func TestToolsContractGoalFamily(t *testing.T) {
-	dshGroups := map[string]bool{}
-	for _, k := range jsonKeys(config.DSHGroupConfig{}) {
-		dshGroups[k] = true
-	}
-	if !dshGroups["goal"] {
-		t.Fatalf("tools.dsh 契约缺少 goal 子组键：%v", jsonKeys(config.DSHGroupConfig{}))
+	if _, ok := config.RemovedToolReplacement("tools.goal"); ok {
+		t.Fatalf("现行 goal 不应是已删除键")
 	}
 	for _, legacy := range []string{"tools.create_goal", "tools.get_goal", "tools.update_goal"} {
 		replacement, ok := config.RemovedToolReplacement(legacy)

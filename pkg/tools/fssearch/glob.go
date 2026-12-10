@@ -92,7 +92,7 @@ func (t *GlobTool) Parameters() map[string]any {
 	}
 }
 
-// PromptMetadata 实现 toolshared.PromptMetadataProvider：该工具属于独立的 "dsh" 工具组。
+// PromptMetadata 实现 toolshared.PromptMetadataProvider：该工具属于文件搜索类别。
 func (t *GlobTool) PromptMetadata() toolshared.PromptMetadata { return metadataFor() }
 
 func (t *GlobTool) maxResults() int {

@@ -37,7 +37,7 @@ Chagent，Chagent 通过内置的 `pico` WebSocket 通道收发消息。
 | 多模型 provider | ✅（限定两类协议） | OpenAI Chat Completions 兼容、Anthropic Messages 兼容；厂商专属 SDK/CLI/OAuth 已删 |
 | 多通道 / Web UI | ❌ | 已删除；唯一通道是 `pico`（及主动连接的 `pico_client`） |
 | 硬件、语音、自更新、迁移 | ❌ | 已删除 |
-| surface replace、plan mode、turn-stopping 注入、jobs 交付历史 | ❌（未迁移） | 见 [仍存在的问题](../issues/open.zh.md) 的 DSH 未迁移项 |
+| surface replace、plan mode、turn-stopping 注入、jobs 交付历史 | ❌（未迁移） | 见 [仍存在的问题](../issues/open.zh.md) 的 参考实现 未迁移项 |
 
 ## 3. 运行形态与核心组件
 
@@ -194,7 +194,7 @@ go vet ./...                      # 静态检查
 - **项目与状态**：[项目介绍](introduction.zh.md) · [项目状态](status.zh.md) · [问题库](../issues/README.md)
 - **上手**：[根 README](../../README.md) · [Chess 配置指南](../guides/chess-config.zh.md) · [Chess 集成指南](../chess-integration.md) · [配置](../guides/configuration.zh.md) · [Chess Pico E2E](../guides/chess-pico-e2e.zh.md)
 - **架构与设计**：[代码地图](../architecture/code-map.zh.md) · [工作区上下文](../architecture/workspace-context.zh.md) · [运行时上下文](../architecture/runtime-context.zh.md) · [任务状态与自主](../architecture/taskstate-autonomy.zh.md) · [路由系统](../architecture/routing-system.zh.md) · [会话系统](../architecture/session-system.zh.md) · [运行时事件](../architecture/runtime-events.zh.md) · [Hook 系统](../architecture/hooks/README.zh.md)
-- **测试与验收**：[新实现 Agent 完整真实场景功能测试报告](../design/agent-functional-test-report.zh.md) · [DSH → Chagent 迁移报告](../design/dsh-migration-report.zh.md) · [裁剪清单](../design/chess-trim-inventory.md)
+- **测试与验收**：[新实现 Agent 完整真实场景功能测试报告](../design/agent-functional-test-report.zh.md) · [参考实现 → Chagent 迁移报告](../design/tool-migration-report.zh.md) · [裁剪清单](../design/chess-trim-inventory.md)
 - **操作与安全**：[故障排查](../operations/troubleshooting.zh.md) · [调试](../operations/debug.zh.md) · [回滚与降级](../operations/rollback.zh.md) · [安全配置](../security/credential_encryption.zh.md)
 - **参考**：[工具参考](../reference/tools.zh.md) · [Provider](../guides/providers.zh.md) · [anthropic-messages 协议](../reference/anthropic-messages-x-api-key.md)
-- **并行专题（由对应文档维护，若未产出以 owner 交付为准）**：[DSH 对标](../reference/dsh-parity.zh.md) · [上下文与 DSH 对比](../architecture/context-vs-dsh.zh.md) · [MCP 支持边界](../reference/mcp-support.zh.md) · [健壮性分析](../operations/robustness.zh.md)
+- **并行专题（由对应文档维护，若未产出以 owner 交付为准）**：[扩展工具](../reference/extended-tools.zh.md) · [上下文机制对照](../architecture/context-comparison.zh.md) · [MCP 支持边界](../reference/mcp-support.zh.md) · [健壮性分析](../operations/robustness.zh.md)

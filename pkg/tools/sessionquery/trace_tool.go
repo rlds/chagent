@@ -1,7 +1,7 @@
 // session_trace：按会话或回合输出会话历史的时间线摘要。
 //
-// 对应 DSH `packages/experimental/tool-session-query` 的 `session_trace` 工具。
-// DSH 的 trace 是会话 lineage（祖先/后代会话）；chagent 没有 lineage 存储，
+// 会话轨迹工具。
+// trace 的会话 lineage（祖先/后代会话）；chagent 没有 lineage 存储，
 // 因此本工具把 trace 语义适配为“会话 → 回合”的时间线摘要：
 // 消息数、角色计数、工具调用数、起止时间、meta 摘要，以及每个回合的
 // 行号范围、消息数与工具调用数。
@@ -42,8 +42,8 @@ func (t *TraceTool) Description() string {
 	return "读取 workspace 会话历史时间线摘要：消息数、工具调用数、起止时间、meta 摘要、每回合行号范围与角色计数。只读；默认当前会话，session=\"*\" 全部，turn=N 只看某回合。"
 }
 
-// PromptMetadata 返回 DSH 工具组的提示元数据。
-func (t *TraceTool) PromptMetadata() toolshared.PromptMetadata { return dshPromptMetadata() }
+// PromptMetadata 返回会话检索工具类别的提示元数据。
+func (t *TraceTool) PromptMetadata() toolshared.PromptMetadata { return promptMetadata() }
 
 // ConcurrencySafe 声明该工具只读，可与其他只读工具并行执行。
 func (t *TraceTool) ConcurrencySafe() bool { return true }

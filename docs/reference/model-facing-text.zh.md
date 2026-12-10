@@ -12,7 +12,7 @@
   - 合成回合文本（中断提示、任务续跑、图片占位、子代理结果）全部中文；
   - 默认回复（空响应 / 工具迭代上限 / 附件已发送）已中文（由 agent-loop owner 完成）。
   - 运行时 dump（overlay 探针）审计结果：**英文候选 0 条**（见 `build/functest-20261030/model-text/dump-audit.txt`）。
-- **翻译轮后全仓模型可见文本已全部中文化**：pipeline_execute/tool_batch/tool_result_prune/agent_command/agent_message/pipeline_llm/commands、pkg/tools 核心/integration/dsh、normalization/diff/MCP 标记等均已由 task-42..47 完成；最终扫描仅剩机器协议/技术标识/内部非模型例外，见 §8。
+- **翻译轮后全仓模型可见文本已全部中文化**：pipeline_execute/tool_batch/tool_result_prune/agent_command/agent_message/pipeline_llm/commands、pkg/tools 核心/integration、normalization/diff/MCP 标记等均已由 task-42..47 完成；最终扫描仅剩机器协议/技术标识/内部非模型例外，见 §8。
 
 ## 1. 判定标准
 
@@ -76,7 +76,7 @@
 - **参数 description**：全量扫描无英文（脚本对 `Parameters()` 中 `"description"` 值检查）。
 - **`Description()`**：**发现 1 处英文**：`pkg/tools/cron.go:84`（"Schedule, inspect, and update reminders…"）→ 待工具 owner 补译。
 - 其余工具 Description 均中文（脚本仅列出该 1 处）。
-- **工具结果/包装标记仍有英文**（72 条扫描候选，非本任务写域）：`pkg/tools/normalization.go:18-237`、`pkg/tools/integration/helpers.go:20-21`、`pkg/tools/shared/diff_result.go:14-17`、`pkg/tools/integration/mcp_tool.go:474`、`pkg/tools/integration/web.go:2285`、`pkg/tools/toolloop.go:177,193`、`pkg/tools/delegate.go:67-100`、`pkg/tools/dsh/goal/**`、`pkg/tools/dsh/mcpresources/tools.go:218` 等。
+- **工具结果/包装标记仍有英文**（72 条扫描候选，非本任务写域）：`pkg/tools/normalization.go:18-237`、`pkg/tools/integration/helpers.go:20-21`、`pkg/tools/shared/diff_result.go:14-17`、`pkg/tools/integration/mcp_tool.go:474`、`pkg/tools/integration/web.go:2285`、`pkg/tools/toolloop.go:177,193`、`pkg/tools/delegate.go:67-100`、`pkg/tools/goal/**`、`pkg/tools/mcpresources/tools.go:218` 等。
 
 ## 3. 合理例外清单（允许英文）
 
@@ -117,7 +117,7 @@ scripts/check-model-visible-chinese.py --json pkg/tools
 | `pkg/agent/tool_result_prune.go` | 裁剪标记英文：`:18,131`（会进入模型上下文） | task-43（context owner） |
 | `pkg/agent/agent_command.go` / `agent_message.go` / `pipeline_llm.go` | 命令回复/用户提示英文（面向用户，不进入模型上下文） | task-42/43/44 |
 | `pkg/tools/cron.go:84` | 工具 Description 英文 | 工具 owner |
-| `pkg/tools/**` 结果/包装标记 | 72 条扫描候选（normalization/diff/MCP/web/toolloop/delegate/dsh-goal 等） | 工具 owner |
+| `pkg/tools/**` 结果/包装标记 | 72 条扫描候选（normalization/diff/MCP/web/toolloop/委派/goal 等） | 工具 owner |
 
 ## 6. 本次修改与验证
 
@@ -142,7 +142,7 @@ scripts/check-model-visible-chinese.py pkg/agent # 仅剩内部元数据候选�
 
 - [工具参考](tools.zh.md)
 - [中文 Prompt 定稿](../design/agent-workspace-context-prompts.zh.md)
-- [DSH 迁移报告](../design/dsh-migration-report.zh.md)
+- [参考实现 迁移报告](../design/tool-migration-report.zh.md)
 
 
 ## 8. 最终审计（翻译轮后，2026-11-02）

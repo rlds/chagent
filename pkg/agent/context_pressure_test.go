@@ -171,7 +171,7 @@ func TestContextPressureRetain(t *testing.T) {
 		})
 	}
 
-	// 默认策略必须在现实窗口下满足 DSH 的 retain < threshold 不变量。
+	// 默认策略必须在现实窗口下满足 retain < threshold 不变量。
 	window, maxOutput := 131_072, 32_768
 	if retain, threshold := defaults.RetainTokens(window, maxOutput), defaults.Threshold(window, maxOutput); retain >= threshold {
 		t.Errorf("default policy retain(%d) must be < threshold(%d)", retain, threshold)

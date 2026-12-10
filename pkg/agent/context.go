@@ -90,7 +90,7 @@ func (cb *ContextBuilder) WithSplitOnMarker(enabled bool) *ContextBuilder {
 	return cb
 }
 
-// WithPolicyPrompts 启用 system prompt 中 DSH 风格的策略片段：
+// WithPolicyPrompts 启用 system prompt 中 参考风格的策略片段：
 // autonomyEnabled 为真时输出 P-01/P-11（自主/完成契约），
 // workspaceContextEnabled 为真时输出 P-02（工作区指令策略）。
 // 两个开关默认 false；都关闭时不渲染任何策略片段，
@@ -362,7 +362,7 @@ func (cb *ContextBuilder) buildSystemPromptParts(opts systemPromptBuildOptions) 
 		})
 	}
 
-	// 策略片段（DSH P-01/P-02/P-11）。它们按特性开关启用，
+	// 策略片段（P-01/P-02/P-11）。它们按特性开关启用，
 	// 关闭时不贡献任何内容——保持默认聊天 prompt 稳定。
 	if cb != nil && cb.policyPrompts.enabled() {
 		if contributed, err := cb.policyPrompts.ContributePrompt(

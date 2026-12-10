@@ -1,4 +1,4 @@
-// Package sessionquery 提供 DSH 会话检索工具组的 Go 重写：
+// Package sessionquery 提供会话检索工具：
 // `session_search`（在 workspace 的会话历史中检索关键词/正则）与
 // `session_trace`（按会话或回合输出时间线摘要）。
 //
@@ -14,8 +14,8 @@
 //   - 返回的摘要片段经过敏感信息遮罩：疑似 API key/token/secret/password/Authorization
 //     等键值以及常见 token 前缀与私钥头会被替换为 `***`，避免把密钥/环境变量内容回显给模型。
 //
-// 与 DSH `packages/experimental/tool-session-query` 的差异（本轮裁剪）：
-// DSH 该工具组围绕 SessionEvent 事件流提供 5 个工具（session_search/session_event_search/
+// 设计取舍（本轮裁剪）：
+// 会话检索类别围绕 SessionEvent 事件流提供 5 个工具（session_search/session_event_search/
 // session_trace/session_event_trace/session_event_read），带 lineage（父子会话）、
 // event surface（current/shadowed/log-only）、cursor 分页与 service-boundary 授权层。
 // chagent 没有事件投影与 lineage 存储，本轮只重写其中 2 个模型工具并适配现有 JSONL：
@@ -72,9 +72,9 @@ const (
 	// snippetContextRunes 是摘要片段在命中位置两侧保留的上下文 rune 数。
 	snippetContextRunes = 48
 
-	// dshSlot / dshSource 是 DSH 工具组的提示元数据。
-	dshSlot   = "dsh"
-	dshSource = "tool_registry:dsh"
+	// promptSlot / promptSource 是会话检索工具类别的提示元数据。
+	promptSlot   = "tooling"
+	promptSource = "tool_registry:native"
 
 	// sessionsDirName 是 workspace 下的会话目录名（与 pkg/memory 的 JSONLStore 保持一致）。
 	sessionsDirName = "sessions"
@@ -147,12 +147,12 @@ func (o Options) normalized() Options {
 	return o
 }
 
-// dshPromptMetadata 是 DSH 工具组的稳定提示元数据。
-func dshPromptMetadata() toolshared.PromptMetadata {
+// promptMetadata 是会话检索工具类别的稳定提示元数据。
+func promptMetadata() toolshared.PromptMetadata {
 	return toolshared.PromptMetadata{
 		Layer:  toolshared.ToolPromptLayerCapability,
-		Slot:   dshSlot,
-		Source: dshSource,
+		Slot:   promptSlot,
+		Source: promptSource,
 	}
 }
 
