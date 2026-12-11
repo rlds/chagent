@@ -15,7 +15,7 @@ Server，chagent 不再注册本地 `cron` 工具。
 
 | 组 | 工具 | 说明 |
 |---|---|---|
-| 文件 | `read_file` | 单实现、单一工具：`mode=lines` 输出 `行号\|内容`（`start_line`/`max_lines` 分页）；`mode=bytes` 输出原始字节（`offset`/`length` 分页）。`mode` 省略时按 `start_line`/`max_lines` 或 `offset`/`length` 推断；无分页参数时用配置默认值（当前 `bytes`）。单次读取上限由 `tools.read_file.max_read_file_size`（默认 64 KiB）与结果限长层共同约束。 |
+| 文件 | `read_file` | 单实现、单一工具：`mode=lines` 输出 `行号\|内容`（`start_line`/`max_lines` 分页）；`mode=bytes` 输出原始字节（`offset`/`length` 分页）。`mode` 省略时按 `start_line`/`max_lines` 或 `offset`/`length` 推断；无分页参数时用配置默认值（当前 `bytes`）。单次读取上限由 `tools.read_file.max_read_file_size`（默认 64 KiB）与结果限长层共同约束；`limit` 为兼容别名（lines=max_lines，bytes=length）。 |
 | 文件 | `write_file` | 写文件；覆盖已存在文件需 `overwrite=true`。 |
 | 文件 | `edit_file` | 编辑文件：`mode=replace`（默认）精确替换 `old_text`→`new_text`；`mode=patch` 用一份 `*** Begin Patch / Update File / Add File / Delete File / End Patch` 文本补丁一次修改多文件/多 hunk，路径护栏、memory 路径拒绝、写入失败整份回滚。 |
 | 文件 | `append_file` | 追加内容到文件末尾。 |
@@ -24,7 +24,7 @@ Server，chagent 不再注册本地 `cron` 工具。
 | Shell | `exec` | 执行 shell `action=run/list/poll/read/write/kill/send-keys`（仅执行命令时可省略 `action`，默认 `run`）；`background=true` 后台运行返回 `sessionId`；`pty=true` 交互；`timeout` 秒（0=不超时，缺省用配置）；后台完成会**投递一次通知，无需轮询**。输出缓冲 1 MiB，后台会话 30 分钟后清理。 |
 | 结构化查询 | `json_query` | 读取 JSON 文件并按路径查询（`a.b`、`a[0]`、`a[*].b`，可跳过前置非 JSON 文本；不支持 `?()`/`@` 表达式）；数组结果默认最多 50、最大 500。恒注册。 |
 | 记忆 | `memory_search` | 子串/标签/类型检索长期记忆事实（无 embedding、无 BM25）；返回标题、类型、路径、摘要；默认 5 条、最多 20 条，输出超过 6 KB 截断。恒注册。 |
-| 记忆 | `memory_edit` | 编辑 `memory/` 下 Markdown：`list_sections`/`read_section`/`upsert_section`/`append_section`/`delete_section`，以及 `add_fact` 结构化写入事实（自动 frontmatter、写入 `topics/`/`experiences/`、索引只置脏异步重建）。禁止整文件覆盖，禁止用 `exec`/Python 编辑 memory。恒注册。 |
+| 记忆 | `memory_edit` | 编辑 `memory/` 下 Markdown：`list_sections`/`read_section`/`upsert_section`/`append_section`/`delete_section`，以及 `add_fact` 结构化写入事实（自动 frontmatter、写入 `topics/`/`experiences/`、索引只置脏异步重建）。日报文件仅支持 `append_section`（自动分片）；禁止整文件覆盖，禁止用 `exec`/Python 编辑 memory。恒注册。 |
 | 任务 | `task_get` | 读取当前会话任务状态：目标、阶段、轮次、待办、证据、阻塞原因。 |
 | 任务 | `task_update` | 更新会话任务状态：`action=start/pause/resume/complete/block/defer`；提供 `todos` 时替换整份待办清单；`defer` 用于等待外部事件后再继续自主执行。 |
 | 目标 | `goal` | 跨回合持久目标：`action=create/get/update/list`；durable 文件存 `state/goals/*.json`；`complete`/`blocked` 需 `note` 或 `evidence`。 |

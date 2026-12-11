@@ -229,7 +229,7 @@ func (t *ExecTool) Parameters() map[string]any {
 			"action": map[string]any{
 				"type":        "string",
 				"enum":        []string{"run", "list", "poll", "read", "write", "kill", "send-keys"},
-				"description": "run 执行、list 列表、poll 等待、read 读输出、write 输入、kill 终止、send-keys 按键；仅执行 command 时可省略，默认 run。",
+				"description": "run/list/poll/read/write/kill/send-keys；仅 command 时可省略，默认 run。",
 			},
 			"command": map[string]any{
 				"type":        "string",

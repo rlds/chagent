@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"regexp"
+	"sort"
 	"strconv"
 	"strings"
 	"unicode/utf8"
@@ -215,18 +216,18 @@ func evalJSONParts(value any, parts []string) (any, error) {
 	if name != "" {
 		obj, ok := value.(map[string]any)
 		if !ok {
-			return nil, fmt.Errorf("查询 %q 失败：当前值不是对象", name)
+			return nil, fmt.Errorf("查询 %q 失败：当前值不是对象（实际类型 %T）%s", name, value, jsonValueKeysHint(value))
 		}
 		value, ok = obj[name]
 		if !ok {
-			return nil, fmt.Errorf("查询 %q 失败：字段不存在", name)
+			return nil, fmt.Errorf("查询 %q 失败：字段不存在；可用字段: %s", name, jsonObjectKeys(obj))
 		}
 	}
 
 	for _, bracket := range brackets {
 		arr, ok := value.([]any)
 		if !ok {
-			return nil, fmt.Errorf("查询 %q 失败：当前值不是数组", part)
+			return nil, fmt.Errorf("查询 %q 失败：当前值不是数组（实际类型 %T）%s", part, value, jsonValueKeysHint(value))
 		}
 		if bracket == "*" {
 			out := make([]any, 0, len(arr))
@@ -241,11 +242,40 @@ func evalJSONParts(value any, parts []string) (any, error) {
 		}
 		idx, err := strconv.Atoi(bracket)
 		if err != nil || idx < 0 || idx >= len(arr) {
-			return nil, fmt.Errorf("查询 %q 失败：数组索引 %q 越界", part, bracket)
+			return nil, fmt.Errorf("查询 %q 失败：数组索引 %q 越界（数组长度 %d）", part, bracket, len(arr))
 		}
 		value = arr[idx]
 	}
 	return evalJSONParts(value, parts[1:])
+}
+
+// jsonObjectKeys 返回可用于下一步查询的对象字段摘要。
+func jsonObjectKeys(obj map[string]any) string {
+	if len(obj) == 0 {
+		return "(空对象)"
+	}
+	keys := make([]string, 0, len(obj))
+	for key := range obj {
+		keys = append(keys, key)
+	}
+	sort.Strings(keys)
+	const maxKeys = 20
+	if len(keys) > maxKeys {
+		keys = append(keys[:maxKeys], "…")
+	}
+	return strings.Join(keys, ", ")
+}
+
+// jsonValueKeysHint 在类型不符时给出对象字段或数组长度提示。
+func jsonValueKeysHint(value any) string {
+	switch typed := value.(type) {
+	case map[string]any:
+		return "；可用字段: " + jsonObjectKeys(typed)
+	case []any:
+		return fmt.Sprintf("；数组长度: %d", len(typed))
+	default:
+		return ""
+	}
 }
 
 func parseJSONPart(part string) (string, []string, error) {

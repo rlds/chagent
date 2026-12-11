@@ -102,7 +102,7 @@ func NewMemoryEditTool(store *MemoryStore) *MemoryEditTool {
 func (t *MemoryEditTool) Name() string { return memoryEditToolName }
 
 func (t *MemoryEditTool) Description() string {
-	return "编辑 memory 目录内的 Markdown：list/read/upsert/append/delete section；add_fact 结构化写入一条事实（自动生成 frontmatter，写入 topics/experiences 并异步重建索引）。禁止整文件覆盖，禁止 exec/python 编辑 memory。"
+	return "编辑 memory 目录内的 Markdown：list/read/upsert/append/delete section；add_fact 写入一条结构化事实（自动 frontmatter、topics/experiences、异步索引）。禁止整文件覆盖，禁止 exec/python 编辑 memory。"
 }
 
 func (t *MemoryEditTool) Parameters() map[string]any {
@@ -147,9 +147,15 @@ func (t *MemoryEditTool) Execute(_ context.Context, args map[string]any) *toolsh
 
 	// 只读 action 不需要写锁：写入端使用原子 rename，读侧只会看到完整的旧/新版本。
 	if action == "list_sections" || action == "read_section" {
-		current, readErr := os.ReadFile(resolved)
-		if readErr != nil && !os.IsNotExist(readErr) {
-			return toolshared.ErrorResult(fmt.Sprintf("读取 memory 文件失败：%v", readErr))
+		var current []byte
+		if memorywrite.IsDailyNotePath(resolved) {
+			current = []byte(memorywrite.ReadDailyParts(resolved))
+		} else {
+			var readErr error
+			current, readErr = os.ReadFile(resolved)
+			if readErr != nil && !os.IsNotExist(readErr) {
+				return toolshared.ErrorResult(fmt.Sprintf("读取 memory 文件失败：%v", readErr))
+			}
 		}
 		if rev != "" {
 			if err := memorywrite.CheckRevision(current, rev); err != nil {
@@ -176,6 +182,34 @@ func (t *MemoryEditTool) Execute(_ context.Context, args map[string]any) *toolsh
 			t.store.secretRejected.Add(1)
 		}
 		return toolshared.ErrorResult(err.Error())
+	}
+
+	// 日报是 append-only 分片文件：支持 append_section（自动跨分片），
+	// 不支持跨分片 upsert/delete 历史 section。
+	if memorywrite.IsDailyNotePath(resolved) {
+		switch action {
+		case "append_section":
+			combined := memorywrite.ReadDailyParts(resolved)
+			if rev != "" {
+				if err := memorywrite.CheckRevision([]byte(combined), rev); err != nil {
+					t.store.editConflicts.Add(1)
+					return toolshared.ErrorResult(err.Error())
+				}
+			}
+			suffix := "\n" + content
+			if strings.TrimSpace(section) != "" {
+				suffix = fmt.Sprintf("\n## %s\n\n%s\n", section, strings.TrimSpace(content))
+			}
+			if err := memorywrite.AppendDailyWithLimit(t.store.workspace, resolved, suffix, memorywrite.DailyMaxBytes, memorywrite.Options{Backup: true}); err != nil {
+				return toolshared.ErrorResult(err.Error())
+			}
+			t.store.editCount.Add(1)
+			updated := combined + suffix
+			return toolshared.SilentResult(fmt.Sprintf("memory_edit ok: action=%s path=%s section=%s old_bytes=%d new_bytes=%d revision=%s",
+				action, path, section, len(combined), len(updated), memorywrite.Revision([]byte(updated))))
+		case "upsert_section", "delete_section":
+			return toolshared.ErrorResult("日报文件只支持 append_section 或 append_file；不支持跨分片修改/删除历史 section")
+		}
 	}
 
 	// 写 action 在 workspace 级 memory 写锁内做原子读-改-写（T-CONC-01）：

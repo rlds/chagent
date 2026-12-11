@@ -141,7 +141,7 @@ func AppendDailyWithLimit(workspace, path, suffix string, maxBytes int, opts Opt
 
 	// 小追加优先整段落入已有分片或新建分片，避免把一行/一条记录切开。
 	if len(suffix) <= maxBytes {
-		target, room := firstDailyTarget(base, maxBytes)
+		target, room := firstDailyTarget(base, maxBytes, len(suffix))
 		if target == "" || room < len(suffix) {
 			target = nextDailyPartPath(base)
 		}
@@ -154,7 +154,7 @@ func AppendDailyWithLimit(workspace, path, suffix string, maxBytes int, opts Opt
 
 	remaining := []byte(suffix)
 	for len(remaining) > 0 {
-		target, room := firstDailyTarget(base, maxBytes)
+		target, room := firstDailyTarget(base, maxBytes, 1)
 		if target == "" || room <= 0 {
 			target = nextDailyPartPath(base)
 			room = maxBytes
@@ -180,8 +180,8 @@ func AppendDailyWithLimit(workspace, path, suffix string, maxBytes int, opts Opt
 	return nil
 }
 
-// firstDailyTarget 返回第一个还有空间的分片及其剩余字节数。
-func firstDailyTarget(base string, maxBytes int) (string, int) {
+// firstDailyTarget 返回第一个剩余空间不小于 required 的分片及其剩余字节数。
+func firstDailyTarget(base string, maxBytes, required int) (string, int) {
 	targets := DailyPartPaths(base)
 	if len(targets) == 0 {
 		return base, maxBytes
@@ -192,7 +192,7 @@ func firstDailyTarget(base string, maxBytes int) (string, int) {
 			continue
 		}
 		room := maxBytes - int(info.Size())
-		if room > 0 {
+		if room >= required && room > 0 {
 			return target, room
 		}
 	}

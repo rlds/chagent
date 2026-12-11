@@ -63,6 +63,37 @@ func TestAppendDaily_SplitsWithoutBreakingUTF8(t *testing.T) {
 	}
 }
 
+func TestAppendDaily_FillsExistingPartBeforeNew(t *testing.T) {
+	ws := t.TempDir()
+	base := filepath.Join(ws, "memory", "202612", "20261211.md")
+	if err := os.MkdirAll(filepath.Dir(base), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	// 基础文件只剩约 500 字节空间，单次追加 1KiB 放不下。
+	full := strings.Repeat("x\n", (DailyMaxBytes-500)/2)
+	if err := os.WriteFile(base, []byte(full), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	payload := strings.Repeat("y", 1000) + "\n"
+	if err := AppendDailyWithLimit(ws, "memory/202612/20261211.md", payload, DailyMaxBytes, Options{}); err != nil {
+		t.Fatal(err)
+	}
+	if err := AppendDailyWithLimit(ws, "memory/202612/20261211.md", payload, DailyMaxBytes, Options{}); err != nil {
+		t.Fatal(err)
+	}
+	parts := DailyPartPaths(base)
+	if len(parts) != 2 {
+		t.Fatalf("parts = %v, want base + one continuation", parts)
+	}
+	info, err := os.Stat(parts[1])
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info.Size() < 2000 {
+		t.Fatalf("continuation size = %d, want both appends in same part", info.Size())
+	}
+}
+
 func TestWrite_CreatesNestedMemoryFile(t *testing.T) {
 	ws := t.TempDir()
 	content := "# Fact\n\nWhy: 单元测试。\n"

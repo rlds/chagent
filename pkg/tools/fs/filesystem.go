@@ -331,7 +331,7 @@ func (t *ReadFileTool) Name() string {
 }
 
 func (t *ReadFileTool) Description() string {
-	return fmt.Sprintf("读取工作区文件。mode=lines 输出 `行号|内容`（start_line/max_lines 分页）；mode=bytes 输出原始字节（offset/length 分页）。mode 缺省按分页参数推断，否则用默认值（%q）。", t.defaultMode)
+	return fmt.Sprintf("读取工作区文件。mode=lines：行号+内容（start_line/max_lines）；mode=bytes：原始字节（offset/length）。mode 缺省按分页参数推断，否则用默认值（%q）。", t.defaultMode)
 }
 
 func (t *ReadFileTool) Parameters() map[string]any {
@@ -366,6 +366,10 @@ func (t *ReadFileTool) Parameters() map[string]any {
 				"type":        "integer",
 				"description": "bytes 最多读取字节数。",
 				"default":     t.maxSize,
+			},
+			"limit": map[string]any{
+				"type":        "integer",
+				"description": "兼容别名：lines=max_lines，bytes=length。",
 			},
 		},
 		"required": []string{"path"},
@@ -420,10 +424,39 @@ func (t *ReadFileTool) Execute(ctx context.Context, args map[string]any) *ToolRe
 	if err != nil {
 		return ErrorResult(err.Error())
 	}
+	args = adaptReadFileLimitAlias(args, mode)
 	if mode == ReadFileModeLines {
 		return t.executeLines(ctx, args)
 	}
 	return t.executeBytes(ctx, args)
+}
+
+// adaptReadFileLimitAlias 把兼容参数 limit 映射到当前模式的正式分页字段。
+func adaptReadFileLimitAlias(args map[string]any, mode string) map[string]any {
+	limit, hasLimit := args["limit"]
+	if !hasLimit || limit == nil {
+		return args
+	}
+	out := cloneArgs(args)
+	delete(out, "limit")
+	if mode == ReadFileModeLines {
+		if _, ok := out["max_lines"]; !ok {
+			out["max_lines"] = limit
+		}
+		return out
+	}
+	if _, ok := out["length"]; !ok {
+		out["length"] = limit
+	}
+	return out
+}
+
+func cloneArgs(args map[string]any) map[string]any {
+	out := make(map[string]any, len(args)+1)
+	for key, value := range args {
+		out[key] = value
+	}
+	return out
 }
 
 func (t *ReadFileTool) executeBytes(ctx context.Context, args map[string]any) *ToolResult {

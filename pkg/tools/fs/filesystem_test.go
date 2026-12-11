@@ -1041,7 +1041,7 @@ func TestReadFileLinesTool_RejectsLength(t *testing.T) {
 	}
 }
 
-func TestReadFileLinesTool_RejectsLimit(t *testing.T) {
+func TestReadFileLinesTool_LimitAlias(t *testing.T) {
 	tmpDir := t.TempDir()
 	testFile := filepath.Join(tmpDir, "legacy_limit.txt")
 
@@ -1056,11 +1056,11 @@ func TestReadFileLinesTool_RejectsLimit(t *testing.T) {
 		"start_line": 1,
 		"limit":      1,
 	})
-	if !result.IsError {
-		t.Fatalf("expected limit to be rejected, got success: %s", result.ForLLM)
+	if result.IsError {
+		t.Fatalf("expected limit alias to succeed, got: %s", result.ForLLM)
 	}
-	if !strings.Contains(result.ForLLM, "行模式不支持 limit，请使用 max_lines") {
-		t.Fatalf("unexpected error for limit in line mode: %s", result.ForLLM)
+	if !strings.Contains(result.ForLLM, "1|line 1") || strings.Contains(result.ForLLM, "2|line 2") {
+		t.Fatalf("limit alias should map to max_lines, got: %s", result.ForLLM)
 	}
 }
 
@@ -1293,7 +1293,6 @@ func TestReadFileTool_RejectsCrossModePaginationParams(t *testing.T) {
 	}{
 		{linesTool, map[string]any{"path": testFile, "mode": "lines", "offset": 1}, "行模式不支持 offset"},
 		{linesTool, map[string]any{"path": testFile, "mode": "lines", "length": 1}, "行模式不支持 length"},
-		{linesTool, map[string]any{"path": testFile, "mode": "lines", "limit": 1}, "行模式不支持 limit"},
 		{bytesTool, map[string]any{"path": testFile, "mode": "bytes", "start_line": 1}, "字节模式不支持 start_line"},
 		{bytesTool, map[string]any{"path": testFile, "mode": "bytes", "max_lines": 1}, "字节模式不支持 max_lines"},
 	}
@@ -1312,6 +1311,27 @@ func TestReadFileTool_RejectsCrossModePaginationParams(t *testing.T) {
 // toolIface 让上面的用例表同时容纳两种默认模式下的同一工具类型。
 type toolIface interface {
 	Execute(ctx context.Context, args map[string]any) *ToolResult
+}
+
+func TestReadFileTool_LimitCompatibilityAlias(t *testing.T) {
+	tmpDir, testFile := writeModeTestFile(t)
+	tool := NewReadFileTool(tmpDir, false, MaxReadFileSize)
+
+	lines := tool.Execute(context.Background(), map[string]any{"path": testFile, "mode": "lines", "limit": 2})
+	if lines.IsError {
+		t.Fatalf("lines limit alias failed: %s", lines.ForLLM)
+	}
+	if !strings.Contains(lines.ForLLM, "1|line 1") || strings.Contains(lines.ForLLM, "3|line 3") {
+		t.Fatalf("limit alias should map to max_lines, got: %s", lines.ForLLM)
+	}
+
+	bytes := tool.Execute(context.Background(), map[string]any{"path": testFile, "mode": "bytes", "limit": 6})
+	if bytes.IsError {
+		t.Fatalf("bytes limit alias failed: %s", bytes.ForLLM)
+	}
+	if !strings.Contains(bytes.ForLLM, "line 1") || strings.Contains(bytes.ForLLM, "line 2") {
+		t.Fatalf("limit alias should map to length, got: %s", bytes.ForLLM)
+	}
 }
 
 func TestReadFileTool_InfersModeFromPagination(t *testing.T) {

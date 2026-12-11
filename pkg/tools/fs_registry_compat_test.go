@@ -8,7 +8,7 @@ import (
 	"testing"
 )
 
-func TestReadFileTool_RegistryValidationSupportsModeAndMaxLinesAndRejectsLimit(t *testing.T) {
+func TestReadFileTool_RegistryValidationSupportsModeAndMaxLinesAndLimitAlias(t *testing.T) {
 	tmpDir := t.TempDir()
 	testFile := filepath.Join(tmpDir, "registry_lines.txt")
 
@@ -53,10 +53,10 @@ func TestReadFileTool_RegistryValidationSupportsModeAndMaxLinesAndRejectsLimit(t
 		"start_line": 2,
 		"limit":      1,
 	})
-	if !result.IsError {
-		t.Fatalf("expected limit to be rejected, got success: %s", result.ForLLM)
+	if result.IsError {
+		t.Fatalf("expected limit alias to pass registry validation, got: %s", result.ForLLM)
 	}
-	if !strings.Contains(result.ForLLM, "unexpected property \"limit\"") {
-		t.Fatalf("expected registry validation error for limit, got: %s", result.ForLLM)
+	if !strings.Contains(result.ForLLM, "2|line 2") {
+		t.Fatalf("expected limit alias to map to max_lines, got: %s", result.ForLLM)
 	}
 }

@@ -56,6 +56,25 @@ func TestJSONQueryTool_ReturnsWholeDocumentAndRespectsLimit(t *testing.T) {
 	}
 }
 
+func TestJSONQueryTool_QueryErrorsIncludeAvailableKeys(t *testing.T) {
+	workspace := t.TempDir()
+	path := filepath.Join(workspace, "result.json")
+	if err := os.WriteFile(path, []byte(`{"alpha":1,"beta":[1,2]}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	tool := NewJSONQueryTool(workspace, true)
+
+	missing := tool.Execute(context.Background(), map[string]any{"path": "result.json", "query": "gamma"})
+	if !missing.IsError || !strings.Contains(missing.ContentForLLM(), "可用字段: alpha, beta") {
+		t.Fatalf("missing field error = %q, want available keys", missing.ContentForLLM())
+	}
+
+	outOfRange := tool.Execute(context.Background(), map[string]any{"path": "result.json", "query": "beta[9]"})
+	if !outOfRange.IsError || !strings.Contains(outOfRange.ContentForLLM(), "数组长度 2") {
+		t.Fatalf("index error = %q, want array length", outOfRange.ContentForLLM())
+	}
+}
+
 func TestJSONQueryTool_MissingFileErrorOmitsAbsoluteWorkspacePath(t *testing.T) {
 	workspace := t.TempDir()
 	tool := NewJSONQueryTool(workspace, true)

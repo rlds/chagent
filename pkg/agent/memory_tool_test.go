@@ -53,6 +53,54 @@ func TestMemoryEditTool_BackupAndRevisionMessage(t *testing.T) {
 	}
 }
 
+func TestMemoryEditTool_DailyAppendSplitsAndReadsParts(t *testing.T) {
+	workspace := t.TempDir()
+	ms := NewMemoryStore(workspace)
+	daily := ms.getTodayFile()
+	if err := os.MkdirAll(filepath.Dir(daily), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(daily, []byte(strings.Repeat("old\n", memorywrite.DailyMaxBytes/4)), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	tool := NewMemoryEditTool(ms)
+	res := tool.Execute(context.Background(), map[string]any{
+		"action":  "append_section",
+		"path":    filepath.ToSlash(filepath.Join("memory", filepath.Base(filepath.Dir(daily)), filepath.Base(daily))),
+		"section": "清理",
+		"content": "本次清理完成，复跑幂等。",
+	})
+	if res.IsError {
+		t.Fatalf("daily append error = %s", res.ContentForLLM())
+	}
+	parts := memorywrite.DailyPartPaths(daily)
+	if len(parts) < 2 {
+		t.Fatalf("daily parts = %v, want split parts", parts)
+	}
+	for _, part := range parts {
+		info, err := os.Stat(part)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if info.Size() > memorywrite.DailyMaxBytes {
+			t.Fatalf("daily part %s size = %d, want <= %d", part, info.Size(), memorywrite.DailyMaxBytes)
+		}
+	}
+	combined := memorywrite.ReadDailyParts(daily)
+	if !strings.Contains(combined, "本次清理完成") {
+		t.Fatalf("combined daily content missing appended section")
+	}
+
+	read := tool.Execute(context.Background(), map[string]any{
+		"action":  "read_section",
+		"path":    filepath.ToSlash(filepath.Join("memory", filepath.Base(filepath.Dir(daily)), filepath.Base(daily))),
+		"section": "清理",
+	})
+	if read.IsError || !strings.Contains(read.ContentForLLM(), "本次清理完成") {
+		t.Fatalf("read_section across daily parts failed: %s", read.ContentForLLM())
+	}
+}
+
 func TestMemoryEditTool_SecretRejectedWithoutBackup(t *testing.T) {
 	workspace := t.TempDir()
 	ms := NewMemoryStore(workspace)
