@@ -85,6 +85,14 @@ chess 投影三条路径都恒注册**，并被子代理克隆继承。`ask_user
 - JSON/MCP artifact 读取优先 `json_query`；禁止用 `exec` 内联 Python/heredoc 解析 JSON，
   只有 `json_query` 无法表达的复杂计算才允许最小只读 Python。
 
+## 内部工具、脚本与临时代码
+
+- 优先使用内部工具、技能和 MCP；现有工具可用时不写代码，禁止用代码绕过工具错误。
+- 临时代码必须最小化、只读优先；禁止写入工作区根目录，禁止包含密钥、破坏性操作或与任务无关的实现。
+- 确需写代码时按可复用方式实现，并记录功能类别；同类功能累计 3 次及以上时必须沉淀为通用工具。
+- 通用工具固定放在 `tools/reusable/<category>/`，必须包含脚本、README、使用条件与示例；
+  在 `tools/reusable/index.md` 维护类别、使用次数、路径和适用条件，后续同类任务直接调用。
+
 ## 工具开关
 
 标准形状是 `tools.<group>.<enabled>`（如 `tools.glob.enabled`），不是 `tools.enabled` 映射。

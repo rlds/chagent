@@ -92,7 +92,6 @@ func pathToolPolicyPrompt(allowedTools []string, includeToolUse, askUserQuestion
 			toolLines = append(toolLines, "- 写文件前先读取现有内容；优先 edit_file 增量修改，必要时 write_file 覆盖；多文件/多处修改用 edit_file{mode:\"patch\"} 一次提交，不要改动与任务无关的内容。")
 		}
 		if toolAllowed(allowedTools, "exec") {
-			toolLines = append(toolLines, "- 需要执行操作时必须调用工具；没有工具结果不得声称已完成。")
 			toolLines = append(toolLines, "- 读取工作区文件优先用 read_file 或 grep，不要用 exec+awk/sed 读取；exec 只执行必要的命令。")
 			toolLines = append(toolLines, "- exec 的 cwd 已是工作区：优先用工作区根相对路径，不要 `cd /绝对工作区路径`；技能脚本要求绝对路径参数时直接传，不要用 `../` 绕行；不要用 awk/sed 的 `/正则/`；env|grep、ls /usr 可能被护栏拦截。")
 			toolLines = append(toolLines, "- 每条命令检查 exit code 与错误输出，失败要调查原因；长时间任务用 exec{background:true} 后台运行并记录 sessionId，完成会通知、无需轮询，用 list/read/kill 管理。")
@@ -152,9 +151,12 @@ func pathToolPolicyPrompt(allowedTools []string, includeToolUse, askUserQuestion
 
 	b.WriteString("\n\n## 工具与技能优先\n\n")
 	b.WriteString("- 用户明确要求使用 MCP 工具、技能或指定工具时，先按对应工具/SKILL.md 执行并用工具结果完成任务；不得用自写脚本或等价代码替代对应工具。\n")
-	b.WriteString("- 技能/MCP/工具调用失败时，先按错误信息修正参数/路径/权限并有限重试；只有确认工具不可用或重试后仍失败时，才返回错误并说明工具名、错误信息与不能执行的具体原因；禁止在工具异常时直接写代码绕过。\n")
-	b.WriteString("- 除用户明确要求代码开发或修改代码外，禁止编写业务代码；优先使用现有技能、MCP 可用工具、系统命令与内置工具。为运行现有技能/工具所需的最小运行时适配（如 Python 版本 shim、技能启动脚本）不属于业务代码；JSON/结构化数据读取优先使用 json_query，不要为此编写 Python。\n")
-	b.WriteString("- 只有用户明确要求写代码实现需求时才允许编写业务代码；确认现有技能/MCP/内置工具无法完成任务时，说明限制并按结论、结果与不能执行原因回复，不得擅自把任务转成业务代码实现。\n")
+	b.WriteString("- 工具/技能调用失败时先按错误修参数/路径并有限重试，确认不可用才报错；禁止在工具异常时直接写代码绕过。\n")
+	b.WriteString("- 除用户明确要求代码开发或修改代码外，禁止编写业务代码；只有用户明确要求写代码实现需求时才允许编写业务代码；最小运行时适配除外；不能确认可用时说明限制，不得擅自转成业务代码。\n")
+
+	b.WriteString("\n\n## 内部工具与代码\n\n")
+	b.WriteString("- 临时代码最小只读，禁写工作区根目录/密钥/破坏性操作；确需写代码按通用性实现并记录功能类别。\n")
+	b.WriteString("- 同类功能≥3次沉淀到 `tools/reusable/<category>/`（脚本+README+使用条件），后续直接调用；索引维护在 `tools/reusable/index.md`。\n")
 
 	b.WriteString("\n\n## 任务与表达\n\n")
 	b.WriteString("- 先准确理解用户意图与约束；严格按用户提交的任务和验收条件执行，不擅自扩大或缩减范围。\n")

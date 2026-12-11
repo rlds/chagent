@@ -584,6 +584,18 @@ func TestAttachmentPromptRules(t *testing.T) {
 	}
 }
 
+func TestInternalToolCodePolicyPromptRules(t *testing.T) {
+	prompt := pathToolPolicyPrompt([]string{"exec", "json_query", "read_file", "write_file"}, true, false)
+	assertPromptContains(t, prompt,
+		"## 内部工具与代码",
+		"临时代码最小只读",
+		"禁写工作区根目录/密钥/破坏性操作",
+		"按通用性实现并记录功能类别",
+		"同类功能≥3次沉淀到 `tools/reusable/<category>/`",
+		"索引维护在 `tools/reusable/index.md`",
+	)
+}
+
 func TestJsonQueryNoInlinePythonPromptRule(t *testing.T) {
 	prompt := pathToolPolicyPrompt([]string{"json_query", "exec", "read_file"}, true, false)
 	assertPromptContains(t, prompt,
@@ -601,7 +613,7 @@ func TestToolSkillPriorityPromptRules(t *testing.T) {
 		"禁止在工具异常时直接写代码绕过",
 		"除用户明确要求代码开发或修改代码外，禁止编写业务代码",
 		"只有用户明确要求写代码实现需求时才允许编写业务代码",
-		"说明限制并按结论、结果与不能执行原因回复",
+		"说明限制，不得擅自转成业务代码",
 	)
 }
 
