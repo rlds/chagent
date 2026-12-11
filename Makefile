@@ -94,7 +94,7 @@ CHAGENT_HOME?=$(HOME)/.chagent
 WORKSPACE_DIR?=$(CHAGENT_HOME)/workspace
 
 ## all: Build the chagent binary for the current platform (default)
-all: build
+all: build build-all
 
 ## build: Build the chagent binary for the current platform
 build:
