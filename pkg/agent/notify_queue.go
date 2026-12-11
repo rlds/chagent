@@ -19,13 +19,14 @@ import (
 // （pipeline_execute.go 的 asyncCallback/batchAsyncCallback）通过
 // PublishInbound 发布 system 消息，于是整轮执行期间用户入站只能排队。
 //
-// 修复后：system 消息进入有界通知队列（容量 64），由独立的 notification
+// 修复后：system 消息进入有界通知队列（容量 1024），由独立的 notification
 // worker 消费；主循环只做入队，绝不等待回合执行。每会话串行沿用
 // activeTurnStates 占位：会话忙时不阻塞，按有限退避重试，超时丢弃并打点。
 
 const (
 	// defaultNotificationQueueCapacity 是有界通知队列的默认容量。
-	defaultNotificationQueueCapacity = 64
+	// 放大只提高突发吸收上限，满时仍按既有合并/丢弃语义处理。
+	defaultNotificationQueueCapacity = 1024
 
 	// notificationRetryInitialDelay / notificationRetryMaxDelay 控制会话忙时的
 	// 有限退避：首次 100ms，指数翻倍，上限 30s。

@@ -88,3 +88,13 @@ func (s *turnSlots) Limit() int {
 	defer s.mu.Unlock()
 	return s.limit
 }
+
+// Active 返回当前占用槽位的数量（用于能力快照/观测）。
+func (s *turnSlots) Active() int {
+	if s == nil {
+		return 0
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.active
+}

@@ -6,6 +6,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 
 	"github.com/rlds/chagent/pkg/bus"
 	runtimeevents "github.com/rlds/chagent/pkg/events"
@@ -23,7 +24,8 @@ const (
 	SteeringOneAtATime SteeringMode = "one-at-a-time"
 	// SteeringAll 在单次轮询中清空整个队列。
 	SteeringAll SteeringMode = "all"
-	// MaxQueueSize 是 Steering 队列中允许的消息数
+	// MaxQueueSize 是旧版软上限常量（保留导出以兼容既有测试/调用方）。
+	// 实际硬上限为内部常量 SteeringMaxQueue（见 pkg/agent/limits.go）。
 	MaxQueueSize = 10
 	// manualSteeringScope 是在没有活跃 turn/会话作用域时使用的
 	// 旧版回退队列。
@@ -46,6 +48,8 @@ type steeringQueue struct {
 	mu     sync.Mutex
 	queues map[string][]providers.Message
 	mode   SteeringMode
+	// dropped 统计因超过 SteeringMaxQueue 被丢弃的最旧消息数。
+	dropped atomic.Uint64
 }
 
 func newSteeringQueue(mode SteeringMode) *steeringQueue {
@@ -75,10 +79,28 @@ func (sq *steeringQueue) pushScope(scope string, msg providers.Message) error {
 
 	scope = normalizeSteeringScope(scope)
 	queue := sq.queues[scope]
-	// 不因达到软上限丢弃已 ack 的用户消息：同会话长回合内可连续到达多条
-	// steering，丢弃会让任务永远等不到该条回复。上限仅作为观测指标保留。
+	// 同会话长回合内可连续到达多条 steering；队列必须有界以防内存膨胀。
+	// 超限时丢弃最旧一条并计数，保留最新用户意图（新消息优先级更高）。
+	if len(queue) >= SteeringMaxQueue {
+		queue[0] = providers.Message{} // 清除引用以便 GC 回收
+		queue = queue[1:]
+		dropped := sq.dropped.Add(1)
+		logger.WarnCF("agent", "Steering queue full; dropping oldest message", map[string]any{
+			"scope":         scope,
+			"queue_limit":   SteeringMaxQueue,
+			"dropped_total": dropped,
+		})
+	}
 	sq.queues[scope] = append(queue, msg)
 	return nil
+}
+
+// droppedCount 返回因队列超限被丢弃的消息总数（观测用）。
+func (sq *steeringQueue) droppedCount() uint64 {
+	if sq == nil {
+		return 0
+	}
+	return sq.dropped.Load()
 }
 
 // dequeue 按配置的模式从旧版回退作用域移除并返回待处理的

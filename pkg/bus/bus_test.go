@@ -452,7 +452,7 @@ func TestPublishInbound_ContextCancel(t *testing.T) {
 
 	// Fill the buffer
 	ctx := context.Background()
-	for i := range defaultBusBufferSize {
+	for i := range defaultInboundBusBufferSize {
 		if err := mb.PublishInbound(ctx, InboundMessage{
 			Context: InboundContext{
 				Channel:  "test",
@@ -526,7 +526,7 @@ func TestConsumeInbound_ContextCancel(t *testing.T) {
 
 	defer mb.Close()
 
-	for i := range defaultBusBufferSize {
+	for i := range defaultInboundBusBufferSize {
 		if err := mb.PublishInbound(context.Background(), InboundMessage{
 			Context: InboundContext{
 				Channel:  "test",
@@ -643,7 +643,7 @@ func TestPublishInbound_FullBuffer(t *testing.T) {
 	ctx := context.Background()
 
 	// Fill the buffer
-	for i := range defaultBusBufferSize {
+	for i := range defaultInboundBusBufferSize {
 		if err := mb.PublishInbound(ctx, InboundMessage{
 			Context: InboundContext{
 				Channel:  "test",

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"mime"
 	"net/http"
@@ -27,6 +28,40 @@ import (
 	"github.com/rlds/chagent/pkg/utils"
 )
 
+// 每连接写队列相关错误。
+var (
+	errPicoConnClosed     = errors.New("pico connection closed")
+	errPicoWriteQueueFull = errors.New("pico write queue full")
+)
+
+// picoSendItem 是发送队列中的一帧。
+//
+// message.update 帧在排队期间可被同一 message_id 的新帧原地覆盖（合并），
+// 因此需要互斥保护 msg；onSent 在写泵成功写出后调用（用于登记去重表）。
+type picoSendItem struct {
+	mu     sync.Mutex
+	msg    PicoMessage
+	onSent func()
+}
+
+func (it *picoSendItem) set(msg PicoMessage) {
+	if it == nil {
+		return
+	}
+	it.mu.Lock()
+	it.msg = msg
+	it.mu.Unlock()
+}
+
+// take 取出待写帧（先把合并登记清掉，避免写完后仍被当作"队列中的 update"）。
+func (it *picoSendItem) take() (PicoMessage, func()) {
+	it.mu.Lock()
+	msg := it.msg
+	onSent := it.onSent
+	it.mu.Unlock()
+	return msg, onSent
+}
+
 // picoConn 表示单个 WebSocket 连接。
 type picoConn struct {
 	id           string
@@ -36,6 +71,98 @@ type picoConn struct {
 	writeTimeout time.Duration
 	closed       atomic.Bool
 	cancel       context.CancelFunc // 取消每个连接相关的 goroutine（例如 pingLoop）
+
+	// queueOnce 保护发送队列的懒初始化（测试会直接构造 picoConn）。
+	queueOnce sync.Once
+	// sendq 是有界发送队列，容量 PicoWriteQueue，由单写泵 goroutine 消费。
+	// broadcast 只做非阻塞入队，慢消费者不再阻塞广播协程。
+	sendq chan *picoSendItem
+	// pendingUpdates 记录仍在队列中的 message.update（message_id → 队列项），
+	// 同一 message_id 的新 update 直接覆盖已有项，不新增帧。
+	pendingMu      sync.Mutex
+	pendingUpdates map[string]*picoSendItem
+	// closedCh 在连接关闭时关闭，用于唤醒写泵退出。
+	closedCh chan struct{}
+	// writerDone 在写泵 goroutine 退出时关闭。
+	writerDone chan struct{}
+	// droppedUpdates 统计队列满时被丢弃的 update 帧（有界丢弃，不关闭连接）。
+	droppedUpdates atomic.Uint64
+}
+
+// initQueue 懒初始化发送队列相关字段（幂等）。
+func (pc *picoConn) initQueue() {
+	if pc == nil {
+		return
+	}
+	pc.queueOnce.Do(func() {
+		pc.sendq = make(chan *picoSendItem, PicoWriteQueue)
+		pc.pendingUpdates = make(map[string]*picoSendItem)
+		pc.closedCh = make(chan struct{})
+		pc.writerDone = make(chan struct{})
+	})
+}
+
+// enqueue 非阻塞地把一帧放入发送队列。
+//
+// 队列满时的语义：
+//   - message.update 且队列中已有同 message_id 的 update → 原地覆盖（合并）；
+//   - message.update 且无同 id 项 → 丢弃该帧（返回 errPicoWriteQueueFull）；
+//   - 其他帧（含 message.create）→ 返回 errPicoWriteQueueFull，由调用方按
+//     "慢消费者隔离"策略关闭连接并计数。
+//
+// onSent 仅在成功写出后由写泵回调；被合并覆盖的帧不会再单独写出。
+func (pc *picoConn) enqueue(msg PicoMessage, onSent func()) error {
+	if pc == nil || pc.conn == nil {
+		return errPicoConnClosed
+	}
+	pc.initQueue()
+	if pc.closed.Load() {
+		return errPicoConnClosed
+	}
+
+	if msg.Type == TypeMessageUpdate {
+		if messageID := picoPayloadMessageID(msg); messageID != "" {
+			pc.pendingMu.Lock()
+			if item, ok := pc.pendingUpdates[messageID]; ok {
+				// 覆盖队列中已有 update：保留原排队位置，减少帧数并保序。
+				item.set(msg)
+				pc.pendingMu.Unlock()
+				return nil
+			}
+			item := &picoSendItem{msg: msg}
+			select {
+			case pc.sendq <- item:
+				pc.pendingUpdates[messageID] = item
+				pc.pendingMu.Unlock()
+				return nil
+			default:
+				pc.pendingMu.Unlock()
+				pc.droppedUpdates.Add(1)
+				return errPicoWriteQueueFull
+			}
+		}
+	}
+
+	item := &picoSendItem{msg: msg, onSent: onSent}
+	select {
+	case pc.sendq <- item:
+		return nil
+	default:
+		return errPicoWriteQueueFull
+	}
+}
+
+// takeQueuedItem 从队列取出帧，并清除该帧的合并登记。
+func (pc *picoConn) takeQueuedItem(item *picoSendItem) (PicoMessage, func()) {
+	msg, onSent := item.take()
+	if messageID := picoPayloadMessageID(msg); messageID != "" && msg.Type == TypeMessageUpdate {
+		pc.pendingMu.Lock()
+		if pc.pendingUpdates[messageID] == item {
+			delete(pc.pendingUpdates, messageID)
+		}
+		pc.pendingMu.Unlock()
+	}
+	return msg, onSent
 }
 
 var allowedInlineImageMIMETypes = map[string]struct{}{
@@ -99,14 +226,30 @@ func (pc *picoConn) writeJSON(v any) error {
 
 // close 关闭连接。
 func (pc *picoConn) close() {
+	if pc == nil {
+		return
+	}
 	if pc.closed.CompareAndSwap(false, true) {
+		pc.initQueue()
 		if pc.cancel != nil {
 			pc.cancel()
+		}
+		if pc.closedCh != nil {
+			close(pc.closedCh)
 		}
 		if pc.conn != nil {
 			pc.conn.Close()
 		}
 	}
+}
+
+// picoPayloadMessageID 取出帧载荷中的 message_id。
+func picoPayloadMessageID(msg PicoMessage) string {
+	if len(msg.Payload) == 0 {
+		return ""
+	}
+	messageID, _ := msg.Payload["message_id"].(string)
+	return strings.TrimSpace(messageID)
 }
 
 // PicoChannel 实现原生 Pico Protocol WebSocket 渠道。
@@ -120,30 +263,25 @@ type PicoChannel struct {
 	sessionConnections map[string]map[string]*picoConn // sessionID -> connID -> *picoConn
 	connsMu            sync.RWMutex
 	// sentMessageIDs 防止同一 message.create 被重复广播（chagent 命令/收尾路径
-	// 可能重复发布同一个 OutboundMessage）。
-	sentMessageIDs map[string]time.Time
-	sentMu         sync.Mutex
+	// 可能重复发布同一个 OutboundMessage）。分片有界 TTL 表，O(1) 摊销淘汰。
+	sentMessageIDs *dedupTable
 	// inboundSeen 是入站 message_id 幂等表：Client 在连接异常（1006/EOF）后
 	// 会用同一 message_id 重投，重复消息只回 ack，不再触发第二轮 Agent 执行。
-	inboundSeen     map[string]time.Time
-	inboundSeenMu   sync.Mutex
+	inboundSeen *dedupTable
+	// dedupOnce 保证测试直接构造 PicoChannel 时幂等表也会被初始化。
+	dedupOnce       sync.Once
 	ctx             context.Context
 	cancel          context.CancelFunc
 	progress        *channels.ToolFeedbackAnimator
 	deleteMessageFn func(context.Context, string, string) error
 	// workspace 是文件附件落盘根目录；为空时 URL 文件附件会返回明确错误。
 	workspace string
-}
 
-// 幂等表的容量与清理阈值（审计 CHA-112）：表必须有界，且过期清理不能落在
-// 每条消息的热路径上做全表扫描，改为达到阈值时摊销清理。
-const (
-	picoDedupSweepThreshold = 1024
-	picoMaxSentMessageIDs   = 8192
-	picoMaxInboundSeen      = 8192
-	picoSentDedupTTL        = 10 * time.Minute
-	picoInboundDedupTTL     = 30 * time.Minute
-)
+	// 写泵与慢消费者统计（观测用，原子计数）。
+	writeQueueDrops    atomic.Uint64
+	slowConsumerCloses atomic.Uint64
+	writeErrors        atomic.Uint64
+}
 
 // PicoChannelOption 是 NewPicoChannel 的可选注入项，保持原有调用签名兼容。
 type PicoChannelOption func(*PicoChannel)
@@ -186,13 +324,13 @@ func NewPicoChannel(
 		config:      cfg,
 		upgrader: websocket.Upgrader{
 			CheckOrigin:     checkOrigin,
-			ReadBufferSize:  1024,
+			ReadBufferSize:  PicoRecvBuffer,
 			WriteBufferSize: 1024,
 		},
 		connections:        make(map[string]*picoConn),
 		sessionConnections: make(map[string]map[string]*picoConn),
-		sentMessageIDs:     make(map[string]time.Time),
-		inboundSeen:        make(map[string]time.Time),
+		sentMessageIDs:     newDedupTable(picoMaxSentMessageIDs, picoSentDedupTTL, picoDedupSweepThreshold),
+		inboundSeen:        newDedupTable(picoMaxInboundSeen, picoInboundDedupTTL, picoDedupSweepThreshold),
 	}
 	for _, opt := range opts {
 		if opt != nil {
@@ -239,7 +377,51 @@ func (c *PicoChannel) createAndAddConnection(conn *websocket.Conn, sessionID str
 	}
 	bySession[pc.id] = pc
 
+	// 启动该连接的单写泵：之后所有出站帧只经 sendq 由它写出。
+	c.startConnWriter(pc)
 	return pc, nil
+}
+
+// startConnWriter 启动连接的写泵 goroutine（幂等由连接的 queueOnce 与
+// 单次调用约定共同保证；测试辅助函数会直接调用它）。
+func (c *PicoChannel) startConnWriter(pc *picoConn) {
+	if pc == nil {
+		return
+	}
+	if pc.closed.Load() || pc.conn == nil {
+		return
+	}
+	pc.initQueue()
+	go c.writeLoop(pc)
+}
+
+// writeLoop 从 sendq 取帧并写出。写超时/写失败都会关闭连接，实现慢消费者隔离：
+// 单个不读 socket 的客户端只影响自己的连接，不会阻塞广播或 turn/LLM 协程。
+func (c *PicoChannel) writeLoop(pc *picoConn) {
+	defer close(pc.writerDone)
+	for {
+		select {
+		case <-pc.closedCh:
+			return
+		case item, ok := <-pc.sendq:
+			if !ok {
+				return
+			}
+			msg, onSent := pc.takeQueuedItem(item)
+			if err := pc.writeJSON(msg); err != nil {
+				c.writeErrors.Add(1)
+				logger.DebugCF("pico", "Write pump failed; closing connection", map[string]any{
+					"conn_id": pc.id,
+					"error":   err.Error(),
+				})
+				pc.close()
+				return
+			}
+			if onSent != nil {
+				onSent()
+			}
+		}
+	}
 }
 
 // removeConnection 从索引中删除连接，并在找到时将其返回。
@@ -1070,21 +1252,40 @@ func (c *PicoChannel) broadcastToSession(chatID string, msg PicoMessage) error {
 	// 都可能走 Send，重复调用会产生两条内容完全相同的 Agent 消息。
 	// 去重必须在成功投递之后登记：无消费者时不能把 id 标记为已发送，
 	// 否则 monitor 重连后的重试会被当成重复消息静默丢弃。
-	if msgID != "" {
-		key := sessionID + "|" + msgID
-		now := time.Now()
-		c.sentMu.Lock()
-		if seenAt, ok := c.sentMessageIDs[key]; ok && now.Sub(seenAt) < 10*time.Minute {
-			c.sentMu.Unlock()
-			return nil
-		}
-		c.sentMu.Unlock()
+	c.ensureDedupTables()
+	if msgID != "" && c.sentMessageIDs.seen(sessionID+"|"+msgID) {
+		return nil
 	}
 
-	writeTargets := func(targets []*picoConn, out PicoMessage) bool {
+	// 成功写出后才登记去重（onSent 由写泵在 WriteJSON 成功后回调），
+	// 保持"无消费者/写失败不登记"的既有语义。
+	var onSent func()
+	if msg.Type == TypeMessageCreate && msgID != "" {
+		onSent = func() { c.markSentMessageID(sessionID, msgID) }
+	}
+
+	// enqueueTargets 把帧非阻塞地放入目标连接的发送队列。
+	// 队列满时：message.create 关闭该连接（慢消费者隔离）并计数；
+	// message.update 只丢弃并计数（客户端可按消息 ID 覆盖，不必断连）。
+	enqueueTargets := func(targets []*picoConn, out PicoMessage, sentCallback func()) bool {
 		var sent bool
 		for _, pc := range targets {
-			if err := pc.writeJSON(out); err != nil {
+			if err := pc.enqueue(out, sentCallback); err != nil {
+				if errors.Is(err, errPicoWriteQueueFull) {
+					c.writeQueueDrops.Add(1)
+					if out.Type == TypeMessageCreate {
+						// create 无法丢弃（客户端不会自行恢复该消息），
+						// 关闭该慢消费连接，让客户端重连后重新拉取。
+						c.slowConsumerCloses.Add(1)
+						pc.close()
+						logger.WarnCF("pico", "Slow consumer closed: write queue full", map[string]any{
+							"conn_id":    pc.id,
+							"session_id": sessionID,
+							"queue_size": PicoWriteQueue,
+						})
+					}
+					continue
+				}
 				logger.DebugCF("pico", "Write to connection failed", map[string]any{
 					"conn_id": pc.id,
 					"error":   err.Error(),
@@ -1099,10 +1300,6 @@ func (c *PicoChannel) broadcastToSession(chatID string, msg PicoMessage) error {
 		return sent
 	}
 
-	recordSent := func() {
-		c.markSentMessageID(sessionID, msgID)
-	}
-
 	targets := c.sessionConnectionsSnapshot(sessionID)
 	usedMonitor := false
 	if sessionID != MonitorSessionID && len(targets) == 0 {
@@ -1113,7 +1310,7 @@ func (c *PicoChannel) broadcastToSession(chatID string, msg PicoMessage) error {
 		usedMonitor = true
 	}
 
-	sent := writeTargets(targets, msg)
+	sent := enqueueTargets(targets, msg, onSent)
 	if !sent && !usedMonitor && sessionID != MonitorSessionID {
 		// 会话连接存在但全部写入失败（对端已半开/关闭，服务端尚未回收）时，
 		// 仍要兜底到 monitor，避免整段执行过程被静默丢弃。
@@ -1139,14 +1336,13 @@ func (c *PicoChannel) broadcastToSession(chatID string, msg PicoMessage) error {
 					Payload:   payload,
 				}
 			}
-			sent = writeTargets(monitorTargets, fallback)
+			sent = enqueueTargets(monitorTargets, fallback, onSent)
 		}
 	}
 
 	if !sent {
 		return fmt.Errorf("no active connections for session %s: %w", sessionID, channels.ErrSendFailed)
 	}
-	recordSent()
 	return nil
 }
 
@@ -1310,7 +1506,7 @@ func (c *PicoChannel) readLoop(pc *picoConn) {
 		var msg PicoMessage
 		if err := json.Unmarshal(rawMsg, &msg); err != nil {
 			errMsg := newError("invalid_message", "failed to parse message")
-			pc.writeJSON(errMsg)
+			_ = pc.enqueue(errMsg, nil)
 			continue
 		}
 
@@ -1347,7 +1543,7 @@ func (c *PicoChannel) handleMessage(pc *picoConn, msg PicoMessage) {
 	case TypePing:
 		pong := newMessage(TypePong, nil)
 		pong.ID = msg.ID
-		pc.writeJSON(pong)
+		_ = pc.enqueue(pong, nil)
 
 	case TypeMessageSend:
 		c.handleMessageSend(pc, msg)
@@ -1357,7 +1553,7 @@ func (c *PicoChannel) handleMessage(pc *picoConn, msg PicoMessage) {
 
 	default:
 		errMsg := newError("unknown_type", fmt.Sprintf("unknown message type: %s", msg.Type))
-		pc.writeJSON(errMsg)
+		_ = pc.enqueue(errMsg, nil)
 	}
 }
 
@@ -1382,7 +1578,7 @@ func (c *PicoChannel) handleMessageSend(pc *picoConn, msg PicoMessage) {
 		errMsg := newErrorWithPayload(inboundMediaErrorCode(err), err.Error(), map[string]any{
 			"request_id": msg.ID,
 		})
-		pc.writeJSON(errMsg)
+		_ = pc.enqueue(errMsg, nil)
 		return
 	}
 	content += attachmentSuffix
@@ -1391,7 +1587,7 @@ func (c *PicoChannel) handleMessageSend(pc *picoConn, msg PicoMessage) {
 		errMsg := newErrorWithPayload("empty_content", "message content is empty", map[string]any{
 			"request_id": msg.ID,
 		})
-		pc.writeJSON(errMsg)
+		_ = pc.enqueue(errMsg, nil)
 		return
 	}
 
@@ -1436,7 +1632,7 @@ func (c *PicoChannel) handleMessageSend(pc *picoConn, msg PicoMessage) {
 			"message_id": messageID,
 		})
 		if ackRequested {
-			pc.writeJSON(newMessage(TypeMessageAck, map[string]any{"message_id": messageID}))
+			_ = pc.enqueue(newMessage(TypeMessageAck, map[string]any{"message_id": messageID}), nil)
 		}
 		return
 	}
@@ -1465,7 +1661,7 @@ func (c *PicoChannel) handleMessageSend(pc *picoConn, msg PicoMessage) {
 	// 已进入 Agent 入站总线后再回 ack：Client 收到即确认“已受理”，
 	// 后续 thought/tool/final 由只读 monitor 连接统一消费。
 	if ackRequested {
-		pc.writeJSON(newMessage(TypeMessageAck, map[string]any{"message_id": messageID}))
+		_ = pc.enqueue(newMessage(TypeMessageAck, map[string]any{"message_id": messageID}), nil)
 	}
 }
 
@@ -1473,80 +1669,41 @@ func (c *PicoChannel) forgetInboundMessage(sessionID, messageID string) {
 	if strings.TrimSpace(messageID) == "" {
 		return
 	}
-	c.inboundSeenMu.Lock()
-	delete(c.inboundSeen, sessionID+"|"+messageID)
-	c.inboundSeenMu.Unlock()
+	c.ensureDedupTables()
+	c.inboundSeen.delete(sessionID + "|" + messageID)
 }
 
 // markSentMessageID 登记已广播消息，供重复 message.create 去重。
-// 表有 TTL 与容量上限：达到阈值才做一次过期清理，避免每条消息 O(n) 全表扫描。
+// 表为分片有界 TTL 表，O(1) 摊销淘汰最旧项；此处在写泵成功写出后回调。
 func (c *PicoChannel) markSentMessageID(sessionID, messageID string) {
 	if strings.TrimSpace(messageID) == "" {
 		return
 	}
-	key := sessionID + "|" + messageID
-	now := time.Now()
-
-	c.sentMu.Lock()
-	defer c.sentMu.Unlock()
-	if len(c.sentMessageIDs) >= picoDedupSweepThreshold {
-		for k, t := range c.sentMessageIDs {
-			if now.Sub(t) > picoSentDedupTTL {
-				delete(c.sentMessageIDs, k)
-			}
-		}
-	}
-	for len(c.sentMessageIDs) >= picoMaxSentMessageIDs {
-		oldestKey := ""
-		var oldestAt time.Time
-		for k, t := range c.sentMessageIDs {
-			if oldestKey == "" || t.Before(oldestAt) {
-				oldestKey, oldestAt = k, t
-			}
-		}
-		if oldestKey == "" {
-			break
-		}
-		delete(c.sentMessageIDs, oldestKey)
-	}
-	c.sentMessageIDs[key] = now
+	c.ensureDedupTables()
+	c.sentMessageIDs.mark(sessionID + "|" + messageID)
 }
 
 // acceptInboundMessage 登记一条入站消息；首次出现返回 true，重复返回 false。
 // 表按 session+message_id 去重并在 30 分钟后过期，且有容量上限，避免无界增长。
 func (c *PicoChannel) acceptInboundMessage(sessionID, messageID string) bool {
-	key := sessionID + "|" + messageID
-	now := time.Now()
-	c.inboundSeenMu.Lock()
-	defer c.inboundSeenMu.Unlock()
-	if _, ok := c.inboundSeen[key]; ok {
-		// 命中即视为重复；同时刷新时间，避免长会话中仍在使用的条目被提前清理。
-		if now.Sub(c.inboundSeen[key]) <= picoInboundDedupTTL {
-			return false
-		}
+	c.ensureDedupTables()
+	return c.inboundSeen.accept(sessionID + "|" + messageID)
+}
+
+// ensureDedupTables 懒初始化幂等表：测试会直接构造 PicoChannel，
+// 生产路径由 NewPicoChannel 初始化。
+func (c *PicoChannel) ensureDedupTables() {
+	if c == nil {
+		return
 	}
-	if len(c.inboundSeen) >= picoDedupSweepThreshold {
-		for k, t := range c.inboundSeen {
-			if now.Sub(t) > picoInboundDedupTTL {
-				delete(c.inboundSeen, k)
-			}
+	c.dedupOnce.Do(func() {
+		if c.sentMessageIDs == nil {
+			c.sentMessageIDs = newDedupTable(picoMaxSentMessageIDs, picoSentDedupTTL, picoDedupSweepThreshold)
 		}
-	}
-	for len(c.inboundSeen) >= picoMaxInboundSeen {
-		oldestKey := ""
-		var oldestAt time.Time
-		for k, t := range c.inboundSeen {
-			if oldestKey == "" || t.Before(oldestAt) {
-				oldestKey, oldestAt = k, t
-			}
+		if c.inboundSeen == nil {
+			c.inboundSeen = newDedupTable(picoMaxInboundSeen, picoInboundDedupTTL, picoDedupSweepThreshold)
 		}
-		if oldestKey == "" {
-			break
-		}
-		delete(c.inboundSeen, oldestKey)
-	}
-	c.inboundSeen[key] = now
-	return true
+	})
 }
 
 // truncate 将字符串截断到 maxLen 个 rune。

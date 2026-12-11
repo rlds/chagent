@@ -61,8 +61,9 @@ func NewAgentLoop(
 		stateManager = state.NewManager(defaultAgent.Workspace)
 	}
 
-	// 根据配置确定工作池大小（默认 20；<=0 回退为 1，表示串行）。
-	workerPoolSize := cfg.Agents.Defaults.MaxParallelTurns
+	// 并行上限按"只放宽、不收紧（显式 1 除外）"规则计算：
+	// 旧 config 里的 100/未配置自动用内部最优值 800，显式更大的外部值被尊重。
+	workerPoolSize := effectiveParallelTurns(cfg.Agents.Defaults.MaxParallelTurns)
 
 	al := &AgentLoop{
 		bus:               msgBus,
@@ -73,6 +74,7 @@ func NewAgentLoop(
 		cmdRegistry:       commands.NewRegistry(commands.BuiltinDefinitions()),
 		steering:          newSteeringQueue(parseSteeringMode(cfg.Agents.Defaults.SteeringMode)),
 		turnSlots:         newTurnSlots(workerPoolSize),
+		activeTurns:       newTurnSlots(OptimalActiveTurns),
 		ownsRuntimeEvents: true,
 	}
 	for _, opt := range opts {

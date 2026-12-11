@@ -35,7 +35,24 @@ var (
 
 // getSubTurnConfig 返回应用默认值后的有效 SubTurn 配置。
 func (al *AgentLoop) getSubTurnConfig() subTurnRuntimeConfig {
-	cfg := al.GetConfig().Agents.Defaults.SubTurn
+	if al == nil {
+		return subTurnRuntimeConfig{
+			maxDepth:           defaultMaxSubTurnDepth,
+			maxConcurrent:      defaultMaxConcurrentSubTurns,
+			concurrencyTimeout: defaultConcurrencyTimeout,
+			defaultTimeout:     defaultSubTurnTimeout,
+		}
+	}
+	rootCfg := al.GetConfig()
+	if rootCfg == nil {
+		return subTurnRuntimeConfig{
+			maxDepth:           defaultMaxSubTurnDepth,
+			maxConcurrent:      defaultMaxConcurrentSubTurns,
+			concurrencyTimeout: defaultConcurrencyTimeout,
+			defaultTimeout:     defaultSubTurnTimeout,
+		}
+	}
+	cfg := rootCfg.Agents.Defaults.SubTurn
 
 	maxDepth := cfg.MaxDepth
 	if maxDepth <= 0 {
@@ -64,6 +81,22 @@ func (al *AgentLoop) getSubTurnConfig() subTurnRuntimeConfig {
 		defaultTimeout:     defaultTimeout,
 		defaultTokenBudget: cfg.DefaultTokenBudget,
 	}
+}
+
+// ensureTurnConcurrencySem 为根回合初始化 SubTurn 并发信号量。
+//
+// 旧实现只有子回合设置 concurrencySem，根回合（parentTurnState == nil）没有
+// 上限，工具可无界扇出并发子回合。这里沿用既有 subturn.max_concurrent 配置
+// （不新增字段），让根回合同样受限。
+func (al *AgentLoop) ensureTurnConcurrencySem(ts *turnState) {
+	if al == nil || ts == nil || ts.concurrencySem != nil {
+		return
+	}
+	maxConcurrent := al.getSubTurnConfig().maxConcurrent
+	if maxConcurrent <= 0 {
+		maxConcurrent = defaultMaxConcurrentSubTurns
+	}
+	ts.concurrencySem = make(chan struct{}, maxConcurrent)
 }
 
 // subTurnRuntimeConfig 保存 SubTurn 执行的有效运行时配置。

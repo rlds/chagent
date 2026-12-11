@@ -32,11 +32,13 @@ import (
 )
 
 const (
-	defaultChannelQueueSize = 16
+	// defaultChannelQueueSize 是每个渠道（每个分片）的出站队列容量。
+	// 容量放大只吸收突发，入队/出队仍为 O(1)；空队列不占消息对象内存。
+	defaultChannelQueueSize = 256
 	// defaultChannelOverflowSize 是每个渠道的溢流缓冲容量。
-	// worker 队列（16）满时消息进入该缓冲，由渠道专属泵按序转发，
+	// worker 队列满时消息进入该缓冲，由渠道专属泵按序转发，
 	// 使全局 dispatcher 不再被单个慢渠道阻塞（T-02/CHA-104）。
-	defaultChannelOverflowSize = 512
+	defaultChannelOverflowSize = 2048
 	defaultRateLimit           = 10 // 默认 10 msg/s
 	maxRetries                 = 3
 	rateLimitDelay             = 1 * time.Second
@@ -49,6 +51,18 @@ const (
 
 	streamAuxiliaryTombstoneTTL = 30 * time.Second
 )
+
+// picoOutboundPolicy 由 pico 渠道实现，把内部固化的出站参数（见
+// pkg/channels/pico/limits.go）暴露给 Manager。
+//
+// channels 包不能反向导入 pico（pico 依赖 channels.BaseChannel），因此用这个
+// 可选接口传递常量，既不新增配置字段，也不产生循环依赖。
+type picoOutboundPolicy interface {
+	// OutboundRateLimit 返回渠道内部固化的出站平均速率（msg/s）与突发容量。
+	OutboundRateLimit() (ratePerSecond float64, burst int)
+	// OutboundWorkerShards 返回渠道内部固化的出站 worker 分片数。
+	OutboundWorkerShards() int
+}
 
 // typingEntry 将 typing 停止函数与创建时间戳封装在一起，用于按 TTL 淘汰。
 type typingEntry struct {
@@ -102,8 +116,10 @@ type channelWorker struct {
 }
 
 type Manager struct {
-	channels      map[string]Channel
-	workers       map[string]*channelWorker
+	channels map[string]Channel
+	// workers 保存每个渠道的出站 worker 分片。非 pico 渠道恒为 1 个；
+	// pico 渠道为 PicoWorkerShards 个（按 chatID 哈希投递，保证同 chat 保序）。
+	workers       map[string][]*channelWorker
 	bus           *bus.MessageBus
 	runtimeEvents runtimeevents.Bus
 	config        *config.Config
@@ -577,7 +593,7 @@ func NewManager(
 ) (*Manager, error) {
 	m := &Manager{
 		channels:      make(map[string]Channel),
-		workers:       make(map[string]*channelWorker),
+		workers:       make(map[string][]*channelWorker),
 		bus:           messageBus,
 		config:        cfg,
 		mediaStore:    store,
@@ -1208,38 +1224,11 @@ func (m *Manager) StartAll(ctx context.Context) error {
 		}
 		// 同名 channel 配置变更时 removed+added 会同时命中；先停止旧 worker，
 		// 避免旧 worker 泄漏，并防止随后 removed 的异步清理删掉新 worker。
-		if oldWorker, ok := m.workers[name]; ok && oldWorker != nil {
-			m.stopWorkerOverflowPumps(oldWorker)
-			close(oldWorker.queue)
-			<-oldWorker.done
-			close(oldWorker.mediaQueue)
-			<-oldWorker.mediaDone
+		if oldWorkers, ok := m.workers[name]; ok && len(oldWorkers) > 0 {
+			m.stopChannelWorkers(oldWorkers)
 			delete(m.workers, name)
 		}
-		w := newChannelWorker(name, channel, channelType)
-		m.workers[name] = w
-		// 溢流泵使用可单独取消的子 context：Reload/Unregister 停止单个 worker 时，
-		// 必须先停泵再关闭队列，避免泵向已关闭队列写入。
-		pumpCtx, pumpCancel := context.WithCancel(dispatchCtx)
-		w.overflowCancel = pumpCancel
-		m.dispatchWG.Add(2)
-		go func() {
-			defer m.dispatchWG.Done()
-			m.runOverflowWorker(pumpCtx, name, w)
-		}()
-		go func() {
-			defer m.dispatchWG.Done()
-			m.runOverflowMediaWorker(pumpCtx, name, w)
-		}()
-		go m.runWorker(dispatchCtx, name, w)
-		go m.runMediaWorker(dispatchCtx, name, w)
-		m.publishChannelEvent(
-			runtimeevents.KindChannelLifecycleStarted,
-			name,
-			runtimeevents.Scope{Channel: name},
-			runtimeevents.SeverityInfo,
-			ChannelLifecyclePayload{Type: channelType},
-		)
+		m.workers[name] = m.startChannelWorkers(dispatchCtx, name, channel, channelType)
 	}
 
 	if len(m.channels) > 0 && len(m.workers) == 0 {
@@ -1381,27 +1370,9 @@ func (m *Manager) StopAll(ctx context.Context) error {
 	// `w.queue <- msg`，对该队列的 close() 绝不能与 send 竞争。
 	m.dispatchWG.Wait()
 
-	// 关闭所有 worker 队列并等待其排空
-	for _, w := range m.workers {
-		if w != nil {
-			close(w.queue)
-		}
-	}
-	for _, w := range m.workers {
-		if w != nil {
-			<-w.done
-		}
-	}
-	// 关闭所有媒体 worker 队列并等待其排空
-	for _, w := range m.workers {
-		if w != nil {
-			close(w.mediaQueue)
-		}
-	}
-	for _, w := range m.workers {
-		if w != nil {
-			<-w.mediaDone
-		}
+	// 关闭所有 worker（含 pico 分片）队列并等待其排空
+	for _, workers := range m.workers {
+		m.stopChannelWorkers(workers)
 	}
 
 	// 停止所有 channel
@@ -1433,10 +1404,19 @@ func (m *Manager) StopAll(ctx context.Context) error {
 // 速率限制器针对给定的 channel 类型进行配置。channelType 用于查询速率限制。
 func newChannelWorker(name string, ch Channel, channelType string) *channelWorker {
 	rateVal := float64(defaultRateLimit)
-	if r, ok := channelRateConfig[channelType]; ok {
+	burst := 0
+	if channelType == channelPicoType {
+		// pico 忽略通用 channelRateConfig，直接使用渠道内部固化的最优参数
+		// （来源：pkg/channels/pico/limits.go，不读取任何配置）。
+		if policy, ok := ch.(picoOutboundPolicy); ok {
+			rateVal, burst = policy.OutboundRateLimit()
+		}
+	} else if r, ok := channelRateConfig[channelType]; ok {
 		rateVal = r
 	}
-	burst := int(math.Max(1, math.Ceil(rateVal/2)))
+	if burst <= 0 {
+		burst = int(math.Max(1, math.Ceil(rateVal/2)))
+	}
 
 	return &channelWorker{
 		ch:                ch,
@@ -1449,6 +1429,120 @@ func newChannelWorker(name string, ch Channel, channelType string) *channelWorke
 		overflowMedia:     make(chan bus.OutboundMediaMessage, defaultChannelOverflowSize),
 		overflowDone:      make(chan struct{}),
 		overflowMediaDone: make(chan struct{}),
+	}
+}
+
+// channelPicoType 是 pico 渠道的配置类型名（config.ChannelPico）。
+const channelPicoType = "pico"
+
+// newChannelWorkers 按渠道类型创建出站 worker 分片。
+//
+// 非 pico 渠道恒为 1 个 worker（行为不变）；pico 渠道使用渠道内部固化的
+// 分片数（PicoWorkerShards=8），每个分片有独立队列与 limiter。
+func newChannelWorkers(name string, ch Channel, channelType string) []*channelWorker {
+	shards := 1
+	if channelType == channelPicoType {
+		if policy, ok := ch.(picoOutboundPolicy); ok {
+			if n := policy.OutboundWorkerShards(); n > 1 {
+				shards = n
+			}
+		}
+	}
+	workers := make([]*channelWorker, 0, shards)
+	for i := 0; i < shards; i++ {
+		workers = append(workers, newChannelWorker(name, ch, channelType))
+	}
+	return workers
+}
+
+// workerShardIndex 按 chatID 的 FNV-1a 哈希选择分片，保证同一 chat 恒定落在
+// 同一分片从而保序；不同 chat 分散到不同 worker，互不阻塞。
+func workerShardIndex(chatID string, shards int) int {
+	if shards <= 1 {
+		return 0
+	}
+	var h uint64 = 14695981039346656037
+	for i := 0; i < len(chatID); i++ {
+		h ^= uint64(chatID[i])
+		h *= 1099511628211
+	}
+	return int(h % uint64(shards))
+}
+
+// workerShardFor 返回 chatID 对应的 worker 分片。
+func workerShardFor(workers []*channelWorker, chatID string) *channelWorker {
+	if len(workers) == 0 {
+		return nil
+	}
+	if len(workers) == 1 {
+		return workers[0]
+	}
+	return workers[workerShardIndex(chatID, len(workers))]
+}
+
+// startChannelWorkers 创建并启动某个渠道的全部分片 worker。
+//
+// 每个分片启动两条溢流泵（文本/媒体）以及 worker 本体。溢流泵使用可单独
+// 取消的子 context：Reload/Unregister 停止单个渠道时必须先停泵再关闭队列，
+// 避免泵向已关闭队列写入。
+func (m *Manager) startChannelWorkers(
+	dispatchCtx context.Context,
+	name string,
+	ch Channel,
+	channelType string,
+) []*channelWorker {
+	workers := newChannelWorkers(name, ch, channelType)
+	for _, w := range workers {
+		pumpCtx, pumpCancel := context.WithCancel(dispatchCtx)
+		w.overflowCancel = pumpCancel
+		m.dispatchWG.Add(2)
+		go func(pumpCtx context.Context, w *channelWorker) {
+			defer m.dispatchWG.Done()
+			m.runOverflowWorker(pumpCtx, name, w)
+		}(pumpCtx, w)
+		go func(pumpCtx context.Context, w *channelWorker) {
+			defer m.dispatchWG.Done()
+			m.runOverflowMediaWorker(pumpCtx, name, w)
+		}(pumpCtx, w)
+		go m.runWorker(dispatchCtx, name, w)
+		go m.runMediaWorker(dispatchCtx, name, w)
+	}
+	m.publishChannelEvent(
+		runtimeevents.KindChannelLifecycleStarted,
+		name,
+		runtimeevents.Scope{Channel: name},
+		runtimeevents.SeverityInfo,
+		ChannelLifecyclePayload{Type: channelType},
+	)
+	return workers
+}
+
+// stopChannelWorkers 停止渠道全部分片：先停溢流泵，再关闭并等待队列排空。
+func (m *Manager) stopChannelWorkers(workers []*channelWorker) {
+	for _, w := range workers {
+		if w != nil {
+			m.stopWorkerOverflowPumps(w)
+		}
+	}
+	for _, w := range workers {
+		if w != nil {
+			close(w.queue)
+		}
+	}
+	for _, w := range workers {
+		if w != nil {
+			<-w.done
+		}
+	}
+	for _, w := range workers {
+		if w != nil {
+			close(w.mediaQueue)
+		}
+	}
+	for _, w := range workers {
+		if w != nil {
+			<-w.mediaDone
+		}
 	}
 }
 
@@ -1549,7 +1643,14 @@ func (m *Manager) sendWithRetry(
 	w *channelWorker,
 	msg bus.OutboundMessage,
 ) ([]string, bool) {
-	// 速率限制：等待令牌
+	// 发送前：停止 typing 并尝试编辑占位符
+	if msgIDs, handled := m.preSend(ctx, name, msg, w.ch); handled {
+		m.publishOutboundSent(name, msg, msgIDs)
+		return msgIDs, true
+	}
+
+	// 速率限制：等待令牌。必须放在 preSend 判定之后——被流式抑制的 final
+	// 消息不会真正发送，不能消耗令牌（否则并行会话的回合完成会被限流卡住）。
 	if err := w.limiter.Wait(ctx); err != nil {
 		// ctx 被取消，正在关闭
 		m.publishChannelEvent(
@@ -1564,12 +1665,6 @@ func (m *Manager) sendWithRetry(
 			},
 		)
 		return nil, false
-	}
-
-	// 发送前：停止 typing 并尝试编辑占位符
-	if msgIDs, handled := m.preSend(ctx, name, msg, w.ch); handled {
-		m.publishOutboundSent(name, msg, msgIDs)
-		return msgIDs, true
 	}
 
 	var lastErr error
@@ -1757,6 +1852,7 @@ func dispatchLoop[M any](
 	m *Manager,
 	ch <-chan M,
 	getChannel func(M) string,
+	getChatID func(M) string,
 	enqueue func(context.Context, *channelWorker, M) bool,
 	startMsg, stopMsg, unknownMsg, noWorkerMsg string,
 ) {
@@ -1783,7 +1879,7 @@ func dispatchLoop[M any](
 
 			m.mu.RLock()
 			_, exists := m.channels[channel]
-			w, wExists := m.workers[channel]
+			workers := m.workers[channel]
 			m.mu.RUnlock()
 
 			if !exists {
@@ -1791,7 +1887,10 @@ func dispatchLoop[M any](
 				continue
 			}
 
-			if wExists && w != nil {
+			// pico 渠道按 chatID 哈希投递到分片 worker，同一 chat 恒落同一分片，
+			// 因此同一会话内的消息顺序保持不变；其他渠道仅有一个 worker。
+			w := workerShardFor(workers, getChatID(msg))
+			if w != nil {
 				if !enqueue(ctx, w, msg) {
 					return
 				}
@@ -1807,6 +1906,7 @@ func (m *Manager) dispatchOutbound(ctx context.Context) {
 		ctx, m,
 		m.bus.OutboundChan(),
 		func(msg bus.OutboundMessage) string { return outboundMessageChannel(msg) },
+		outboundMessageChatID,
 		m.enqueueOutbound,
 		"Outbound dispatcher started",
 		"Outbound dispatcher stopped",
@@ -1820,6 +1920,7 @@ func (m *Manager) dispatchOutboundMedia(ctx context.Context) {
 		ctx, m,
 		m.bus.OutboundMediaChan(),
 		func(msg bus.OutboundMediaMessage) string { return outboundMediaChannel(msg) },
+		outboundMediaChatID,
 		m.enqueueOutboundMedia,
 		"Outbound media dispatcher started",
 		"Outbound media dispatcher stopped",
@@ -2095,30 +2196,7 @@ func (m *Manager) Reload(ctx context.Context, cfg *config.Config) error {
 				channelType = bc.Type
 			}
 		}
-		w := newChannelWorker(name, channel, channelType)
-		m.workers[name] = w
-		// 溢流泵使用可单独取消的子 context：Reload/Unregister 停止单个 worker 时，
-		// 必须先停泵再关闭队列，避免泵向已关闭队列写入。
-		pumpCtx, pumpCancel := context.WithCancel(dispatchCtx)
-		w.overflowCancel = pumpCancel
-		m.dispatchWG.Add(2)
-		go func() {
-			defer m.dispatchWG.Done()
-			m.runOverflowWorker(pumpCtx, name, w)
-		}()
-		go func() {
-			defer m.dispatchWG.Done()
-			m.runOverflowMediaWorker(pumpCtx, name, w)
-		}()
-		go m.runWorker(dispatchCtx, name, w)
-		go m.runMediaWorker(dispatchCtx, name, w)
-		m.publishChannelEvent(
-			runtimeevents.KindChannelLifecycleStarted,
-			name,
-			runtimeevents.Scope{Channel: name},
-			runtimeevents.SeverityInfo,
-			ChannelLifecyclePayload{Type: channelType},
-		)
+		m.workers[name] = m.startChannelWorkers(dispatchCtx, name, channel, channelType)
 		deferFuncs = append(deferFuncs, func() {
 			m.RegisterChannel(name, channel)
 		})
@@ -2165,12 +2243,8 @@ func (m *Manager) unregisterChannelIfCurrent(name string, expected Channel) {
 	if m.mux != nil {
 		m.unregisterChannelHTTPHandler(name, current)
 	}
-	if w, ok := m.workers[name]; ok && w != nil {
-		m.stopWorkerOverflowPumps(w)
-		close(w.queue)
-		<-w.done
-		close(w.mediaQueue)
-		<-w.mediaDone
+	if workers, ok := m.workers[name]; ok && len(workers) > 0 {
+		m.stopChannelWorkers(workers)
 	}
 	delete(m.workers, name)
 	delete(m.channels, name)
@@ -2182,12 +2256,8 @@ func (m *Manager) UnregisterChannel(name string) {
 	if ch, ok := m.channels[name]; ok && m.mux != nil {
 		m.unregisterChannelHTTPHandler(name, ch)
 	}
-	if w, ok := m.workers[name]; ok && w != nil {
-		m.stopWorkerOverflowPumps(w)
-		close(w.queue)
-		<-w.done
-		close(w.mediaQueue)
-		<-w.mediaDone
+	if workers, ok := m.workers[name]; ok && len(workers) > 0 {
+		m.stopChannelWorkers(workers)
 	}
 	delete(m.workers, name)
 	delete(m.channels, name)
@@ -2202,13 +2272,14 @@ func (m *Manager) SendMessage(ctx context.Context, msg bus.OutboundMessage) erro
 
 	m.mu.RLock()
 	_, exists := m.channels[channelName]
-	w, wExists := m.workers[channelName]
+	workers := m.workers[channelName]
 	m.mu.RUnlock()
 
 	if !exists {
 		return fmt.Errorf("channel %s not found", channelName)
 	}
-	if !wExists || w == nil {
+	w := workerShardFor(workers, outboundMessageChatID(msg))
+	if w == nil {
 		return fmt.Errorf("channel %s has no active worker", channelName)
 	}
 
@@ -2240,13 +2311,14 @@ func (m *Manager) SendMedia(ctx context.Context, msg bus.OutboundMediaMessage) e
 
 	m.mu.RLock()
 	_, exists := m.channels[channelName]
-	w, wExists := m.workers[channelName]
+	workers := m.workers[channelName]
 	m.mu.RUnlock()
 
 	if !exists {
 		return fmt.Errorf("channel %s not found", channelName)
 	}
-	if !wExists || w == nil {
+	w := workerShardFor(workers, outboundMediaChatID(msg))
+	if w == nil {
 		return fmt.Errorf("channel %s has no active worker", channelName)
 	}
 
@@ -2257,7 +2329,7 @@ func (m *Manager) SendMedia(ctx context.Context, msg bus.OutboundMediaMessage) e
 func (m *Manager) SendToChannel(ctx context.Context, channelName, chatID, content string) error {
 	m.mu.RLock()
 	_, exists := m.channels[channelName]
-	w, wExists := m.workers[channelName]
+	workers := m.workers[channelName]
 	m.mu.RUnlock()
 
 	if !exists {
@@ -2270,7 +2342,7 @@ func (m *Manager) SendToChannel(ctx context.Context, channelName, chatID, conten
 	}
 	msg = bus.NormalizeOutboundMessage(msg)
 
-	if wExists && w != nil {
+	if w := workerShardFor(workers, chatID); w != nil {
 		select {
 		case w.queue <- msg:
 			m.publishOutboundQueued(channelName, msg)

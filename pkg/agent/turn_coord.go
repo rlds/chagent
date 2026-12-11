@@ -25,6 +25,8 @@ func (al *AgentLoop) runTurn(ctx context.Context, ts *turnState, pipeline *Pipel
 
 	al.registerActiveTurn(ts)
 	defer al.clearActiveTurn(ts)
+	// 根回合也初始化 SubTurn 并发信号量，防止工具无界扇出并发子回合。
+	al.ensureTurnConcurrencySem(ts)
 	// T-INTERACT-01：回合结束（正常完成/中止/panic）时清理该会话遗留的
 	// 交互提问 pending，避免等待者悬挂到超时。
 	defer al.cancelQuestionsForSession(ts.sessionKey)

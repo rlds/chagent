@@ -213,7 +213,7 @@ func (m *mockStreamingChannel) ToolFeedbackMessageChatID(
 func newTestManager() *Manager {
 	return &Manager{
 		channels: make(map[string]Channel),
-		workers:  make(map[string]*channelWorker),
+		workers:  make(map[string][]*channelWorker),
 		bus:      bus.NewMessageBus(),
 	}
 }
@@ -646,7 +646,7 @@ func TestSendMedia_Success(t *testing.T) {
 		limiter: rate.NewLimiter(rate.Inf, 1),
 	}
 	m.channels["test"] = ch
-	m.workers["test"] = w
+	m.workers["test"] = []*channelWorker{w}
 
 	err := m.SendMedia(context.Background(), testOutboundMediaMessage(bus.OutboundMediaMessage{
 		Channel: "test",
@@ -673,7 +673,7 @@ func TestSendMedia_PropagatesFailure(t *testing.T) {
 		limiter: rate.NewLimiter(rate.Inf, 1),
 	}
 	m.channels["test"] = ch
-	m.workers["test"] = w
+	m.workers["test"] = []*channelWorker{w}
 
 	err := m.SendMedia(context.Background(), testOutboundMediaMessage(bus.OutboundMediaMessage{
 		Channel: "test",
@@ -700,7 +700,7 @@ func TestSendMedia_UnsupportedChannelReturnsError(t *testing.T) {
 		limiter: rate.NewLimiter(rate.Inf, 1),
 	}
 	m.channels["test"] = ch
-	m.workers["test"] = w
+	m.workers["test"] = []*channelWorker{w}
 
 	err := m.SendMedia(context.Background(), testOutboundMediaMessage(bus.OutboundMediaMessage{
 		Channel: "test",
@@ -729,7 +729,7 @@ func TestSendMedia_DeletesPlaceholderBeforeSending(t *testing.T) {
 		limiter: rate.NewLimiter(rate.Inf, 1),
 	}
 	m.channels["test"] = ch
-	m.workers["test"] = w
+	m.workers["test"] = []*channelWorker{w}
 	m.RecordPlaceholder("test", "chat1", "placeholder-1")
 
 	err := m.SendMedia(context.Background(), testOutboundMediaMessage(bus.OutboundMediaMessage{
@@ -2802,7 +2802,7 @@ func TestDispatcherExitsOnCancel(t *testing.T) {
 
 	m := &Manager{
 		channels: make(map[string]Channel),
-		workers:  make(map[string]*channelWorker),
+		workers:  make(map[string][]*channelWorker),
 		bus:      mb,
 	}
 
@@ -2831,7 +2831,7 @@ func TestDispatcherMediaExitsOnCancel(t *testing.T) {
 
 	m := &Manager{
 		channels: make(map[string]Channel),
-		workers:  make(map[string]*channelWorker),
+		workers:  make(map[string][]*channelWorker),
 		bus:      mb,
 	}
 
@@ -3027,7 +3027,7 @@ func TestBuildMediaScope_WithMessageID(t *testing.T) {
 func TestManager_PlaceholderConsumedByResponse(t *testing.T) {
 	mgr := &Manager{
 		channels:     make(map[string]Channel),
-		workers:      make(map[string]*channelWorker),
+		workers:      make(map[string][]*channelWorker),
 		placeholders: sync.Map{},
 	}
 
@@ -3038,7 +3038,7 @@ func TestManager_PlaceholderConsumedByResponse(t *testing.T) {
 	}
 	worker := newChannelWorker("mock", mockCh, "mock")
 	mgr.channels["mock"] = mockCh
-	mgr.workers["mock"] = worker
+	mgr.workers["mock"] = []*channelWorker{worker}
 
 	ctx := context.Background()
 	key := "mock:chat-1"
@@ -3100,7 +3100,7 @@ func TestSendMessage_Synchronous(t *testing.T) {
 		limiter: rate.NewLimiter(rate.Inf, 1),
 	}
 	m.channels["test"] = ch
-	m.workers["test"] = w
+	m.workers["test"] = []*channelWorker{w}
 
 	msg := testOutboundMessage(bus.OutboundMessage{
 		Channel:          "test",
@@ -3181,7 +3181,7 @@ func TestSendMessage_WithRetry(t *testing.T) {
 		limiter: rate.NewLimiter(rate.Inf, 1),
 	}
 	m.channels["test"] = ch
-	m.workers["test"] = w
+	m.workers["test"] = []*channelWorker{w}
 
 	msg := testOutboundMessage(bus.OutboundMessage{
 		Channel: "test",
@@ -3215,7 +3215,7 @@ func TestSendMessage_ContextOnlyUsesContextAddressing(t *testing.T) {
 		limiter: rate.NewLimiter(rate.Inf, 1),
 	}
 	m.channels["test"] = ch
-	m.workers["test"] = w
+	m.workers["test"] = []*channelWorker{w}
 
 	msg := testOutboundMessage(bus.OutboundMessage{
 		Context: bus.NewOutboundContext("test", "123", "msg-9"),
@@ -3258,7 +3258,7 @@ func TestSendMessage_WithSplitting(t *testing.T) {
 		limiter: rate.NewLimiter(rate.Inf, 1),
 	}
 	m.channels["test"] = ch
-	m.workers["test"] = w
+	m.workers["test"] = []*channelWorker{w}
 
 	msg := testOutboundMessage(bus.OutboundMessage{
 		Channel: "test",
@@ -3292,7 +3292,7 @@ func TestSendMedia_ContextOnlyUsesContextAddressing(t *testing.T) {
 		limiter: rate.NewLimiter(rate.Inf, 1),
 	}
 	m.channels["test"] = ch
-	m.workers["test"] = w
+	m.workers["test"] = []*channelWorker{w}
 
 	msg := testOutboundMediaMessage(bus.OutboundMediaMessage{
 		Context: bus.NewOutboundContext("test", "media-chat", ""),
@@ -3329,7 +3329,7 @@ func TestSendMessage_PreservesOrdering(t *testing.T) {
 		limiter: rate.NewLimiter(rate.Inf, 1),
 	}
 	m.channels["test"] = ch
-	m.workers["test"] = w
+	m.workers["test"] = []*channelWorker{w}
 
 	// Send two messages sequentially — they must arrive in order
 	_ = m.SendMessage(context.Background(), testOutboundMessage(bus.OutboundMessage{
@@ -3350,7 +3350,7 @@ func TestSendMessage_PreservesOrdering(t *testing.T) {
 func TestManager_SendPlaceholder(t *testing.T) {
 	mgr := &Manager{
 		channels:     make(map[string]Channel),
-		workers:      make(map[string]*channelWorker),
+		workers:      make(map[string][]*channelWorker),
 		placeholders: sync.Map{},
 	}
 

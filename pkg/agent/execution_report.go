@@ -42,19 +42,26 @@ import (
 //   - event_id 稳定且唯一（优先 session+tool_call_id 的哈希），便于 Server 幂等。
 
 const (
-	// executionReportQueueSize 是有界队列容量。队列满时丢弃并计数，绝不阻塞。
-	executionReportQueueSize = 256
+	// executionReportQueueSize 是有界队列的**总**容量（分摊到各分片）。
+	// 队列满时丢弃并计数，绝不阻塞。
+	executionReportQueueSize = 2048
+	// executionReportShards 是 execution.report 发送分片数（2~4 之间）。
+	// 按 chatID 哈希选择分片，不同会话互不阻塞，同会话保持入队顺序。
+	executionReportShards = 3
 	// executionReportSendTimeout 是单条上报的发送超时。
 	executionReportSendTimeout = 2 * time.Second
 	// executionReportDedupTTL 是 event_id 去重窗口。
 	executionReportDedupTTL = 10 * time.Minute
 	// executionReportDedupMax 是去重表上限，超过后清理过期项。
-	executionReportDedupMax = 1024
+	executionReportDedupMax = 8192
 	// executionReportDigestBytes 是结果摘要参与哈希的最大字节数。
 	executionReportDigestBytes = 8 * 1024
 	// executionReportErrorMaxRunes 是 error 字段的最大长度。
 	executionReportErrorMaxRunes = 500
 )
+
+// executionReportQueuePerShard 是每个分片的队列容量（向上取整，总容量≈常量）。
+var executionReportQueuePerShard = (executionReportQueueSize + executionReportShards - 1) / executionReportShards
 
 // execution.report 载荷字段名（线上契约，改动需同步 Server）。
 const (
@@ -112,18 +119,34 @@ type executionReportJob struct {
 	Payload map[string]any
 }
 
+// executionReportShard 是一个发送分片：独立队列 + 独立 goroutine。
+type executionReportShard struct {
+	queue chan executionReportJob
+}
+
+// executionReportDedupEntry 是 event_id 去重表的 FIFO 环记录。
+type executionReportDedupEntry struct {
+	eventID string
+	at      time.Time
+}
+
 // executionReportSink 是 execution.report 的异步发送器。
 //
 // 它由 AgentLoop 持有并在 Close 时停止。所有方法对 nil 接收者安全。
+// 发送按 chatID 哈希分片（2~4 个），单个慢/失败的会话不再阻塞其它会话。
 type executionReportSink struct {
-	al    *AgentLoop
-	queue chan executionReportJob
-	done  chan struct{}
+	al     *AgentLoop
+	shards []*executionReportShard
+	done   chan struct{}
+	wg     sync.WaitGroup
 
 	closeOnce sync.Once
 
-	dedupMu sync.Mutex
-	dedup   map[string]time.Time
+	dedupMu   sync.Mutex
+	dedup     map[string]time.Time
+	dedupRing []executionReportDedupEntry
+	dedupHead int
+	dedupNum  int
 
 	sent    atomic.Uint64
 	dropped atomic.Uint64
@@ -132,12 +155,17 @@ type executionReportSink struct {
 
 func newExecutionReportSink(al *AgentLoop) *executionReportSink {
 	sink := &executionReportSink{
-		al:    al,
-		queue: make(chan executionReportJob, executionReportQueueSize),
-		done:  make(chan struct{}),
-		dedup: make(map[string]time.Time),
+		al:     al,
+		done:   make(chan struct{}),
+		dedup:  make(map[string]time.Time),
+		shards: make([]*executionReportShard, executionReportShards),
 	}
-	go sink.run()
+	sink.wg.Add(executionReportShards)
+	for i := range sink.shards {
+		shard := &executionReportShard{queue: make(chan executionReportJob, executionReportQueuePerShard)}
+		sink.shards[i] = shard
+		go sink.runShard(shard)
+	}
 	return sink
 }
 
@@ -151,7 +179,22 @@ func (s *executionReportSink) close() {
 	})
 }
 
+// shardFor 按 chatID 哈希选择发送分片，保证同一会话内顺序稳定。
+func (s *executionReportSink) shardFor(chatID string) *executionReportShard {
+	if len(s.shards) == 1 {
+		return s.shards[0]
+	}
+	var h uint64 = 14695981039346656037
+	for i := 0; i < len(chatID); i++ {
+		h ^= uint64(chatID[i])
+		h *= 1099511628211
+	}
+	return s.shards[h%uint64(len(s.shards))]
+}
+
 // accept 在去重窗口内按 event_id 去重：同一执行重复进入时只发送一次。
+//
+// 去重表为 FIFO 环 + map：达到容量时 O(1) 摊销淘汰最旧项，热路径不再扫全表。
 func (s *executionReportSink) accept(eventID string) bool {
 	if s == nil {
 		return false
@@ -163,27 +206,53 @@ func (s *executionReportSink) accept(eventID string) bool {
 	now := time.Now()
 	s.dedupMu.Lock()
 	defer s.dedupMu.Unlock()
-	if _, exists := s.dedup[eventID]; exists {
+	if at, exists := s.dedup[eventID]; exists && now.Sub(at) <= executionReportDedupTTL {
 		return false
 	}
-	if len(s.dedup) >= executionReportDedupMax {
-		for key, at := range s.dedup {
-			if now.Sub(at) > executionReportDedupTTL {
-				delete(s.dedup, key)
-			}
-		}
-		// 仍然超限时丢弃最旧的一半，保证内存有界。
-		if len(s.dedup) >= executionReportDedupMax {
-			cutoff := now.Add(-executionReportDedupTTL / 2)
-			for key, at := range s.dedup {
-				if at.Before(cutoff) {
-					delete(s.dedup, key)
-				}
-			}
+	if s.dedupRing == nil {
+		s.dedupRing = make([]executionReportDedupEntry, executionReportDedupMax)
+	}
+	for len(s.dedup) >= executionReportDedupMax {
+		if !s.evictDedupLocked() {
+			break
 		}
 	}
 	s.dedup[eventID] = now
+	s.pushDedupLocked(eventID, now)
 	return true
+}
+
+// evictDedupLocked 从 FIFO 环头部淘汰最旧的有效 event_id。
+// 陈旧记录（条目已过期后重新登记）直接跳过，每条记录最多被处理一次。
+func (s *executionReportSink) evictDedupLocked() bool {
+	ringLen := len(s.dedupRing)
+	for s.dedupNum > 0 {
+		entry := s.dedupRing[s.dedupHead]
+		s.dedupRing[s.dedupHead] = executionReportDedupEntry{}
+		s.dedupHead = (s.dedupHead + 1) % ringLen
+		s.dedupNum--
+		if at, ok := s.dedup[entry.eventID]; ok && at.Equal(entry.at) {
+			delete(s.dedup, entry.eventID)
+			return true
+		}
+	}
+	return false
+}
+
+// pushDedupLocked 把 event_id 追加到 FIFO 环；环满时先腾出槽位再写入。
+func (s *executionReportSink) pushDedupLocked(eventID string, at time.Time) {
+	ringLen := len(s.dedupRing)
+	for s.dedupNum >= ringLen {
+		if !s.evictDedupLocked() {
+			break
+		}
+	}
+	if s.dedupNum >= ringLen {
+		return
+	}
+	tail := (s.dedupHead + s.dedupNum) % ringLen
+	s.dedupRing[tail] = executionReportDedupEntry{eventID: eventID, at: at}
+	s.dedupNum++
 }
 
 // enqueue 非阻塞入队。队列满时丢弃并记录，绝不阻塞调用方。
@@ -202,14 +271,14 @@ func (s *executionReportSink) enqueue(job executionReportJob) bool {
 		return false
 	}
 
+	shard := s.shardFor(job.ChatID)
 	select {
 	case <-s.done:
 		return false
 	default:
 	}
-
 	select {
-	case s.queue <- job:
+	case shard.queue <- job:
 		return true
 	case <-s.done:
 		return false
@@ -218,18 +287,20 @@ func (s *executionReportSink) enqueue(job executionReportJob) bool {
 		logger.WarnCF("agent", "execution.report queue full; dropping report", map[string]any{
 			"event_id": eventID,
 			"dropped":  dropped,
-			"queue":    executionReportQueueSize,
+			"queue":    executionReportQueuePerShard,
 		})
 		return false
 	}
 }
 
-func (s *executionReportSink) run() {
+// runShard 消费一个分片的队列，直到 sink 关闭。
+func (s *executionReportSink) runShard(shard *executionReportShard) {
+	defer s.wg.Done()
 	for {
 		select {
 		case <-s.done:
 			return
-		case job := <-s.queue:
+		case job := <-shard.queue:
 			s.deliver(job)
 		}
 	}

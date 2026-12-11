@@ -63,6 +63,10 @@ type AgentLoop struct {
 
 	// turnSlots 限制并发处理轮次的 worker 数量，并支持配置重载动态调整。
 	turnSlots *turnSlots
+	// activeTurns 是"真正同时执行 LLM 的回合数"预算（内部常量
+	// OptimalActiveTurns）。它与 turnSlots 取 min 生效：turnSlots 决定入口
+	// 排队并行度，activeTurns 防止外部把并行度放大到不可控的活跃 LLM 数量。
+	activeTurns *turnSlots
 
 	// notifyMu/notifyQueue 保护并持有 T-FLOW-01 的有界 system 通知队列。
 	// 通知由独立的后台 worker 消费，Run 主循环只做入队/分发，绝不等待回合执行。
@@ -279,7 +283,9 @@ func (al *AgentLoop) Run(ctx context.Context) error {
 			// 该 goroutine 会在信号量上阻塞。
 			go func(m bus.InboundMessage, ph *turnState) {
 				var releaseSession bool
-				// 获取信号量槽位（容量满时阻塞）
+				// 先获取入口并行槽位（会话并行度），再获取活跃 LLM 预算。
+				// 全进程统一按"turnSlots → activeTurns"顺序加锁、按相反顺序释放，
+				// 因此不会与其它 worker 形成循环等待（无死锁）。
 				releaseSlot, acquired := al.turnSlots.acquire(ctx)
 				if !acquired {
 					// 等待槽位期间上下文被取消——清理
@@ -287,6 +293,14 @@ func (al *AgentLoop) Run(ctx context.Context) error {
 					al.releaseSessionTurnState(sessionKey, nil)
 					return
 				}
+				defer releaseSlot() // 释放入口槽位（LIFO：活跃预算先释放）
+
+				releaseActive, activeAcquired := al.activeTurns.acquire(ctx)
+				if !activeAcquired {
+					al.releaseSessionTurnState(sessionKey, nil)
+					return
+				}
+				defer releaseActive()
 
 				// 兜底清理：如果占位符从未被真正的 turnState 替换
 				// （例如在 runTurn 之前出错），就在此删除它。当 runTurn 正常完成时，
@@ -324,8 +338,6 @@ func (al *AgentLoop) Run(ctx context.Context) error {
 							})
 					}
 				}()
-				defer releaseSlot() // 释放槽位
-
 				if al.channelManager != nil {
 					defer al.channelManager.InvokeTypingStop(m.Channel, m.ChatID)
 				}
@@ -530,7 +542,8 @@ func (al *AgentLoop) ReloadProviderAndConfig(
 	al.mu.Unlock()
 
 	// 配置重载可能改变并发轮次上限；动态替换槽位容量（在途轮次继续完成）。
-	al.turnSlots.SetLimit(cfg.Agents.Defaults.MaxParallelTurns)
+	// 规则与启动一致：只放宽不收紧（显式 1 除外）。
+	al.turnSlots.SetLimit(effectiveParallelTurns(cfg.Agents.Defaults.MaxParallelTurns))
 
 	// T-FLOW-02：配置重载可能切换 workspace；按新 registry 重建维护调度器
 	// （旧调度器停止并等待退出）。未启动的调度器没有 goroutine，重建成本为 0。
