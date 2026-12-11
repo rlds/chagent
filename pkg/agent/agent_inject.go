@@ -6,6 +6,7 @@ import (
 	"github.com/rlds/chagent/pkg/channels"
 	"github.com/rlds/chagent/pkg/config"
 	"github.com/rlds/chagent/pkg/media"
+	"github.com/rlds/chagent/pkg/providers"
 	"github.com/rlds/chagent/pkg/tools"
 )
 
@@ -23,15 +24,32 @@ func (al *AgentLoop) SetChannelManager(cm *channels.Manager) {
 }
 
 func (al *AgentLoop) GetRegistry() *AgentRegistry {
+	if al == nil {
+		return nil
+	}
 	al.mu.RLock()
 	defer al.mu.RUnlock()
 	return al.registry
 }
 
 func (al *AgentLoop) GetConfig() *config.Config {
+	if al == nil {
+		return nil
+	}
 	al.mu.RLock()
 	defer al.mu.RUnlock()
 	return al.cfg
+}
+
+// currentFallback 返回当前的回退链（线程安全）。热重载会在 al.mu 写锁下
+// 替换 fallback，所有读取都必须经过本方法，避免与替换产生 data race。
+func (al *AgentLoop) currentFallback() *providers.FallbackChain {
+	if al == nil {
+		return nil
+	}
+	al.mu.RLock()
+	defer al.mu.RUnlock()
+	return al.fallback
 }
 
 func (al *AgentLoop) SetMediaStore(s media.MediaStore) {
@@ -73,7 +91,7 @@ func (al *AgentLoop) GetStartupInfo() map[string]any {
 		return info
 	}
 
-	// 工具信息
+	// 工具信息（只保留数量与名称，不标注来源）
 	toolsList := agent.Tools.List()
 	info["tools"] = map[string]any{
 		"count": len(toolsList),

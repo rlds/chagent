@@ -13,7 +13,7 @@ import (
 
 func decodeJSONWithDiagnostics(data []byte, target any, label string) error {
 	// v2 配置以向后兼容为先：未知字段直接忽略，避免旧版本写出的
-	// 遗留字段（例如已迁移到 Server 的 tools.cron）阻止 Agent 启动。
+	// 遗留字段（例如已迁移到 Server 的调度配置）阻止 Agent 启动。
 	// JSON 语法错误与已知字段的类型错误仍然严格报错。
 	if err := json.Unmarshal(data, target); err != nil {
 		return wrapJSONError(data, err, label)

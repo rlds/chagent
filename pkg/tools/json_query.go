@@ -7,8 +7,10 @@ import (
 	"fmt"
 	"os"
 	"regexp"
+	"sort"
 	"strconv"
 	"strings"
+	"unicode/utf8"
 
 	fstools "github.com/rlds/chagent/pkg/tools/fs"
 )
@@ -18,14 +20,19 @@ const (
 	jsonQueryDefaultLimit = 50
 	jsonQueryMaxLimit     = 500
 	jsonQueryMaxBytes     = 16 * 1024 * 1024
+	// jsonQueryMaxOutputBytes 限制单次查询返回给模型的序列化结果。
+	// 硬边界工具自身兜底，避免一次查询物化出过大的输出；
+	// 模型可见的 4k token 上限仍由 ToolRegistry 的统一限长层兜底。
+	jsonQueryMaxOutputBytes = 64 * 1024
 )
 
 // JSONQueryTool 对文件中的 JSON 做只读结构化查询，避免 Agent 为读取
 // MCP/工具生成的 JSON 结果而反复编写 Python 解析脚本。
 type JSONQueryTool struct {
-	workspace  string
-	restrict   bool
-	allowPaths []*regexp.Regexp
+	workspace      string
+	restrict       bool
+	allowPaths     []*regexp.Regexp
+	maxOutputBytes int
 }
 
 func NewJSONQueryTool(workspace string, restrict bool, allowPaths ...[]*regexp.Regexp) *JSONQueryTool {
@@ -33,13 +40,29 @@ func NewJSONQueryTool(workspace string, restrict bool, allowPaths ...[]*regexp.R
 	if len(allowPaths) > 0 {
 		patterns = allowPaths[0]
 	}
-	return &JSONQueryTool{workspace: workspace, restrict: restrict, allowPaths: patterns}
+	return &JSONQueryTool{
+		workspace:      workspace,
+		restrict:       restrict,
+		allowPaths:     patterns,
+		maxOutputBytes: jsonQueryMaxOutputBytes,
+	}
+}
+
+// SetMaxOutputBytes 覆盖单次查询输出的字节上限（<=0 时忽略，保留默认值）。
+// 供配置接线使用；不改变查询参数语义。
+func (t *JSONQueryTool) SetMaxOutputBytes(limit int) {
+	if limit > 0 {
+		t.maxOutputBytes = limit
+	}
 }
 
 func (t *JSONQueryTool) Name() string { return jsonQueryToolName }
 
+// ConcurrencySafe 声明该工具只读，可与其他只读工具并行执行。
+func (t *JSONQueryTool) ConcurrencySafe() bool { return true }
+
 func (t *JSONQueryTool) Description() string {
-	return "读取 JSON 文件并按路径查询结构化结果，优先用于 .json、.artifacts/mcp/*.txt 和 MCP/工具返回的 JSON。支持 `a.b`、`a[0]`、`a[*].b`，可跳过前置非 JSON 文本；不要为简单的 JSON 提取编写 Python/jq 脚本。"
+	return "读取 JSON 文件并按路径查询结构化结果（.json、.artifacts/mcp/*.txt、工具返回 JSON）。支持 a.b、a[0]、a[*].b，可跳过前置非 JSON 文本；简单提取不要写 Python/jq。"
 }
 
 func (t *JSONQueryTool) Parameters() map[string]any {
@@ -48,15 +71,15 @@ func (t *JSONQueryTool) Parameters() map[string]any {
 		"properties": map[string]any{
 			"path": map[string]any{
 				"type":        "string",
-				"description": "JSON 文件路径（工作区相对路径或允许的绝对路径）；支持 MCP artifact 带前置日志文本的文件。",
+				"description": "JSON 文件路径（相对/允许的绝对路径；支持带前置日志的 MCP artifact）。",
 			},
 			"query": map[string]any{
 				"type":        "string",
-				"description": "可选查询路径，例如 `nodes`、`nodes[0]`、`clusters[*].name`；`$` 可省略；为空返回整个 JSON。字段不存在时先查整体结构，不要直接改用 Python。",
+				"description": "查询路径（如 nodes、nodes[0]、clusters[*].name；$ 可省；空=整个 JSON）。",
 			},
 			"limit": map[string]any{
 				"type":        "integer",
-				"description": "数组结果最多返回多少项，默认 50，最大 500。",
+				"description": "数组结果上限（默认 50，最大 500）。",
 				"default":     jsonQueryDefaultLimit,
 			},
 		},
@@ -90,7 +113,9 @@ func (t *JSONQueryTool) Execute(_ context.Context, args map[string]any) *ToolRes
 	}
 	data, err := os.ReadFile(resolved)
 	if err != nil {
-		return ErrorResult(fmt.Sprintf("读取 JSON 文件失败：%v", err))
+		// 模型可见错误只展示调用方给出的相对路径，避免泄露工作区绝对路径。
+		detail := strings.ReplaceAll(err.Error(), resolved, path)
+		return ErrorResult(fmt.Sprintf("读取 JSON 文件失败：%s", detail))
 	}
 	if len(data) > jsonQueryMaxBytes {
 		return ErrorResult(fmt.Sprintf("JSON 文件过大：%d bytes，上限 %d bytes", len(data), jsonQueryMaxBytes))
@@ -118,7 +143,27 @@ func (t *JSONQueryTool) Execute(_ context.Context, args map[string]any) *ToolRes
 	if err != nil {
 		return ErrorResult(fmt.Sprintf("序列化查询结果失败：%v", err))
 	}
-	return SilentResult(string(out))
+	return SilentResult(truncateJSONQueryOutput(out, t.maxOutputBytes))
+}
+
+// truncateJSONQueryOutput 在输出超过字节上限时按 rune 边界截断并追加提示。
+// 提示引导模型改用更窄的 query/limit，而不是直接改用 Python/jq。
+func truncateJSONQueryOutput(out []byte, maxBytes int) string {
+	if maxBytes <= 0 {
+		maxBytes = jsonQueryMaxOutputBytes
+	}
+	if len(out) <= maxBytes {
+		return string(out)
+	}
+	cut := maxBytes
+	for cut > 0 && !utf8.RuneStart(out[cut]) {
+		cut--
+	}
+	marker := fmt.Sprintf(
+		"\n…[json_query 输出已截断：原始 %d 字节，上限 %d 字节；请使用 query/limit 缩小范围，或用 read_file 分段读取]…",
+		len(out), maxBytes,
+	)
+	return string(out[:cut]) + marker
 }
 
 // decodeFirstJSONValue 跳过前置日志文本，找到第一个可解析的 JSON 值。
@@ -171,18 +216,18 @@ func evalJSONParts(value any, parts []string) (any, error) {
 	if name != "" {
 		obj, ok := value.(map[string]any)
 		if !ok {
-			return nil, fmt.Errorf("查询 %q 失败：当前值不是对象", name)
+			return nil, fmt.Errorf("查询 %q 失败：当前值不是对象（实际类型 %T）%s", name, value, jsonValueKeysHint(value))
 		}
 		value, ok = obj[name]
 		if !ok {
-			return nil, fmt.Errorf("查询 %q 失败：字段不存在", name)
+			return nil, fmt.Errorf("查询 %q 失败：字段不存在；可用字段: %s", name, jsonObjectKeys(obj))
 		}
 	}
 
 	for _, bracket := range brackets {
 		arr, ok := value.([]any)
 		if !ok {
-			return nil, fmt.Errorf("查询 %q 失败：当前值不是数组", part)
+			return nil, fmt.Errorf("查询 %q 失败：当前值不是数组（实际类型 %T）%s", part, value, jsonValueKeysHint(value))
 		}
 		if bracket == "*" {
 			out := make([]any, 0, len(arr))
@@ -197,11 +242,40 @@ func evalJSONParts(value any, parts []string) (any, error) {
 		}
 		idx, err := strconv.Atoi(bracket)
 		if err != nil || idx < 0 || idx >= len(arr) {
-			return nil, fmt.Errorf("查询 %q 失败：数组索引 %q 越界", part, bracket)
+			return nil, fmt.Errorf("查询 %q 失败：数组索引 %q 越界（数组长度 %d）", part, bracket, len(arr))
 		}
 		value = arr[idx]
 	}
 	return evalJSONParts(value, parts[1:])
+}
+
+// jsonObjectKeys 返回可用于下一步查询的对象字段摘要。
+func jsonObjectKeys(obj map[string]any) string {
+	if len(obj) == 0 {
+		return "(空对象)"
+	}
+	keys := make([]string, 0, len(obj))
+	for key := range obj {
+		keys = append(keys, key)
+	}
+	sort.Strings(keys)
+	const maxKeys = 20
+	if len(keys) > maxKeys {
+		keys = append(keys[:maxKeys], "…")
+	}
+	return strings.Join(keys, ", ")
+}
+
+// jsonValueKeysHint 在类型不符时给出对象字段或数组长度提示。
+func jsonValueKeysHint(value any) string {
+	switch typed := value.(type) {
+	case map[string]any:
+		return "；可用字段: " + jsonObjectKeys(typed)
+	case []any:
+		return fmt.Sprintf("；数组长度: %d", len(typed))
+	default:
+		return ""
+	}
 }
 
 func parseJSONPart(part string) (string, []string, error) {

@@ -284,7 +284,7 @@ func TestBatchErrorIsolation(t *testing.T) {
 func TestBatchAllSafeParallel(t *testing.T) {
 	items := []toolBatchItem{
 		{Index: 0, Tool: "read_file"},
-		{Index: 1, Tool: "list_dir"},
+		{Index: 1, Tool: "glob"},
 		{Index: 2, Tool: "web_search"},
 	}
 	const wantConcurrent = 3
@@ -832,3 +832,118 @@ func TestBatchFallsBackSequentialWhenHooks(t *testing.T) {
 
 // batchNoopHook 是惰性 hook 注册，用于让 hook 管理器报告存在活动 hook 集合。
 type batchNoopHook struct{}
+
+// TestBatchMixedExclusiveMatchesSerialOrder 覆盖 T-CONC-04 的混合批语义：
+// 安全调用（read_file/grep/glob）组成并行组，exec 作为独占屏障单独运行；
+// 无论完成顺序如何，结果都必须与串行执行逐项等价，且按模型顺序返回。
+func TestBatchMixedExclusiveMatchesSerialOrder(t *testing.T) {
+	items := []toolBatchItem{
+		{Index: 0, Tool: "read_file", Args: map[string]any{"path": "a"}},
+		{Index: 1, Tool: "grep", Args: map[string]any{"pattern": "b"}},
+		{Index: 2, Tool: "exec", Args: map[string]any{"command": "c"}},
+		{Index: 3, Tool: "read_file", Args: map[string]any{"path": "d"}},
+		{Index: 4, Tool: "glob", Args: map[string]any{"pattern": "e"}},
+	}
+	isSafe := func(tool string) bool { return tool != "exec" }
+
+	var mu sync.Mutex
+	events := make([]string, 0, len(items)*2)
+	record := func(event string) {
+		mu.Lock()
+		events = append(events, event)
+		mu.Unlock()
+	}
+	eventIndex := func(event string) int {
+		mu.Lock()
+		defer mu.Unlock()
+		for i, candidate := range events {
+			if candidate == event {
+				return i
+			}
+		}
+		return -1
+	}
+
+	var activeSafe, activeExclusive, maxSafe atomic.Int64
+	var overlap atomic.Bool
+
+	execFn := func(_ context.Context, index int, tool string, args map[string]any) (*tools.ToolResult, error) {
+		record(fmt.Sprintf("start:%s:%d", tool, index))
+		if tool == "exec" {
+			if activeSafe.Load() > 0 {
+				overlap.Store(true)
+			}
+			activeExclusive.Add(1)
+			time.Sleep(20 * time.Millisecond)
+			activeExclusive.Add(-1)
+		} else {
+			if activeExclusive.Load() > 0 {
+				overlap.Store(true)
+			}
+			current := activeSafe.Add(1)
+			for {
+				seen := maxSafe.Load()
+				if current <= seen || maxSafe.CompareAndSwap(seen, current) {
+					break
+				}
+			}
+			// 让靠前的安全调用更晚完成：完成顺序不得影响结果顺序。
+			time.Sleep(time.Duration(len(items)-index) * 3 * time.Millisecond)
+			activeSafe.Add(-1)
+		}
+		record(fmt.Sprintf("end:%s:%d", tool, index))
+		return tools.SilentResult(fmt.Sprintf("%s-%v", tool, args)), nil
+	}
+
+	outcomes := runToolBatch(context.Background(), items, execFn, 4, nil, isSafe)
+	if len(outcomes) != len(items) {
+		t.Fatalf("len(outcomes) = %d, want %d", len(outcomes), len(items))
+	}
+	if overlap.Load() {
+		t.Fatal("exclusive exec overlapped with a parallel-safe call (barrier violated)")
+	}
+	if got := maxSafe.Load(); got < 2 {
+		t.Fatalf("max concurrent safe calls = %d, want >= 2 (safe group not parallel)", got)
+	}
+	if got := activeExclusive.Load(); got != 0 {
+		t.Fatalf("exclusive call still running after batch returned: %d", got)
+	}
+
+	// 与串行执行逐项等价（按模型下标）。
+	for i, item := range items {
+		if outcomes[i].Index != item.Index {
+			t.Fatalf("outcomes[%d].Index = %d, want %d", i, outcomes[i].Index, item.Index)
+		}
+		if outcomes[i].Skipped {
+			t.Fatalf("outcomes[%d] unexpectedly skipped", i)
+		}
+		if outcomes[i].Result == nil {
+			t.Fatalf("outcomes[%d].Result is nil", i)
+		}
+		want := fmt.Sprintf("%s-%v", item.Tool, item.Args)
+		if outcomes[i].Result.ForLLM != want {
+			t.Fatalf("outcomes[%d] = %q, want serial-equivalent %q (model order broken)",
+				i, outcomes[i].Result.ForLLM, want)
+		}
+	}
+
+	// 顺序断言：exec 屏障之前的安全组全部结束后 exec 才启动；
+	// exec 结束之后，后续安全组才启动。
+	execStart := eventIndex("start:exec:2")
+	execEnd := eventIndex("end:exec:2")
+	if execStart < 0 || execEnd < 0 {
+		t.Fatalf("exec start/end events missing: %v", events)
+	}
+	for _, index := range []int{0, 1} {
+		end := eventIndex(fmt.Sprintf("end:%s:%d", items[index].Tool, index))
+		if end < 0 || end > execStart {
+			t.Fatalf("safe call %d did not finish before exec barrier started: events=%v", index, events)
+		}
+	}
+	for _, index := range []int{3, 4} {
+		start := eventIndex(fmt.Sprintf("start:%s:%d", items[index].Tool, index))
+		if start < 0 || start < execEnd {
+			t.Fatalf("safe call %d started before exclusive barrier finished: events=%v", index, events)
+		}
+	}
+}

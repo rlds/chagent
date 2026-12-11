@@ -26,7 +26,17 @@ type ToolRegistry struct {
 	version    atomic.Uint64 // 在 Register/RegisterHidden 时自增，用于缓存失效
 	mediaStore media.MediaStore
 	allowlist  map[string]struct{}
+	// resultLimiter 在 normalizeToolResult 之后统一限制所有工具结果的
+	// 模型可见体积（含 MCP/未知工具）。默认 4000 token，可通过
+	// SetResultLimits 配置，并通过 SetResultSpillWriter 注入 spill 存储。
+	resultLimiter *ToolResultLimiter
+	// executeTimeout 是单次工具执行的默认超时；<=0 表示不额外限制。
+	// 工具自身的更短超时（如 exec 的 timeout 参数）仍然生效。
+	executeTimeout time.Duration
 }
+
+// DefaultExecuteTimeout 是单次工具执行的默认超时上限。
+const DefaultExecuteTimeout = 300 * time.Second
 
 type mediaStoreAware interface {
 	SetMediaStore(store media.MediaStore)
@@ -34,8 +44,55 @@ type mediaStoreAware interface {
 
 func NewToolRegistry() *ToolRegistry {
 	return &ToolRegistry{
-		tools: make(map[string]*ToolEntry),
+		tools:          make(map[string]*ToolEntry),
+		resultLimiter:  NewToolResultLimiter(DefaultResultLimits()),
+		executeTimeout: DefaultExecuteTimeout,
 	}
+}
+
+// SetResultLimits 替换工具结果限长策略（默认 4000 token/结果）。
+// 配置接线（tools.result_limits.max_tokens 等）由 Lead 负责调用。
+func (r *ToolRegistry) SetResultLimits(limits ResultLimits) {
+	if r.resultLimiter == nil {
+		r.resultLimiter = NewToolResultLimiter(limits)
+		return
+	}
+	r.resultLimiter.SetLimits(limits)
+}
+
+// SetResultSpillWriter 注入 spill 写入器（例如 agent.SpillStore.Save）。
+// 注入后超限结果的完整内容会被落盘，模型可见结果会带可读定位符；
+// 传 nil 表示禁用 spill，限长层降级为 head+tail 截断。
+func (r *ToolRegistry) SetResultSpillWriter(writer SpillWriter) {
+	if r.resultLimiter == nil {
+		r.resultLimiter = NewToolResultLimiter(DefaultResultLimits())
+	}
+	r.resultLimiter.SetSpillWriter(writer)
+}
+
+// ResultLimits 返回当前结果限长策略的深拷贝。
+func (r *ToolRegistry) ResultLimits() ResultLimits {
+	if r.resultLimiter == nil {
+		return DefaultResultLimits()
+	}
+	return r.resultLimiter.Limits()
+}
+
+// SetExecuteTimeout 设置单次工具执行的默认超时；<=0 表示不额外限制。
+func (r *ToolRegistry) SetExecuteTimeout(timeout time.Duration) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if timeout < 0 {
+		timeout = 0
+	}
+	r.executeTimeout = timeout
+}
+
+// ExecuteTimeout 返回当前默认的工具执行超时。
+func (r *ToolRegistry) ExecuteTimeout() time.Duration {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	return r.executeTimeout
 }
 
 // SetAllowlist 把工具注册限制在给定的运行时工具名内。
@@ -204,7 +261,7 @@ func (r *ToolRegistry) HasRegistered(name string) bool {
 }
 
 // HiddenToolSnapshot 保存隐藏工具的一致快照以及拍摄快照时的
-// 注册表版本。供 BM25SearchTool 缓存使用。
+// 注册表版本。供 tool_search 的 BM25 缓存使用。
 type HiddenToolSnapshot struct {
 	Docs    []HiddenToolDoc
 	Version uint64
@@ -281,8 +338,13 @@ func (r *ToolRegistry) ExecuteWithContext(
 		).WithError(fmt.Errorf("tool not found"))
 	}
 
-	// 依据工具声明的 schema 校验参数。
-	if err := validateToolArgs(tool.Parameters(), args); err != nil {
+	// 依据工具声明的 schema 校验参数。MCP/第三方工具声明
+	// AdditionalPropertiesAllowed 后采用 JSON Schema 的宽松默认语义。
+	validateOpts := validateOptions{}
+	if lenient, ok := tool.(AdditionalPropertiesAllowed); ok && lenient.AdditionalPropertiesAllowed() {
+		validateOpts.allowAdditionalByDefault = true
+	}
+	if err := validateToolArgsWithOptions(tool.Parameters(), args, validateOpts); err != nil {
 		logger.WarnCF("tool", "Tool argument validation failed",
 			map[string]any{"tool": name, "error": err.Error()})
 		return ErrorResult(fmt.Sprintf("工具 %q 的参数无效：%s", name, err)).
@@ -292,6 +354,17 @@ func (r *ToolRegistry) ExecuteWithContext(
 	// 把 channel/chatID 注入 ctx，使工具可通过 ToolChannel(ctx)/ToolChatID(ctx) 读取。
 	// 总是注入——具体需要什么由工具自行校验。
 	ctx = WithToolContext(ctx, channel, chatID)
+
+	// 默认单次执行超时（工具自身的更短超时仍然生效；<=0 表示不额外限制）。
+	executeTimeout := r.ExecuteTimeout()
+	var execCtx context.Context
+	var cancelExec context.CancelFunc
+	if executeTimeout > 0 {
+		execCtx, cancelExec = context.WithTimeout(ctx, executeTimeout)
+		defer cancelExec()
+	} else {
+		execCtx = ctx
+	}
 
 	// 若工具实现了 AsyncExecutor 且提供了回调，则走 ExecuteAsync 分支。
 	// 回调是调用参数，而不是工具实例上的可变状态。
@@ -324,11 +397,25 @@ func (r *ToolRegistry) ExecuteWithContext(
 				map[string]any{
 					"tool": name,
 				})
-			result = asyncExec.ExecuteAsync(ctx, args, asyncCallback)
+			result = asyncExec.ExecuteAsync(execCtx, args, asyncCallback)
 		} else {
-			result = tool.Execute(ctx, args)
+			result = tool.Execute(execCtx, args)
 		}
 	}()
+
+	if executeTimeout > 0 && execCtx.Err() == context.DeadlineExceeded {
+		detail := ""
+		if result != nil {
+			detail = strings.TrimSpace(result.ForLLM)
+		}
+		msg := fmt.Sprintf("工具 %q 执行超时（%s）", name, executeTimeout)
+		if detail != "" && !strings.Contains(detail, "超时") {
+			msg += "：" + detail
+		}
+		result = ErrorResult(msg).WithError(context.DeadlineExceeded)
+		logger.WarnCF("tool", "Tool execution timed out",
+			map[string]any{"tool": name, "timeout": executeTimeout.String()})
+	}
 
 	// 处理 nil 结果（正常情况下不会发生，属于防御性处理）
 	if result == nil {
@@ -341,6 +428,12 @@ func (r *ToolRegistry) ExecuteWithContext(
 	}
 
 	result = normalizeToolResult(result, name, r.mediaStore, channel, chatID)
+
+	// 统一限制模型可见体积：所有工具（含 MCP/未知工具）在离开注册表前
+	// 都经过同一限长层。只改写 ForLLM 文本，保持结构/错误语义不变。
+	if r.resultLimiter != nil {
+		result = r.resultLimiter.LimitResult(result, tool, name, ToolSessionKey(ctx))
+	}
 
 	duration := time.Since(start)
 
@@ -474,15 +567,23 @@ func (r *ToolRegistry) List() []string {
 
 // Clone 创建注册表的独立副本，包含相同的工具条目（对每个 ToolEntry
 // 做浅拷贝）。它用于把父 agent 的工具快照交给子 agent，同时不共享同一个
-// 注册表——在克隆之后于父 agent 上注册的工具（例如 spawn、spawn_status）
+// 注册表——在克隆之后于父 agent 上注册的工具（例如动态 MCP 工具）
 // 对克隆副本不可见，从而避免子 agent 的递归创建。
 // 克隆中的版本计数器会重置为 0，因为它是一个新的独立注册表。
 func (r *ToolRegistry) Clone() *ToolRegistry {
 	r.mu.RLock()
 	defer r.mu.RUnlock()
 	clone := &ToolRegistry{
-		tools:      make(map[string]*ToolEntry, len(r.tools)),
-		mediaStore: r.mediaStore,
+		tools:          make(map[string]*ToolEntry, len(r.tools)),
+		mediaStore:     r.mediaStore,
+		executeTimeout: r.executeTimeout,
+	}
+	// 子代理继承父级的结果限长策略（含 spill writer），但使用独立配置，
+	// 父级之后调整上限不会影响已派生的子代理。
+	if r.resultLimiter != nil {
+		clone.resultLimiter = NewToolResultLimiter(r.resultLimiter.Limits())
+	} else {
+		clone.resultLimiter = NewToolResultLimiter(DefaultResultLimits())
 	}
 	if r.allowlist != nil {
 		clone.allowlist = make(map[string]struct{}, len(r.allowlist))

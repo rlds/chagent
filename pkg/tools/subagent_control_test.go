@@ -21,26 +21,33 @@ func (b *blockingSpawner) SpawnSubTurn(ctx context.Context, _ SubTurnConfig) (*T
 	return nil, ctx.Err()
 }
 
-// TestSpawnTool_TracksTaskAndIsInterruptible verifies that the spawn tool
-// registers its background task with the shared SubagentManager so the DSH
-// control plane can list/wait/interrupt it, and that interrupt actually
-// cancels the execution context.
-func TestSpawnTool_TracksTaskAndIsInterruptible(t *testing.T) {
+// TestSubagentToolAsync_TracksTaskAndIsInterruptible verifies that the unified
+// subagent tool in async mode registers its background task with the shared
+// SubagentManager so the control plane can list/wait/interrupt it, and that
+// interrupt actually cancels the execution context.
+func TestSubagentToolAsync_TracksTaskAndIsInterruptible(t *testing.T) {
 	mgr := NewSubagentManager(&MockLLMProvider{}, "test-model", t.TempDir())
-	spawnTool := NewSpawnTool(mgr)
+	subagentTool := NewSubagentTool(mgr)
 	spawner := &blockingSpawner{started: make(chan struct{})}
-	spawnTool.SetSpawner(spawner)
+	subagentTool.SetSpawner(spawner)
 
 	ctx := WithToolContext(context.Background(), "pico", "chat-a")
-	result := spawnTool.Execute(ctx, map[string]any{"task": "long job", "label": "long"})
+	result := subagentTool.Execute(ctx, map[string]any{
+		"task":  "long job",
+		"label": "long",
+		"async": true,
+	})
 	if result == nil || result.IsError {
-		t.Fatalf("spawn should be accepted, got %+v", result)
+		t.Fatalf("async subagent should be accepted, got %+v", result)
+	}
+	if !result.Async {
+		t.Fatal("async subagent should return an Async result")
 	}
 
 	select {
 	case <-spawner.started:
 	case <-time.After(2 * time.Second):
-		t.Fatal("spawn goroutine did not start")
+		t.Fatal("async subagent goroutine did not start")
 	}
 
 	// Locate the tracked task (subagent-1 for a fresh manager).
@@ -180,4 +187,30 @@ func TestSubagentManager_LegacySpawnIsInterruptible(t *testing.T) {
 	}
 	task, _ := mgr.GetTaskCopy(tasks[0].ID)
 	t.Fatalf("legacy task status = %q, want canceled", task.Status)
+}
+
+// TestSubagentManager_TrackSpawnDetachesParentCancel 验证异步任务上下文
+// 不随父回合结束而取消，但 CancelTask 能显式取消（用于 interrupt_agent）。
+func TestSubagentManager_TrackSpawnDetachesParentCancel(t *testing.T) {
+	mgr := NewSubagentManager(&MockLLMProvider{}, "test-model", t.TempDir())
+	parent, cancelParent := context.WithCancel(context.Background())
+	handle, err := mgr.TrackSpawn(parent, "task", "", "", "pico", "chat-a")
+	if err != nil {
+		t.Fatalf("TrackSpawn: %v", err)
+	}
+	cancelParent()
+	select {
+	case <-handle.Ctx.Done():
+		t.Fatal("async task context must not be canceled by parent turn end")
+	case <-time.After(50 * time.Millisecond):
+	}
+
+	if _, err := mgr.CancelTask(handle.ID); err != nil {
+		t.Fatalf("CancelTask: %v", err)
+	}
+	select {
+	case <-handle.Ctx.Done():
+	case <-time.After(time.Second):
+		t.Fatal("CancelTask must cancel async task context")
+	}
 }

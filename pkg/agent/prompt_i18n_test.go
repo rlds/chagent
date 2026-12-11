@@ -8,6 +8,8 @@ import (
 	"unicode"
 
 	"github.com/rlds/chagent/pkg/config"
+	"github.com/rlds/chagent/pkg/providers"
+	"github.com/rlds/chagent/pkg/providers/protocoltypes"
 )
 
 // containsHan reports whether s contains at least one Han (CJK) character.
@@ -92,7 +94,6 @@ func TestModelVisiblePromptsAreChinese(t *testing.T) {
 		"## 当前发送者",
 		"当前发送者：测试用户（ID：discord:123）",
 		"# 激活的技能",
-		"# 记忆",
 		"# 多消息输出",
 		"CONTEXT_SUMMARY: 早期对话摘要",
 	)
@@ -123,18 +124,39 @@ func TestModelVisiblePromptsAreChinese(t *testing.T) {
 		strings.Contains(systemPrompt, "演示技能") {
 		t.Fatalf("default context mode must not render the skill catalog into the system prompt:\n%s", systemPrompt)
 	}
-
-	catalog := cb.CollectContextMessages(context.Background(), PromptBuildRequest{})
-	if len(catalog) != 1 {
-		t.Fatalf("expected one skill catalog context message, got %#v", catalog)
+	// T-MEM-04：记忆索引+今日日记也在持久上下文消息中，不在静态前缀里。
+	if strings.Contains(systemPrompt, "# 记忆\n") || strings.Contains(systemPrompt, "用户喜欢 Go") {
+		t.Fatalf("memory index must not be rendered into the static system prompt:\n%s", systemPrompt)
 	}
-	assertPromptContains(t, catalog[0].Content,
+
+	contextMessages := cb.CollectContextMessages(context.Background(), PromptBuildRequest{})
+	if len(contextMessages) != 2 {
+		t.Fatalf("expected memory + skill catalog context messages, got %#v", contextMessages)
+	}
+	var memoryMessage, catalogMessage *providers.Message
+	for i := range contextMessages {
+		switch contextMessages[i].Context.Kind {
+		case protocoltypes.ContextKindMemory:
+			memoryMessage = &contextMessages[i]
+		case protocoltypes.ContextKindSkillCatalog:
+			catalogMessage = &contextMessages[i]
+		}
+	}
+	if memoryMessage == nil || catalogMessage == nil {
+		t.Fatalf("missing memory or catalog context message: %#v", contextMessages)
+	}
+	assertPromptContains(t, memoryMessage.Content,
+		"# 记忆",
+		"## 长期记忆索引",
+		"用户喜欢 Go",
+	)
+	assertPromptContains(t, catalogMessage.Content,
 		"技能是可复用的任务专用指令集",
 		"`demo-skill`",
 		"演示技能",
 		"`skill` 工具",
 	)
-	assertPromptExcludes(t, catalog[0].Content,
+	assertPromptExcludes(t, catalogMessage.Content,
 		"The following skills extend your capabilities",
 		"To use one, read its SKILL.md",
 	)
@@ -156,7 +178,7 @@ func TestModelVisibleContributorPromptsAreChinese(t *testing.T) {
 	t.Setenv("CHAGENT_BUILTIN_SKILLS", t.TempDir())
 
 	cb := NewContextBuilder(t.TempDir()).
-		WithToolDiscovery(true, true).
+		WithToolDiscovery(true).
 		WithAgentDiscovery("main", func(string) []AgentDescriptor {
 			return []AgentDescriptor{{
 				ID:          "helper",

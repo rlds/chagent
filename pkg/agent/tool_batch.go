@@ -53,7 +53,7 @@ type execToolBatchFn func(
 	args map[string]any,
 ) (*tools.ToolResult, error)
 
-// runToolBatch 按 DSH 批次语义调度工具调用：
+// runToolBatch 按批次语义调度工具调用：
 //
 //   - 连续的并行安全调用（见 isSafe）通过最多 maxParallel 个 goroutine 的滚动并发池派发。
 //   - 非并行安全调用独占运行并充当屏障：它只会在批次中此前所有调用结束后开始，且后续并行组只在它结束后开始。

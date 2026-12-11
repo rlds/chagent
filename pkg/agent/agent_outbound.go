@@ -13,7 +13,6 @@ import (
 	"github.com/rlds/chagent/pkg/bus"
 	"github.com/rlds/chagent/pkg/logger"
 	"github.com/rlds/chagent/pkg/providers"
-	"github.com/rlds/chagent/pkg/tools"
 	"github.com/rlds/chagent/pkg/utils"
 )
 
@@ -44,35 +43,6 @@ func (al *AgentLoop) publishResponseOrError(
 
 func (al *AgentLoop) PublishResponseIfNeeded(ctx context.Context, channel, chatID, sessionKey, response string, modelName string, usage *providers.UsageInfo) {
 	if response == "" {
-		return
-	}
-
-	alreadySentToSameChat := false
-	defaultAgent := al.GetRegistry().GetDefaultAgent()
-	if defaultAgent != nil {
-		if tool, ok := defaultAgent.Tools.Get("message"); ok {
-			if mt, ok := tool.(*tools.MessageTool); ok {
-				alreadySentToSameChat = mt.HasSentTo(sessionKey, channel, chatID)
-			}
-		}
-	}
-
-	if alreadySentToSameChat {
-		if al.channelManager != nil && channel != "" && chatID != "" {
-			dismissCtx, dismissCancel := context.WithTimeout(ctx, 5*time.Second)
-			al.channelManager.DismissToolFeedback(
-				dismissCtx,
-				channel,
-				chatID,
-				nil,
-			)
-			dismissCancel()
-		}
-		logger.DebugCF(
-			"agent",
-			"Skipped outbound (message tool already sent to same chat)",
-			map[string]any{"channel": channel, "chat_id": chatID},
-		)
 		return
 	}
 

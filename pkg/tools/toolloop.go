@@ -149,51 +149,79 @@ func RunToolLoop(
 		}
 		messages = append(messages, assistantMsg)
 
-		// 7. 并行执行工具调用
+		// 7. 执行工具调用：与主循环一致，按 ConcurrencySafe 能力分批。
+		// 只读安全工具可并行；exec/subagent/task_update/write_file 等独占工具
+		// 作为顺序屏障单独执行，避免旧版“全并行”造成并发写/并发执行风险。
 		type indexedResult struct {
 			result *ToolResult
 			tc     providers.ToolCall
 		}
 
 		results := make([]indexedResult, len(normalizedToolCalls))
-		var wg sync.WaitGroup
-
-		for i, tc := range normalizedToolCalls {
-			results[i].tc = tc
-
-			wg.Add(1)
-			go func(idx int, tc providers.ToolCall) {
-				defer wg.Done()
-				defer func() {
-					if r := recover(); r != nil {
-						logger.ErrorCF("toolloop", "tool execution goroutine panic recovered",
-							map[string]any{
-								"tool":  tc.Name,
-								"panic": fmt.Sprintf("%v", r),
-								"stack": string(debug.Stack()),
-							})
-						results[idx].result = ErrorResult(fmt.Sprintf("工具 %s 内部 panic", tc.Name))
-					}
-				}()
-
-				argsJSON, _ := json.Marshal(tc.Arguments)
-				argsPreview := utils.Truncate(string(argsJSON), 200)
-				logger.InfoCF("toolloop", fmt.Sprintf("Tool call: %s(%s)", tc.Name, argsPreview),
-					map[string]any{
-						"tool":      tc.Name,
-						"iteration": iteration,
-					})
-
-				var toolResult *ToolResult
-				if config.Tools != nil {
-					toolResult = config.Tools.ExecuteWithContext(ctx, tc.Name, tc.Arguments, channel, chatID, nil)
-				} else {
-					toolResult = ErrorResult("没有可用工具")
-				}
-				results[idx].result = toolResult
-			}(i, tc)
+		for i := range normalizedToolCalls {
+			results[i].tc = normalizedToolCalls[i]
 		}
-		wg.Wait()
+
+		executeTool := func(idx int, tc providers.ToolCall) {
+			defer func() {
+				if r := recover(); r != nil {
+					logger.ErrorCF("toolloop", "tool execution goroutine panic recovered",
+						map[string]any{
+							"tool":  tc.Name,
+							"panic": fmt.Sprintf("%v", r),
+							"stack": string(debug.Stack()),
+						})
+					results[idx].result = ErrorResult(fmt.Sprintf("工具 %s 内部 panic", tc.Name))
+				}
+			}()
+
+			argsJSON, _ := json.Marshal(tc.Arguments)
+			argsPreview := utils.Truncate(string(argsJSON), 200)
+			logger.InfoCF("toolloop", fmt.Sprintf("Tool call: %s(%s)", tc.Name, argsPreview),
+				map[string]any{
+					"tool":      tc.Name,
+					"iteration": iteration,
+				})
+
+			var toolResult *ToolResult
+			if config.Tools != nil {
+				toolResult = config.Tools.ExecuteWithContext(ctx, tc.Name, tc.Arguments, channel, chatID, nil)
+			} else {
+				toolResult = ErrorResult("没有可用工具")
+			}
+			results[idx].result = toolResult
+		}
+
+		isSafeCall := func(tc providers.ToolCall) bool {
+			if config.Tools == nil {
+				return false
+			}
+			tool, ok := config.Tools.Get(tc.Name)
+			return ok && IsToolParallelSafe(tool)
+		}
+
+		for i := 0; i < len(normalizedToolCalls); {
+			if !isSafeCall(normalizedToolCalls[i]) {
+				executeTool(i, normalizedToolCalls[i])
+				i++
+				continue
+			}
+			// 收集连续的安全工具，作为一个并行批。
+			j := i
+			for j < len(normalizedToolCalls) && isSafeCall(normalizedToolCalls[j]) {
+				j++
+			}
+			var wg sync.WaitGroup
+			for k := i; k < j; k++ {
+				wg.Add(1)
+				go func(idx int, tc providers.ToolCall) {
+					defer wg.Done()
+					executeTool(idx, tc)
+				}(k, normalizedToolCalls[k])
+			}
+			wg.Wait()
+			i = j
+		}
 
 		// 按原始顺序追加结果
 		for _, r := range results {

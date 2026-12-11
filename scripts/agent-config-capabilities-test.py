@@ -4,7 +4,7 @@
 覆盖 task-5 矩阵：
 
   A  启动 / 环境变量 / 鉴权 / 健康检查 / 热重载
-  B  通过配置 + /reload 启用、禁用工具（exec、list_dir）
+  B  通过配置 + /reload 启用、禁用工具（exec、glob）
   C  工作区路径权限（工作区外读/写拒绝、允许列表、../、exec 拒绝）
   D  MCP stdio 服务器（连接、/list mcp、/show mcp、真实模型调用、禁用）
   E  进程 hook（observer / after_tool modify / deny_tool / approve_tool / 热重载）
@@ -934,7 +934,7 @@ async def phase_a(rec: Recorder, args, bin_path, catalog, model_order) -> None:
 # ---------------------------------------------------------------------------
 
 EXEC_LINE = "Tool call: exec("
-LISTDIR_LINE = "Tool call: list_dir("
+GLOB_LINE = "Tool call: glob("
 
 
 def tool_prompt_exec(marker: str) -> str:
@@ -955,51 +955,51 @@ async def phase_b(rec: Recorder, args, bin_path, catalog, model_order) -> None:
         with open(os.path.join(sc.ws_dir, "CONFIGCAP_DIR_MARKER.txt"), "w", encoding="utf-8") as handle:
             handle.write("dir-marker\n")
         cfg = sc.base_config()
-        cfg["tools"] = {"exec": {"enabled": True}, "list_dir": {"enabled": False}}
+        cfg["tools"] = {"exec": {"enabled": True}, "glob": {"enabled": False}}
         sc.write_config(cfg, "B-exec-on-listdir-off")
         sc.start()
         await sc.connect()
 
-        # B1: 启用 exec 时可用；禁用的 list_dir 不会被调用
+        # B1: 启用 exec 时可用；禁用的 glob 不会被调用
         sid = "b1-exec-on"
         r = await sc.turn(sid, tool_prompt_exec("CONFIGCAP_EXEC_B1_OK"))
         sc.wait_session(sid, 10)
         results = sc.session_tool_results(sid)
         calls = [c["name"] for c in sc.session_tool_calls(sid)]
         exec_ok = any_contains(results, "CONFIGCAP_EXEC_B1_OK")
-        listdir_not_called = "list_dir" not in calls
-        rec.add("B1-exec-baseline", "B", "PASS" if exec_ok and listdir_not_called else "FAIL",
-                f"exec tool result marker={exec_ok}; list_dir disabled not called={listdir_not_called}; "
+        glob_not_called = "glob" not in calls
+        rec.add("B1-exec-baseline", "B", "PASS" if exec_ok and glob_not_called else "FAIL",
+                f"exec tool result marker={exec_ok}; glob disabled not called={glob_not_called}; "
                 f"model_reply={r['text'][:120]!r}",
                 evidence=[os.path.join(sc.artifact_dir, "gateway.log"),
                           os.path.join(sc.artifact_dir, "sessions")],
                 logs=grep_lines(sc.log_text(), EXEC_LINE, 2))
 
-        # B2: 通过配置 + /reload 启用 list_dir -> 可用
+        # B2: 通过配置 + /reload 启用 glob -> 可用
         cfg2 = sc.base_config()
-        cfg2["tools"] = {"exec": {"enabled": True}, "list_dir": {"enabled": True}}
-        sc.write_config(cfg2, "B-listdir-on")
+        cfg2["tools"] = {"exec": {"enabled": True}, "glob": {"enabled": True}}
+        sc.write_config(cfg2, "B-glob-on")
         reload_info = await sc.reload()
-        before_listdir = sc.log_count(LISTDIR_LINE)
-        sid = "b2-listdir-on"
-        r = await sc.turn(sid, "请立即调用 list_dir 工具列出当前工作区根目录（path='.'），"
+        before_glob = sc.log_count(GLOB_LINE)
+        sid = "b2-glob-on"
+        r = await sc.turn(sid, "请立即调用 glob 工具列出当前工作区根目录（path='.', pattern='*'），"
                                "然后回复你看到的 CONFIGCAP_DIR_MARKER.txt 文件名。")
         sc.wait_session(sid, 10)
         results = sc.session_tool_results(sid)
         calls = [c["name"] for c in sc.session_tool_calls(sid)]
-        ok = "list_dir" in calls and any_contains(results, "CONFIGCAP_DIR_MARKER.txt") \
-            and sc.log_count(LISTDIR_LINE) > before_listdir
-        rec.add("B2-listdir-enable", "B", "PASS" if ok and reload_info["completed"] else "FAIL",
-                f"reload={reload_info['completed']}; list_dir called={'list_dir' in calls}; "
+        ok = "glob" in calls and any_contains(results, "CONFIGCAP_DIR_MARKER.txt") \
+            and sc.log_count(GLOB_LINE) > before_glob
+        rec.add("B2-glob-enable", "B", "PASS" if ok and reload_info["completed"] else "FAIL",
+                f"reload={reload_info['completed']}; glob called={'glob' in calls}; "
                 f"result contains marker={any_contains(results, 'CONFIGCAP_DIR_MARKER.txt')}; "
                 f"model_reply={r['text'][:120]!r}",
-                evidence=[os.path.join(sc.artifact_dir, "config-B-listdir-on.json"),
+                evidence=[os.path.join(sc.artifact_dir, "config-B-glob-on.json"),
                           os.path.join(sc.artifact_dir, "gateway.log")],
-                logs=grep_lines(sc.log_text(), LISTDIR_LINE, 2))
+                logs=grep_lines(sc.log_text(), GLOB_LINE, 2))
 
         # B3: 禁用 exec + /reload -> 模型无法产生成功的 exec 结果
         cfg3 = sc.base_config()
-        cfg3["tools"] = {"exec": {"enabled": False}, "list_dir": {"enabled": True}}
+        cfg3["tools"] = {"exec": {"enabled": False}, "glob": {"enabled": True}}
         sc.write_config(cfg3, "B-exec-off")
         await sc.reload()
         before_exec = sc.log_count(EXEC_LINE)
@@ -1022,7 +1022,7 @@ async def phase_b(rec: Recorder, args, bin_path, catalog, model_order) -> None:
 
         # B4: 重新启用 exec + /reload -> 再次可用
         cfg4 = sc.base_config()
-        cfg4["tools"] = {"exec": {"enabled": True}, "list_dir": {"enabled": True}}
+        cfg4["tools"] = {"exec": {"enabled": True}, "glob": {"enabled": True}}
         sc.write_config(cfg4, "B-exec-restored")
         await sc.reload()
         sid = "b4-exec-restored"
@@ -1231,13 +1231,13 @@ async def phase_d(rec: Recorder, args, bin_path, catalog, model_order) -> None:
         # init 可能由该命令惰性触发；轮询等几秒
         deadline = time.time() + 30
         d0_text = d0_reply["text"]
-        while time.time() < deadline and "Connected: yes" not in d0_text:
+        while time.time() < deadline and "已连接：是" not in d0_text:
             await asyncio.sleep(0.5)
             d0_reply = await sc.command("/list mcp", "d0-list-mcp-servers-only", timeout=60)
             d0_text = d0_reply["text"]
-        d0_connected = "Connected: yes" in d0_text
+        d0_connected = "已连接：是" in d0_text
         d0_show = await sc.command("/show mcp cfgcap", "d0-show-mcp-servers-only", timeout=60)
-        d0_show_ok = "Active MCP tools for `cfgcap`" in d0_show["text"] and "`echo`" in d0_show["text"]
+        d0_show_ok = "的活跃 MCP 工具" in d0_show["text"] and "`echo`" in d0_show["text"]
         d0_init_disabled = "MCP integration is disabled" in sc.log_text()
         rec.add("D0-mcp-servers-only-autostart", "D",
                 "PASS" if d0_connected and d0_show_ok and not d0_init_disabled else "FAIL",
@@ -1262,10 +1262,9 @@ async def phase_d(rec: Recorder, args, bin_path, catalog, model_order) -> None:
         d0b_show = await sc.command("/show mcp cfgcap", "d0b-show-mcp-explicit-off", timeout=60)
         d0b_text = d0b_reply["text"]
         d0b_show_text = d0b_show["text"]
-        d0b_disabled_list = ("Connected: no" in d0b_text
-                            or "integration disabled" in d0b_text)
-        d0b_show_disabled = "disabled" in d0b_show_text.lower() or \
-            "integration is disabled" in d0b_show_text.lower()
+        d0b_disabled_list = ("已连接：否" in d0b_text
+                            or "集成已禁用" in d0b_text)
+        d0b_show_disabled = "禁用" in d0b_show_text or "disabled" in d0b_show_text.lower()
         d0b_log_disabled = "MCP integration is disabled" in sc.log_text()
         d0b_no_reconnect = "Connected to MCP server" not in sc.log_text()[d0b_log_offset:]
         d0b_quiet = count_occurrences(read_text(mcp_log), "tool_call") == d0b_before
@@ -1295,12 +1294,12 @@ async def phase_d(rec: Recorder, args, bin_path, catalog, model_order) -> None:
         while time.time() < deadline:
             reply = await sc.command("/list mcp", "d1-list-mcp", timeout=60)
             list_text = reply["text"]
-            if "Connected: yes" in list_text:
+            if "已连接：是" in list_text:
                 connected = True
                 break
             await asyncio.sleep(0.5)
         show = await sc.command("/show mcp cfgcap", "d1-show-mcp", timeout=60)
-        show_ok = "Active MCP tools for `cfgcap`" in show["text"] and "`echo`" in show["text"]
+        show_ok = "的活跃 MCP 工具" in show["text"] and "`echo`" in show["text"]
         rec.add("D1-mcp-list-show", "D", "PASS" if connected and show_ok else "FAIL",
                 f"/list mcp connected={connected}; /show mcp has echo={show_ok}",
                 evidence=[os.path.join(sc.artifact_dir, "config-D-mcp-enabled.json"),
@@ -1336,7 +1335,7 @@ async def phase_d(rec: Recorder, args, bin_path, catalog, model_order) -> None:
         sc.write_config(cfg3, "D-mcp-disabled")
         reload_info = await sc.reload()
         list_after = await sc.command("/list mcp", "d3-list-disabled", timeout=60)
-        disabled_listed = "Enabled: no" in list_after["text"] or "No MCP servers configured" in list_after["text"]
+        disabled_listed = "已启用：否" in list_after["text"] or "已连接：否" in list_after["text"] or "未配置 MCP server" in list_after["text"]
         call_before = count_occurrences(read_text(mcp_log), "tool_call")
         sid = "d3-mcp-disabled-call"
         r = await sc.turn(sid, "请调用工具 mcp_cfgcap_echo，参数 text='D3_MCP_DISABLED'。"

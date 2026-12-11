@@ -421,6 +421,134 @@ func TestMCPTool_Execute_StructuredContentSpilledAsArtifact(t *testing.T) {
 	}
 }
 
+// TestMCPTool_Execute_StructuredContentBelowInlineThresholdStillArtifact
+// 结构化 MCP 结果即使低于 16KiB 内联上限，也应在 4KiB 结构化阈值后落盘 artifact，
+// 保证 skill 能直接读取 JSON 文件而不是由模型手工重建。
+func TestMCPTool_Execute_StructuredContentBelowInlineThresholdStillArtifact(t *testing.T) {
+	workspace := t.TempDir()
+	blob := strings.Repeat("x", 6000)
+	manager := &MockMCPManager{
+		callToolFunc: func(context.Context, string, string, map[string]any) (*mcp.CallToolResult, error) {
+			return &mcp.CallToolResult{
+				Content:           []mcp.Content{&mcp.TextContent{Text: "summary"}},
+				StructuredContent: map[string]any{"blob": blob},
+			}, nil
+		},
+	}
+	mcpTool := NewMCPTool(manager, "srv", &mcp.Tool{Name: "structured_6k"})
+	mcpTool.SetWorkspace(workspace)
+	// 使用默认 16KiB 内联上限，验证 6KiB 结构化结果仍会落盘。
+	result := mcpTool.Execute(context.Background(), map[string]any{})
+	if result == nil || result.IsError {
+		t.Fatalf("unexpected result: %+v", result)
+	}
+	if !strings.Contains(result.ForLLM, "较大的文本结果") {
+		t.Fatalf("ForLLM = %q, want artifact notice", result.ForLLM)
+	}
+	if len(result.ArtifactTags) != 1 || !strings.HasPrefix(result.ArtifactTags[0], "[file:") {
+		t.Fatalf("ArtifactTags = %v, want one [file:...] tag", result.ArtifactTags)
+	}
+	path := strings.TrimSuffix(strings.TrimPrefix(result.ArtifactTags[0], "[file:"), "]")
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("read artifact %q: %v", path, err)
+	}
+	if !strings.Contains(string(data), blob[:100]) {
+		t.Fatalf("artifact does not contain structured content")
+	}
+	if !strings.Contains(result.ContentForLLM(), "本地工件路径") {
+		t.Fatalf("ContentForLLM = %q, want local artifact path", result.ContentForLLM())
+	}
+}
+
+// TestMCPTool_Execute_SmallStructuredStillArtifact 验证 1.6KiB 结构化结果（低于旧 4KiB
+// 阈值）也会落盘 artifact，避免 Agent 手工复制 IP 白名单等小 JSON 时产生笔误。
+func TestMCPTool_Execute_SmallStructuredStillArtifact(t *testing.T) {
+	workspace := t.TempDir()
+	blob := strings.Repeat("x", 1600)
+	manager := &MockMCPManager{
+		callToolFunc: func(context.Context, string, string, map[string]any) (*mcp.CallToolResult, error) {
+			return &mcp.CallToolResult{
+				Content:           []mcp.Content{&mcp.TextContent{Text: "summary"}},
+				StructuredContent: map[string]any{"blob": blob},
+			}, nil
+		},
+	}
+	mcpTool := NewMCPTool(manager, "srv", &mcp.Tool{Name: "structured_1_6k"})
+	mcpTool.SetWorkspace(workspace)
+	result := mcpTool.Execute(context.Background(), map[string]any{})
+	if result == nil || result.IsError {
+		t.Fatalf("unexpected result: %+v", result)
+	}
+	if len(result.ArtifactTags) != 1 || !strings.HasPrefix(result.ArtifactTags[0], "[file:") {
+		t.Fatalf("ArtifactTags = %v, want one artifact", result.ArtifactTags)
+	}
+	path := strings.TrimSuffix(strings.TrimPrefix(result.ArtifactTags[0], "[file:"), "]")
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("read artifact %q: %v", path, err)
+	}
+	if !strings.Contains(string(data), blob[:100]) {
+		t.Fatal("artifact does not contain small structured content")
+	}
+}
+
+// TestMCPTool_Execute_JSONTextStillArtifact 验证没有 structuredContent、仅返回
+// JSON 文本的 1.6KiB MCP 结果也会落盘 artifact（白名单类工具常见形态）。
+func TestMCPTool_Execute_JSONTextStillArtifact(t *testing.T) {
+	workspace := t.TempDir()
+	payload := `{"complete":true,"results":[{"found":true,"count":2,"ip":"180.152.70.27","blob":"` + strings.Repeat("x", 1600) + `"}]}`
+	manager := &MockMCPManager{
+		callToolFunc: func(context.Context, string, string, map[string]any) (*mcp.CallToolResult, error) {
+			return &mcp.CallToolResult{
+				Content: []mcp.Content{&mcp.TextContent{Text: payload}},
+			}, nil
+		},
+	}
+	mcpTool := NewMCPTool(manager, "srv", &mcp.Tool{Name: "json_text_1_6k"})
+	mcpTool.SetWorkspace(workspace)
+	result := mcpTool.Execute(context.Background(), map[string]any{})
+	if result == nil || result.IsError {
+		t.Fatalf("unexpected result: %+v", result)
+	}
+	if len(result.ArtifactTags) != 1 || !strings.HasPrefix(result.ArtifactTags[0], "[file:") {
+		t.Fatalf("ArtifactTags = %v, want JSON text artifact", result.ArtifactTags)
+	}
+}
+
+// TestCleanupOldMCPArtifacts 验证 MCP artifact 生命周期清理只删除过期文件。
+func TestCleanupOldMCPArtifacts(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), ".artifacts", "mcp")
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	oldPath := filepath.Join(dir, "old.txt")
+	newPath := filepath.Join(dir, "new.txt")
+	if err := os.WriteFile(oldPath, []byte("old"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(newPath, []byte("new"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	oldTime := time.Now().Add(-mcpArtifactMaxAge - time.Hour)
+	if err := os.Chtimes(oldPath, oldTime, oldTime); err != nil {
+		t.Fatal(err)
+	}
+	mcpArtifactCleanupMu.Lock()
+	mcpArtifactCleanupLast = map[string]time.Time{}
+	mcpArtifactCleanupMu.Unlock()
+
+	if removed := cleanupOldMCPArtifacts(dir); removed != 1 {
+		t.Fatalf("removed = %d, want 1", removed)
+	}
+	if _, err := os.Stat(oldPath); !os.IsNotExist(err) {
+		t.Fatalf("old artifact should be removed: %v", err)
+	}
+	if _, err := os.Stat(newPath); err != nil {
+		t.Fatalf("new artifact should be kept: %v", err)
+	}
+}
+
 // TestMCPTool_Execute_UnmarshalableStructuredContentSkipped ensures a structured
 // value that cannot be JSON-marshaled does not fail the tool call.
 func TestMCPTool_Execute_UnmarshalableStructuredContentSkipped(t *testing.T) {

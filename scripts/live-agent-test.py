@@ -135,17 +135,17 @@ async def run_checks(host, port, ws, token):
         prompt = (
             "请立即使用工具完成以下操作，不要只解释：\n"
             '1. 调用 task_update，action=start，objective="LIVE_TASK：验证任务工具"\n'
-            '2. 调用 todo_write，todos=[{"content":"检查任务工具","status":"in_progress"}]\n'
+            '2. 调用 task_update（省略 action），todos=[{"content":"检查任务工具","status":"in_progress"}]\n'
             "3. 调用 task_get 确认状态。\n"
             "完成后只回复 TOOLS_OK。"
         )
         text, tool_names = await send(sock, LIVE_SESSION, prompt)
-        required = {"task_update", "todo_write", "task_get"}
+        required = {"task_update", "task_get"}
         if not required.issubset(set(tool_names)):
             raise AssertionError(f"task tools not all called: {tool_names}")
         if "TOOLS_OK" not in text:
             raise AssertionError(f"task-tools final response: {text!r}")
-        print("PASS task_update/todo_write/task_get")
+        print("PASS task_update{todos}/task_get")
 
         text, _ = await send(sock, LIVE_SESSION, "/context")
         if "任务状态：active" not in text and "任务状态：complete" not in text:

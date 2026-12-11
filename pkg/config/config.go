@@ -43,6 +43,7 @@ type Config struct {
 	// 默认开启：字段缺省（nil）或未明确写成 false 都视为开启。
 	ExecutionReport ExecutionReportConfig `json:"execution_report,omitempty" yaml:"-"`
 	Tools           ToolsConfig           `json:"tools"               yaml:",inline"`
+	Memory          MemoryConfig          `json:"memory,omitempty"    yaml:"-"`
 	Heartbeat       HeartbeatConfig       `json:"heartbeat"           yaml:"-"`
 	// BuildInfo 包含构建时的版本信息。
 	BuildInfo BuildInfo       `json:"build_info,omitempty" yaml:"-"`
@@ -650,12 +651,6 @@ type ToolConfig struct {
 	Enabled bool `json:"enabled" yaml:"-"`
 }
 
-type MessageToolsConfig struct {
-	ToolConfig `yaml:"-"`
-
-	MediaEnabled bool `json:"media_enabled" yaml:"-"`
-}
-
 type BraveConfig struct {
 	Enabled    bool          `json:"enabled"           yaml:"-"`
 	APIKeys    SecureStrings `json:"api_keys,omitzero" yaml:"api_keys,omitempty"`
@@ -921,9 +916,81 @@ func (c ReadFileToolConfig) EffectiveMode() string {
 	}
 }
 
+// ResultLimitConfig 控制单个工具结果进入模型上下文前的体积上限。
+// 零值表示使用内核默认（4000 token/结果）。
+type ResultLimitConfig struct {
+	MaxTokens int `json:"max_tokens,omitempty"`
+}
+
+// AskUserQuestionConfig 配置 ask_user_question 交互提问工具。
+//
+// 该工具默认关闭：只有显式设置 tools.ask_user_question.enabled=true 时才注册，
+// 未启用时模型不可见、不会询问、也不会阻塞回合。TimeoutSeconds 与 MaxOptions
+// 的零值分别回退到 300 秒与 6 个选项。
+type AskUserQuestionConfig struct {
+	ToolConfig `                yaml:"-"`
+	// TimeoutSeconds 是等待用户回答的默认超时秒数；零值回退 300，上限 1800。
+	TimeoutSeconds int `json:"timeout_seconds,omitempty" yaml:"-"`
+	// MaxOptions 是 options 参数允许的最大选项数；零值回退 6，范围 [2, 6]。
+	MaxOptions int `json:"max_options,omitempty" yaml:"-"`
+}
+
+const (
+	// DefaultAskUserQuestionTimeoutSeconds 是未配置时的默认等待秒数。
+	DefaultAskUserQuestionTimeoutSeconds = 300
+	// MaxAskUserQuestionTimeoutSeconds 是等待用户回答的硬上限（30 分钟）。
+	MaxAskUserQuestionTimeoutSeconds = 1800
+	// DefaultAskUserQuestionMaxOptions 是选项数量的默认上限。
+	DefaultAskUserQuestionMaxOptions = 6
+	// MinAskUserQuestionOptions 是选项数量的下限（提供选项时至少 2 个）。
+	MinAskUserQuestionOptions = 2
+)
+
+// EffectiveTimeoutSeconds 返回生效的默认等待秒数：0 → 300，非正/超限回退并夹紧。
+func (c AskUserQuestionConfig) EffectiveTimeoutSeconds() int {
+	timeout := c.TimeoutSeconds
+	if timeout <= 0 {
+		return DefaultAskUserQuestionTimeoutSeconds
+	}
+	if timeout > MaxAskUserQuestionTimeoutSeconds {
+		return MaxAskUserQuestionTimeoutSeconds
+	}
+	return timeout
+}
+
+// EffectiveMaxOptions 返回生效的最大选项数：0 → 6，并夹紧到 [2, 6]。
+func (c AskUserQuestionConfig) EffectiveMaxOptions() int {
+	maxOptions := c.MaxOptions
+	if maxOptions <= 0 {
+		return DefaultAskUserQuestionMaxOptions
+	}
+	if maxOptions < MinAskUserQuestionOptions {
+		return MinAskUserQuestionOptions
+	}
+	if maxOptions > DefaultAskUserQuestionMaxOptions {
+		return DefaultAskUserQuestionMaxOptions
+	}
+	return maxOptions
+}
+
+// OptionalToolConfig 是默认启用、可显式关闭的功能类别开关。
+// Enabled 为 nil 时视为启用；显式 false 才关闭。
+type OptionalToolConfig struct {
+	Enabled *bool `json:"enabled,omitempty" yaml:"-"`
+}
+
+// IsEnabled 报告功能类别是否启用（缺省启用）。
+func (c OptionalToolConfig) IsEnabled() bool {
+	return c.Enabled == nil || *c.Enabled
+}
+
 type ToolsConfig struct {
 	AllowReadPaths  []string `json:"allow_read_paths"  yaml:"-"`
 	AllowWritePaths []string `json:"allow_write_paths" yaml:"-"`
+	// ResultLimits 控制工具结果进入模型上下文前的体积上限。
+	ResultLimits ResultLimitConfig `json:"result_limits,omitempty" yaml:"-"`
+	// ExecuteTimeoutSeconds 是单次工具执行的默认超时秒数；0 使用内核默认（300s）。
+	ExecuteTimeoutSeconds int `json:"execute_timeout_seconds,omitempty" yaml:"-"`
 	// FilterSensitiveData 控制是否在把工具结果发送给 LLM 之前
 	// 过滤其中的敏感值（API 密钥、token、secret）。
 	// 默认：true（启用）
@@ -941,30 +1008,29 @@ type ToolsConfig struct {
 	MCP          MCPConfig          `json:"mcp"               yaml:"-"`
 	AppendFile   ToolConfig         `json:"append_file"       yaml:"-"`
 	EditFile     ToolConfig         `json:"edit_file"         yaml:"-"`
-	ListDir      ToolConfig         `json:"list_dir"          yaml:"-"`
 	LoadImage    ToolConfig         `json:"load_image"        yaml:"-"`
-	Message      MessageToolsConfig `json:"message"           yaml:"-"`
 	ReadFile     ReadFileToolConfig `json:"read_file"         yaml:"-"`
 	SendFile     ToolConfig         `json:"send_file"         yaml:"-"`
-	Spawn        ToolConfig         `json:"spawn"             yaml:"-"`
-	SpawnStatus  ToolConfig         `json:"spawn_status"      yaml:"-"`
 	Subagent     ToolConfig         `json:"subagent"          yaml:"-"`
 	Task         ToolConfig         `json:"task"              yaml:"-"`
-	Todo         ToolConfig         `json:"todo"              yaml:"-"`
 	SkillLoad    ToolConfig         `json:"skill_load"        yaml:"-"`
 	WebFetch     ToolConfig         `json:"web_fetch"         yaml:"-"`
 	WriteFile    ToolConfig         `json:"write_file"        yaml:"-"`
 	// Reaction 控制消息表情回应工具；未配置时禁用（严格按配置列表启用工具）。
 	Reaction ToolConfig `json:"reaction" yaml:"-"`
-	// DSH 是独立的 DSH 工具组（glob/grep、jobs、MCP 资源、
-	// 会话查询、子代理控制、持久化目标）。参见 dsh_tools_config.go。
-	DSH DSHGroupConfig `json:"dsh" yaml:"-"`
+	// AskUserQuestion 控制交互提问工具；默认关闭，只有显式 enabled=true 才注册。
+	AskUserQuestion AskUserQuestionConfig `json:"ask_user_question" yaml:"-"`
+	// 扩展工具按功能类别注册（与来源无关）：
+	// 文件搜索、会话查询、子代理控制、MCP 资源、持久化目标。
+	Glob            OptionalToolConfig `json:"glob"               yaml:"-"`
+	Grep            OptionalToolConfig `json:"grep"               yaml:"-"`
+	SessionQuery    OptionalToolConfig `json:"session_query"      yaml:"-"`
+	SubagentControl OptionalToolConfig `json:"subagent_control"   yaml:"-"`
+	MCPResources    OptionalToolConfig `json:"mcp_resources"      yaml:"-"`
+	Goal            OptionalToolConfig `json:"goal"               yaml:"-"`
 	// FlatToolAliases 兼容外部界面按工具名输出的扁平开关。
 	// 标准配置仍使用上面的分组字段；加载时由 ApplyFlatToolAliases 归一化。
 	FlatToolAliases
-	// delegateDisabled 由扁平 tools.delegate.enabled=false 设置，
-	// 不复用 JSON 字段，避免改变多 agent 下 delegate 自动注册的默认行为。
-	delegateDisabled bool
 }
 
 // IsFilterSensitiveDataEnabled 在启用敏感数据过滤时返回 true
@@ -1153,6 +1219,12 @@ func LoadConfig(path string) (*Config, error) {
 	if err = cfg.ValidateContextConfigs(); err != nil {
 		return nil, err
 	}
+	// memory 段缺省可用：先校验显式负值/越界（避免被默认值静默吞掉），
+	// 再套用默认预算/维护参数。
+	if err = cfg.Memory.Validate(); err != nil {
+		return nil, err
+	}
+	cfg.Memory.ApplyDefaults()
 	// 技能目录投递默认为 "context"（T4.3 渐进披露）。
 	cfg.Tools.Skills.ApplyDefaults()
 	if err = cfg.Tools.Skills.Validate(); err != nil {
@@ -1457,24 +1529,14 @@ func (t *ToolsConfig) IsToolEnabled(name string) bool {
 		return t.AppendFile.Enabled
 	case "edit_file":
 		return t.EditFile.Enabled
-	case "list_dir":
-		return t.ListDir.Enabled
 	case "load_image":
 		return t.LoadImage.Enabled
-	case "message":
-		return t.Message.Enabled
 	case "read_file":
 		return t.ReadFile.Enabled
-	case "spawn":
-		return t.Spawn.Enabled
-	case "spawn_status":
-		return t.SpawnStatus.Enabled
 	case "subagent":
 		return t.Subagent.Enabled
 	case "task", "task_get", "task_update":
 		return t.Task.Enabled
-	case "todo", "todo_write":
-		return t.Todo.Enabled
 	case "skill", "skill_load", "skill_view":
 		return t.SkillLoad.Enabled
 	case "web_fetch":
@@ -1485,10 +1547,23 @@ func (t *ToolsConfig) IsToolEnabled(name string) bool {
 		return t.WriteFile.Enabled
 	case "mcp":
 		return t.MCP.Active()
-	case "dsh":
-		return t.DSH.IsEnabled()
+	case "glob":
+		return t.Glob.IsEnabled()
+	case "grep":
+		return t.Grep.IsEnabled()
+	case "session_search", "session_trace":
+		return t.SessionQuery.IsEnabled()
+	case "list_agents", "wait_agent", "interrupt_agent":
+		return t.SubagentControl.IsEnabled()
+	case "list_mcp_resources", "list_mcp_resource_templates", "read_mcp_resource":
+		return t.MCPResources.IsEnabled()
+	case "goal":
+		return t.Goal.IsEnabled()
 	case "reaction":
 		return t.Reaction.Enabled
+	case "ask_user_question":
+		// 交互提问默认关闭：只有显式 enabled=true 才注册。
+		return t.AskUserQuestion.Enabled
 	default:
 		// 未在外部配置中显式声明的工具一律禁止，避免隐式启用。
 		return false

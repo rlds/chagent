@@ -123,7 +123,7 @@ func (p *Pipeline) ExecuteTools(
 	messages := exec.messages
 	handledAttachments := make([]providers.Attachment, 0)
 
-	// DSH 风格并发批次路径（见 tool_batch.go）。它刻意保守：
+	// 并发批次路径（见 tool_batch.go）。它刻意保守：
 	// 只有在未挂载任何工具 hook、至少两个调用且存在相邻并行安全对、
 	// 且没有排队 steering 时才启用。其他所有情况保持下方原有串行循环不变。
 	if p.shouldUseConcurrentToolBatch(ts, exec) {
@@ -208,7 +208,7 @@ toolLoop:
 						},
 					)
 
-					if shouldPublishToolFeedback(al.cfg, ts) && ts.channel != "pico" {
+					if shouldPublishToolFeedback(al.GetConfig(), ts) && ts.channel != "pico" {
 						toolFeedbackExplanation := toolFeedbackExplanationForToolCall(
 							exec.response,
 							tc,
@@ -301,16 +301,16 @@ toolLoop:
 					}
 
 					contentForLLM := hookResult.ContentForLLM()
-					if al.cfg.Tools.IsFilterSensitiveDataEnabled() {
-						contentForLLM = al.cfg.FilterSensitiveData(contentForLLM)
+					if al.GetConfig().Tools.IsFilterSensitiveDataEnabled() {
+						contentForLLM = al.GetConfig().FilterSensitiveData(contentForLLM)
 					}
 
 					var toolResultMedia []string
 					if len(hookResult.Media) > 0 && !hookResult.ResponseHandled {
 						hookResult.ArtifactTags = buildArtifactTags(al.mediaStore, hookResult.Media)
 						contentForLLM = hookResult.ContentForLLM()
-						if al.cfg.Tools.IsFilterSensitiveDataEnabled() {
-							contentForLLM = al.cfg.FilterSensitiveData(contentForLLM)
+						if al.GetConfig().Tools.IsFilterSensitiveDataEnabled() {
+							contentForLLM = al.GetConfig().FilterSensitiveData(contentForLLM)
 						}
 						toolResultMedia = append(toolResultMedia, hookResult.Media...)
 					}
@@ -396,7 +396,7 @@ toolLoop:
 						select {
 						case result, ok := <-ts.pendingResults:
 							if ok && result != nil && result.ForLLM != "" {
-								content := al.cfg.FilterSensitiveData(result.ForLLM)
+								content := al.GetConfig().FilterSensitiveData(result.ForLLM)
 								msg := subTurnResultPromptMessage(content)
 								messages = append(messages, msg)
 								if !ts.opts.NoHistory {
@@ -504,7 +504,7 @@ toolLoop:
 			},
 		)
 
-		if shouldPublishToolFeedback(al.cfg, ts) && ts.channel != "pico" {
+		if shouldPublishToolFeedback(al.GetConfig(), ts) && ts.channel != "pico" {
 			toolFeedbackExplanation := toolFeedbackExplanationForToolCall(
 				exec.response,
 				tc,
@@ -538,7 +538,7 @@ toolLoop:
 				return
 			}
 
-			content = al.cfg.FilterSensitiveData(content)
+			content = al.GetConfig().FilterSensitiveData(content)
 
 			logger.InfoCF("agent", "Async tool completed, publishing result",
 				map[string]any{
@@ -567,6 +567,9 @@ toolLoop:
 			})
 		}
 
+		if toolName == "exec" {
+			ts.captureMemoryAuditBaseline()
+		}
 		toolStart := time.Now()
 		execCtx := tools.WithToolInboundContext(
 			turnCtx,
@@ -714,8 +717,8 @@ toolLoop:
 		}
 		contentForLLM := toolResult.ContentForLLM()
 
-		if al.cfg.Tools.IsFilterSensitiveDataEnabled() {
-			contentForLLM = al.cfg.FilterSensitiveData(contentForLLM)
+		if al.GetConfig().Tools.IsFilterSensitiveDataEnabled() {
+			contentForLLM = al.GetConfig().FilterSensitiveData(contentForLLM)
 		}
 
 		var toolResultMedia []string
@@ -802,7 +805,7 @@ toolLoop:
 			select {
 			case result, ok := <-ts.pendingResults:
 				if ok && result != nil && result.ForLLM != "" {
-					content := al.cfg.FilterSensitiveData(result.ForLLM)
+					content := al.GetConfig().FilterSensitiveData(result.ForLLM)
 					msg := subTurnResultPromptMessage(content)
 					messages = append(messages, msg)
 					if !ts.opts.NoHistory {
@@ -899,10 +902,10 @@ toolLoop:
 }
 
 // -----------------------------------------------------------------------------
-// 并发工具批次路径（DSH 并行工具调度）
+// 并发工具批次路径（并行工具调度）
 // -----------------------------------------------------------------------------
 //
-// 该路径是 DSH executeToolBatch 语义的保守移植：
+// 该路径是批量工具执行语义的保守实现：
 // 独占调用充当屏障，连续的并行安全调用共享滚动并发池，
 // 派发可能重叠但结果按模型顺序提交，中止会给每个未派发调用留下合成的工具结果
 // （因此工具调用绝不会缺少工具结果）。
@@ -1229,8 +1232,8 @@ func (p *Pipeline) executeToolsConcurrentBatch(
 		}
 
 		contentForLLM := toolResult.ContentForLLM()
-		if al.cfg.Tools.IsFilterSensitiveDataEnabled() {
-			contentForLLM = al.cfg.FilterSensitiveData(contentForLLM)
+		if al.GetConfig().Tools.IsFilterSensitiveDataEnabled() {
+			contentForLLM = al.GetConfig().FilterSensitiveData(contentForLLM)
 		}
 
 		var toolResultMedia []string
@@ -1271,7 +1274,7 @@ func (p *Pipeline) executeToolsConcurrentBatch(
 			select {
 			case result, ok := <-ts.pendingResults:
 				if ok && result != nil && result.ForLLM != "" {
-					content := al.cfg.FilterSensitiveData(result.ForLLM)
+					content := al.GetConfig().FilterSensitiveData(result.ForLLM)
 					msg := subTurnResultPromptMessage(content)
 					messages = append(messages, msg)
 					if !ts.opts.NoHistory {
@@ -1392,7 +1395,7 @@ func (p *Pipeline) executeToolCallForBatch(
 		},
 	)
 
-	if shouldPublishToolFeedback(al.cfg, ts) && ts.channel != "pico" {
+	if shouldPublishToolFeedback(al.GetConfig(), ts) && ts.channel != "pico" {
 		toolFeedbackExplanation := toolFeedbackExplanationForToolCall(
 			exec.response,
 			call,
@@ -1412,6 +1415,9 @@ func (p *Pipeline) executeToolCallForBatch(
 		fbCancel()
 	}
 
+	if toolName == "exec" {
+		ts.captureMemoryAuditBaseline()
+	}
 	asyncCallback := p.batchAsyncCallback(ts, iteration, toolName)
 	execCtx := tools.WithToolInboundContext(
 		callCtx,
@@ -1457,7 +1463,7 @@ func (p *Pipeline) batchAsyncCallback(
 			return
 		}
 
-		content = al.cfg.FilterSensitiveData(content)
+		content = al.GetConfig().FilterSensitiveData(content)
 
 		logger.InfoCF("agent", "Async tool completed, publishing result",
 			map[string]any{

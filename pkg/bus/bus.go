@@ -25,7 +25,12 @@ var (
 	ErrMissingOutboundMediaContext = errors.New("outbound media context is required")
 )
 
-const defaultBusBufferSize = 64
+// 总线缓冲容量（本次放大）：只提高突发吸收上限，满时仍阻塞（背压语义不变）。
+const (
+	defaultInboundBusBufferSize  = 1024
+	defaultOutboundBusBufferSize = 1024
+	defaultMediaBusBufferSize    = 512
+)
 
 const ()
 
@@ -120,9 +125,9 @@ type EventPublisher interface {
 
 func NewMessageBus() *MessageBus {
 	return &MessageBus{
-		inbound:       make(chan InboundMessage, defaultBusBufferSize),
-		outbound:      make(chan OutboundMessage, defaultBusBufferSize),
-		outboundMedia: make(chan OutboundMediaMessage, defaultBusBufferSize),
+		inbound:       make(chan InboundMessage, defaultInboundBusBufferSize),
+		outbound:      make(chan OutboundMessage, defaultOutboundBusBufferSize),
+		outboundMedia: make(chan OutboundMediaMessage, defaultMediaBusBufferSize),
 		done:          make(chan struct{}),
 	}
 }

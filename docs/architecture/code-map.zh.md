@@ -2,7 +2,7 @@
 
 > 适用范围：Chagent chess 基础 agent 仓库；面向开发者快速定位模块与关键文件。
 > 关键代码路径：`cmd/chagent/`、`pkg/` 下各子包。
-> 核对日期：2026-10-29
+> 核对日期：2026-12-10（基线 `feat/integration` 9a2e160）。
 
 本仓库是 [chess](https://github.com/sipeed/chess) 项目的命令行基础 agent：只保留
 `gateway` 进程、`pico` 通道、模型 provider、工作区上下文与自主任务执行所需的最小子集。
@@ -11,44 +11,69 @@
 ## 目录总览
 
 ```text
-cmd/chagent/            入口（cobra CLI）
-  internal/gateway/      gateway 子命令
-  internal/agent/        agent 子命令
-  internal/cron/ mcp/ model/ skills/ status/ version/
+cmd/
+  chagent/               入口（cobra CLI）
+    internal/gateway/    gateway 子命令
+    internal/version/    version 子命令
+  gen-tools-contract/    从 config 结构导出工具键契约（server/web/mole 共用）
+  memory-capture/        记忆捕获命令（维护任务复用）
+  memory-consolidate/    记忆整理命令
+  memory-migrate/        旧版 memory 迁移命令
 pkg/
-  agent/                agent loop、上下文、自主、工具注册
-  agent/workspacecontext/  工作区指令发现/渲染/组合
-  channels/             通道抽象 + pico 协议通道
-  config/               配置加载与默认值
-  gateway/              HTTP gateway 服务（health/ready/reload）
-  pid/                  pid 文件与单例
-  health/               健康检查
-  providers/            模型 provider（zhipu/openai/anthropic/…）
-  taskstate/            会话任务状态（状态机/轮次）
-  tools/                工具注册表与全部工具
-  tools/integration/    消息/任务/技能/Web 等集成工具
-  session/ memory/ state/ cron/ skills/  … 运行时数据子系统
+  agent/                 agent loop、上下文、自主、记忆、维护、工具注册
+  agent/workspacecontext/ 工作区指令发现/渲染/组合
+  agent/adapters/        消息总线/通道管理器适配
+  agent/interfaces/      agent loop 依赖的窄接口
+  channels/              通道抽象 + pico 协议通道
+  config/                配置加载与默认值
+  credential/            敏感凭据加密存储
+  events/                运行时事件总线
+  gateway/               HTTP gateway 服务（health/ready/reload）
+  heartbeat/             心跳服务
+  identity/              agent 身份
+  isolation/             进程隔离（平台相关）
+  logger/                日志
+  mcp/                   MCP server 管理与工具发现
+  media/                 媒体文件存储与清理
+  memory/                append-only JSONL 会话/任务持久化
+  memorywrite/           memory 写入统一护栏（锁/原子写/revision/密钥/体积）
+  netbind/               监听地址与端口绑定
+  pid/                   pid 文件与单例
+  providers/             模型 provider（OpenAI 兼容 / Anthropic Messages）
+  routing/               入站路由
+  session/               会话抽象、canonical key/alias、JSONL 适配
+  skills/                技能加载
+  state/                 进程级状态
+  taskstate/             会话任务状态（状态机/轮次/待办）
+  tokenizer/             token 估算
+  tools/                 工具注册表与全部工具
+    fs/                  文件与图片/发送文件工具
+    integration/         任务/技能/Web/MCP 等集成工具
+    shared/              工具结果与 diff 公共结构
 scripts/                 构建、测试、测量、文档检查脚本
 docs/                    本文档集（只保留有效中文文档）
 ```
 
-## 入口：cmd/chagent/main.go
+## 入口：cmd/chagent
 
-- `cmd/chagent/main.go`：cobra 根命令，注册 `gateway` 等子命令；在 Linux/Android 上
-  检测 Termux 环境并设置 `SSL_CERT_FILE`。
-- `cmd/chagent/internal/gateway/command.go`：`gateway` 子命令（别名 `g`），
-  flags 包括 `--debug`、`--allow-empty`、`--host`。
-- `cmd/chagent/internal/agent/command.go`：`agent` 子命令。
-- 其余 `internal/` 子包对应 cron/mcp/model/skills/status/version 命令功能。
+- `cmd/chagent/main.go`：cobra 根命令，只注册 `gateway` 与 `version` 两个子命令；
+  支持全局 `--no-color`；在 Linux/Android 上检测 Termux 环境并设置 `SSL_CERT_FILE`。
+- `cmd/chagent/internal/gateway/command.go`：`gateway` 子命令；唯一 flag 是 `--name`
+  （config 使用 pico token 占位符时用于推导 token）。其余行为全部来自 `config.json`。
+- `cmd/chagent/internal/version/command.go`：`version` 子命令（别名 `v`）。
+- `cmd/gen-tools-contract/main.go`：从 `config.ToolsConfig`（分组键）与
+  `config.FlatToolAliases`（扁平键）生成工具键契约 JSON/TS/JS，供 server/web/mole 共用。
+- `cmd/memory-capture`、`cmd/memory-consolidate`、`cmd/memory-migrate`：记忆维护/迁移的独立命令，
+  供维护调度与离线迁移复用。
 
 ## 进程与单例：pkg/pid
 
-- `pkg/pid/pidfile.go`：pid 文件写入/校验/清理；文件名固定 `.dchagent.pid`
-  （即使工作区名不同也一致）。
-- `PidFileData`：JSON 结构 `{pid, token, version, port, host}`，写入工作区根目录。
+- `pkg/pid/pidfile.go`：pid 文件写入/校验/清理；文件名为 `.chagent.pid`，
+  写入**网关实际工作区**（`cfg.WorkspacePath()`）根目录。
+- `PidFileData`：JSON 结构 `{pid, token, version, port, host}`。
 - 单例语义：已存在有效 pid 文件且进程存活（`isProcessRunning` + `isChagentProcess`）时，
   拒绝再次启动；pid == 1（容器内 init）视为陈旧；陈旧 pid 文件自动清理后继续启动。
-- `pkg/pid/process_name.go`：检测 pid 对应进程是否为本仓库二进制（`chagent`/`chagent`）。
+- `pkg/pid/process_name.go`：检测 pid 对应进程是否为本仓库二进制。
 - `port=0` 时由系统分配端口，pid 文件记录实际端口。
 
 ## 通道：pkg/channels 与 pkg/channels/pico
@@ -78,16 +103,19 @@ docs/                    本文档集（只保留有效中文文档）
 - `context_config.go`：工作区上下文 / 运行时上下文 / 自主配置的默认值与校验
   （见 [workspace-context](workspace-context.zh.md)、[runtime-context](runtime-context.zh.md)、
   [taskstate-autonomy](taskstate-autonomy.zh.md)）。
+- `config.go`：`tools.*` 工具组配置（glob/grep/goal/session_query 等）。
+- `flat_tool_aliases.go`：兼容外部界面的扁平工具开关归一化。
+- `deprecated_tool_keys.go`：已删除/合并工具键 → 替代映射；加载时输出 WARN、不阻断启动。
 - `gateway.go` / `config_channel.go` / `security.go`：gateway 配置、通道设置、敏感值安全存储。
 - 工作区回退：`CHAGENT_WORKSPACE` 未设置时，默认 `$CHAGENT_HOME/workspace`
   （`pkg.WorkspaceName`）。加载配置**不写回**原文件；pico token 只在内存中由 `--name` 派生。
 
 ## Gateway 服务：pkg/gateway
 
-- `pkg/gateway/gateway.go`：`gateway.Run` 组装 services（cron、heartbeat、media、
-  channel manager、health server），注册 `GET /health`、`GET /ready`、
-  `POST /reload`；监听 `SIGTERM` 后超时（`serviceShutdownTimeout=30s`、
-  `gracefulShutdownTimeout=15s`）内退出并清理 pid。
+- `pkg/gateway/gateway.go`：`gateway.Run` 组装 services（heartbeat、media、channel manager、
+  health server），注册 `GET /health`、`GET /ready`、`POST /reload`；监听 `SIGTERM` 后
+  超时（`serviceShutdownTimeout=30s`、`gracefulShutdownTimeout=15s`）内退出并清理 pid。
+  本地 cron 已移除，定时任务由 Server 负责。
 - `pkg/gateway/listen.go`：监听地址解析与端口分配（port=0 场景）。
 - `pkg/gateway/events.go`：gateway 事件绑定。
 - `pkg/health/`：`/health`、`/ready` 的实现（`StatusResponse`、`Server`），
@@ -95,21 +123,48 @@ docs/                    本文档集（只保留有效中文文档）
 
 ## 模型 provider：pkg/providers
 
-- `pkg/providers/registry.go` / `factory_provider.go`：按 `provider` 名字创建模型 provider。
-- 只保留两类通用协议：OpenAI Chat Completions 兼容（`openai` + 30 个预设别名，
+- `pkg/providers/factory_provider.go` + `legacy_provider.go`：按配置创建 provider；
+  对外入口为 `CreateProvider`/`CreateProviderFromConfig`。
+- 只保留两类通用协议：OpenAI Chat Completions 兼容（`openai` + 预设别名，
   统一走 `httpapi.HTTPProvider`）与 Anthropic Messages 兼容
   （`anthropic`/`anthropic-messages`/`anthropic-bearer`，走 `anthropic_messages/`）。
 - 目录：`anthropic_messages/`、`common/`、`httpapi/`、`openai_compat/`、
-  `protocoltypes/`、`messageutil/`；`provider_metadata.go` 维护协议/预设元数据。
-- 厂商专属协议（Gemini/Azure/Bedrock/Copilot/CLI/OAuth/Antigravity）已删除；
-  自定义 OpenAI 兼容服务用 `provider: "openai"` + `api_base` 接入。
+  `messageutil/`、`protocoltypes/`；`provider_metadata.go`、`provider_catalog.go`、
+  `model_ref.go`、`fallback.go`、`cooldown.go`、`ratelimiter.go`、`error_classifier.go`
+  维护协议元数据、模型引用、回退与限流。
+- 自定义 OpenAI 兼容服务用 `provider: "openai"` + `api_base` 接入。
 
 ## Agent 与上下文：pkg/agent
 
 - `pkg/agent/agent.go`、`agent_init.go`：`AgentLoop`/`AgentInstance` 初始化，
-  共享工具注册（web/message/reaction/send_file/load_image/skills/spawn/subagent/…），
-  每 agent 的工具可用 `tools.<name>.enabled` 控制。
-- `pkg/agent/instance.go`：agent 实例装配；task/todo/skill 工具在实例级注册。
+  共享工具注册（web/send_file/load_image/subagent 控制面等），
+  每 agent 的工具可用 `tools.<group>.enabled` 控制。
+- `pkg/agent/instance.go`：agent 实例装配；文件/搜索/任务/goal/技能/记忆工具在实例级注册；
+  会话存储初始化（`initSessionStore`，JSONL 单后端、无回退）。
+- `pkg/agent/agent_message.go`、`agent_utils.go`：入站消息处理、路由会话分配
+  （`AllocateRouteSession`）、`resolveScopeKey`/`ensureSessionMetadata`。
+- `pkg/agent/pipeline*.go`、`turn_coord.go`、`turn_state.go`、`prestep.go`：
+  回合流水线、工具执行、上下文/历史构建。
+- `pkg/agent/context*.go`、`prompt*.go`、`prompt_policy.go`、`prompt_contributors.go`：
+  system prompt 构建、策略片段（P-01/P-02/P-11/P-21/P-22/P-23）、持久上下文来源注册。
+- `pkg/agent/memory.go`：`MemoryStore`（索引 `memory/MEMORY.md`、事实 `topics/`/`experiences/`、
+  日记 `YYYYMM/YYYYMMDD.md`）、子串检索、写入计数。
+- `pkg/agent/memory_tool.go`：`memory_search`/`memory_edit` 工具（含 `add_fact`）。
+- `pkg/agent/memory_audit.go`：exec 回合末审计 memory 指纹/密钥/体积。
+- `pkg/agent/memory_consolidate_wiring.go`：consolidate 的 Snapshot/Generate/Apply 接线（可选 LLM）。
+- `pkg/agent/memory_index.go`：索引脏标记 + 去抖惰性重建、读缓存、自适应注入预算
+  （`DefaultMemoryInjectMaxTokens=4096`、8% 窗口比例、超限“已省略”提示）。
+- `pkg/agent/memory_context_source.go`：把记忆索引 + 今日日记作为持久上下文消息注入
+  （移出静态 system prompt，保持静态前缀哈希稳定）。
+- `pkg/agent/memory_capture.go` / `memory_capture_runtime.go`：回合结束记忆捕获
+  （O_APPEND 快路径、无 LLM）。
+- `pkg/agent/memory_consolidate.go` / `memory_consolidate_runtime.go`：冷通道记忆整理。
+- `pkg/agent/memory_migrate.go`：旧版 memory 迁移。
+- `pkg/agent/maintenance.go`：非阻断维护调度器（hot/cold 分离、空闲阈值、单飞、deadline）。
+- `pkg/agent/notify_queue.go`：system/异步通知有界队列（容量 64），主循环不阻塞。
+- `pkg/agent/spill.go`：超大工具结果落盘 `<workspace>/.chagent/spill/`，返回可回读定位符。
+- `pkg/agent/tool_result_prune.go`：历史工具结果裁剪。
+- `pkg/agent/tool_batch.go`：并行工具批调度。
 - `pkg/agent/workspacecontext/`：工作区指令发现（`discovery.go`）、渲染（`render.go`）、
   组合（`compose.go`）、摘要（`digest.go`）、投影（`projector.go`），
   见 [workspace-context](workspace-context.zh.md)。
@@ -117,11 +172,11 @@ docs/                    本文档集（只保留有效中文文档）
   运行时上下文持久化、工作区指令注入与失效。
 - `pkg/agent/runtime_context.go`：P-08 运行时快照渲染与摘要，
   见 [runtime-context](runtime-context.zh.md)。
-- `pkg/agent/autonomy_runtime.go`：自主续跑驱动、P-10 轮次 prompt、P-18 进程守卫，
-  见 [taskstate-autonomy](taskstate-autonomy.zh.md)。
+- `pkg/agent/autonomy_runtime.go`：自主续跑驱动、P-10 轮次 prompt、P-18 进程守卫、
+  进展判定，见 [taskstate-autonomy](taskstate-autonomy.zh.md)。
 - `pkg/agent/taskstate_context.go`：TaskState 作为 durable context 注入。
-- 其他：`threading`（`thinking.go`）、`steering.go`、`subturn.go`、`context_manager.go`、
-  `prompt*.go`、`pipeline*.go`、`hooks.go`/`hook_mount.go`（hook 系统）。
+- 其他：`thinking.go`、`steering.go`、`subturn.go`、`context_manager.go`、
+  `hooks.go`/`hook_mount.go`（hook 系统）、`discovery.go`（对等 agent 发现）。
 
 ## 任务状态：pkg/taskstate
 
@@ -129,19 +184,38 @@ docs/                    本文档集（只保留有效中文文档）
   `BlockedReason`；常量 `DefaultMaxRounds=20`、`MaxRoundsLimit=200`、
   `DefaultNoProgressRounds=3`、`DefaultBlockedThreshold=3`。
 - `pkg/taskstate/transitions.go`：状态机转换（active/paused/blocked/complete）。
-- 相关工具：`pkg/tools/integration/task_get.go`、`task_update.go`、`todo_write.go`、
+- 相关工具：`pkg/tools/integration/task_get.go`、`task_update.go`（`todos` 待办清单）；
   `pkg/agent/taskstate_context.go`、`pkg/agent/autonomy_runtime.go`。
+- 持久目标：`pkg/tools/goal/`（`goal` 工具，`state/goals/*.json`）。
+
+## 记忆写入护栏：pkg/memorywrite
+
+- `memorywrite.go`：允许路径与体积上限（`IndexMaxBytes=8 KiB`、`FactMaxBytes=32 KiB`）、
+  `Update`/`Write` 原子写 + `.bak`、revision。
+- `lock.go` / `lock_file_unix.go` / `lock_file_other.go`：进程级 flock（跨进程串行）。
+- `validate.go`：密钥/凭据扫描与体积校验。
+- `path.go`：memory 路径解析与 symlink 逃逸防护。
 
 ## 工具：pkg/tools
 
-- `pkg/tools/registry.go`：工具注册表与启停（`tools.<name>.enabled`）。
-- `pkg/tools/fs/`：文件系统工具（`read_file`、`write_file`、`edit_file`、
-  `append_file`、`list_dir`、`load_image`、`send_file`、`read_file(...)` 行读取）。
-- `pkg/tools/integration/`：集成工具
-  （`message`、`reaction`、`web_search`、`web_fetch`、`spawn`、
-  `spawn_status`、`subagent`、`delegate`、`task_get`、`task_update`、`todo_write`、
-  `skill`、`find_skills`、`install_skill`、MCP、搜索）。
-- `pkg/tools/shell.go`：`exec` 工具；`session.go`、`spawn.go`：子进程/会话管理。
+- `pkg/tools/registry.go`：工具注册表、启停、结果限长/执行超时注入。
+- `pkg/tools/resultlimit.go`：工具结果默认 4000 token 上限、head+tail 截断、spill 定位符。
+- `pkg/tools/toolloop.go`：legacy 子代理回退循环；工具按 `ConcurrencySafe` 分批（安全批并行、独占串行）。
+- `pkg/tools/shell.go`：`exec` 工具（run/list/poll/read/write/kill/send-keys、后台/PTY）。
+- `pkg/tools/session.go`：后台 shell/PTY 会话管理、输出缓冲与完成通知。
+- `pkg/tools/subagent.go`：委派族统一入口 `subagent`（async/agent_id/timeout）。
+- `pkg/tools/search_tool.go`：`tool_search{mode}`（合并旧 BM25/regex 发现工具）。
+- `pkg/tools/fs/`：`read_file`（lines/bytes 单实现）、`write_file`、`edit_file`
+  （`mode=replace` 单文件替换 / `mode=patch` 多文件多 hunk 原子补丁，`patch.go`）、
+  `append_file`、`load_image`、`send_file`、memory 写入护栏接线。
+- `pkg/tools/fssearch/`：`glob`、`grep`。
+- `pkg/tools/goal/`：`goal`（create/get/update/list）。
+- `pkg/tools/sessionquery/`：`session_search`、`session_trace`。
+- `pkg/tools/subagentctl/`：`list_agents`、`wait_agent`、`interrupt_agent`。
+- `pkg/tools/mcpresources/`：MCP resources 三件套。
+- `pkg/tools/integration/`：任务（`task_get`/`task_update`）、技能（`skill`）、
+  Web（`web_fetch`/`web_search`）、MCP 工具、`reaction`。
+- `pkg/tools/shared/`：工具结果、diff 公共结构。
 - 工具详细清单见 [参考：工具](../reference/tools.zh.md)。
 
 ## 脚本
@@ -152,6 +226,7 @@ docs/                    本文档集（只保留有效中文文档）
 - `scripts/measure-startup.sh`：体积/启动时间/内存测量。
 - `scripts/lint-docs.sh`：文档命名与目录约定 lint。
 - `scripts/run-integration-tests.sh`：集成测试。
+- `scripts/check-model-visible-chinese.py`：模型可见文本语言审计。
 
 ## 相关文档
 

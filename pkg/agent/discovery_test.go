@@ -80,7 +80,6 @@ func TestAgentRegistry_ListSpawnableAgentsRespectsPermissions(t *testing.T) {
 		{ID: "child2"},
 		{ID: "restricted"},
 	})
-	cfg.Tools.Spawn.Enabled = true
 	cfg.Tools.Subagent.Enabled = true
 
 	al := NewAgentLoop(cfg, bus.NewMessageBus(), &mockRegistryProvider{})
@@ -95,7 +94,7 @@ func TestAgentRegistry_ListSpawnableAgentsRespectsPermissions(t *testing.T) {
 	}
 }
 
-func TestAgentRegistry_ListSpawnableAgentsRequiresSpawnTool(t *testing.T) {
+func TestAgentRegistry_ListSpawnableAgentsRequiresSubagentTool(t *testing.T) {
 	cfg := testCfg([]config.AgentConfig{
 		{
 			ID:      "parent",
@@ -106,13 +105,12 @@ func TestAgentRegistry_ListSpawnableAgentsRequiresSpawnTool(t *testing.T) {
 		},
 		{ID: "child"},
 	})
-	cfg.Tools.Subagent.Enabled = true
 
 	al := NewAgentLoop(cfg, bus.NewMessageBus(), &mockRegistryProvider{})
 	defer al.Close()
 
 	if descriptors := al.GetRegistry().ListSpawnableAgents("parent"); len(descriptors) != 0 {
-		t.Fatalf("expected no spawnable descriptors without spawn tool, got %+v", descriptors)
+		t.Fatalf("expected no spawnable descriptors without subagent tool, got %+v", descriptors)
 	}
 }
 
@@ -166,7 +164,6 @@ Handle restricted work.
 	})
 	cfg.Tools.ReadFile.Enabled = true
 	cfg.Tools.WriteFile.Enabled = true
-	cfg.Tools.Spawn.Enabled = true
 	cfg.Tools.Subagent.Enabled = true
 
 	al := NewAgentLoop(cfg, bus.NewMessageBus(), &mockRegistryProvider{})
@@ -241,7 +238,6 @@ Investigate deeply.
 		{ID: "research", Workspace: researchWorkspace},
 	})
 	cfg.Tools.ReadFile.Enabled = true
-	cfg.Tools.Spawn.Enabled = true
 	cfg.Tools.Subagent.Enabled = true
 
 	al := NewAgentLoop(cfg, bus.NewMessageBus(), &mockRegistryProvider{})
@@ -311,7 +307,6 @@ Investigate deeply.
 		{ID: "research", Workspace: researchWorkspace},
 	})
 	cfg.Tools.ReadFile.Enabled = true
-	cfg.Tools.Spawn.Enabled = true
 	cfg.Tools.Subagent.Enabled = true
 
 	al := NewAgentLoop(cfg, bus.NewMessageBus(), &mockRegistryProvider{})
@@ -361,7 +356,6 @@ Generalist.
 		{ID: "main", Default: true, Workspace: mainWorkspace},
 	})
 	cfg.Tools.ReadFile.Enabled = true
-	cfg.Tools.Spawn.Enabled = true
 	cfg.Tools.Subagent.Enabled = true
 
 	al := NewAgentLoop(cfg, bus.NewMessageBus(), &mockRegistryProvider{})

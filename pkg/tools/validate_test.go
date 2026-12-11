@@ -4,6 +4,9 @@ import (
 	"context"
 	"strings"
 	"testing"
+
+	"github.com/modelcontextprotocol/go-sdk/mcp"
+	"github.com/stretchr/testify/require"
 )
 
 // Ensure imports are used.
@@ -124,15 +127,235 @@ func TestValidateToolArgs(t *testing.T) {
 			args: map[string]any{"flag": true},
 		},
 		{
-			name: "boolean type wrong",
+			// BeforeTool hook 可能在参数校验前把布尔值改写成字符串。
+			name: "boolean type tolerates true/false strings",
 			schema: map[string]any{
 				"type": "object",
 				"properties": map[string]any{
 					"flag": map[string]any{"type": "boolean"},
 				},
 			},
-			args:    map[string]any{"flag": "true"},
+			args: map[string]any{"flag": "true"},
+		},
+		{
+			name: "boolean type tolerates false string",
+			schema: map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"flag": map[string]any{"type": "boolean"},
+				},
+			},
+			args: map[string]any{"flag": "false"},
+		},
+		{
+			name: "boolean type rejects other strings",
+			schema: map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"flag": map[string]any{"type": "boolean"},
+				},
+			},
+			args:    map[string]any{"flag": "yes"},
 			wantErr: "expected boolean",
+		},
+		{
+			name: "boolean type rejects numbers",
+			schema: map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"flag": map[string]any{"type": "boolean"},
+				},
+			},
+			args:    map[string]any{"flag": float64(1)},
+			wantErr: "expected boolean",
+		},
+		{
+			name: "minimum and maximum within range",
+			schema: map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"count": map[string]any{"type": "integer", "minimum": 1.0, "maximum": 10.0},
+				},
+			},
+			args: map[string]any{"count": float64(5)},
+		},
+		{
+			name: "minimum boundary value accepted",
+			schema: map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"count": map[string]any{"type": "integer", "minimum": 1, "maximum": 10},
+				},
+			},
+			args: map[string]any{"count": 1},
+		},
+		{
+			name: "value below minimum rejected",
+			schema: map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"count": map[string]any{"type": "integer", "minimum": 1.0, "maximum": 10.0},
+				},
+			},
+			args:    map[string]any{"count": float64(0)},
+			wantErr: "less than minimum",
+		},
+		{
+			name: "value above maximum rejected",
+			schema: map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"count": map[string]any{"type": "integer", "minimum": 1.0, "maximum": 10.0},
+				},
+			},
+			args:    map[string]any{"count": float64(11)},
+			wantErr: "greater than maximum",
+		},
+		{
+			name: "minLength and maxLength within range",
+			schema: map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"name": map[string]any{"type": "string", "minLength": 2, "maxLength": 4},
+				},
+			},
+			args: map[string]any{"name": "abcd"},
+		},
+		{
+			name: "string shorter than minLength rejected",
+			schema: map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"name": map[string]any{"type": "string", "minLength": 2, "maxLength": 4},
+				},
+			},
+			args:    map[string]any{"name": "a"},
+			wantErr: "less than minLength",
+		},
+		{
+			name: "string longer than maxLength rejected",
+			schema: map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"name": map[string]any{"type": "string", "minLength": 2, "maxLength": 4},
+				},
+			},
+			args:    map[string]any{"name": "abcdef"},
+			wantErr: "greater than maxLength",
+		},
+		{
+			name: "pattern match accepted",
+			schema: map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"id": map[string]any{"type": "string", "pattern": `^[a-z]+_[0-9]+$`},
+				},
+			},
+			args: map[string]any{"id": "abc_123"},
+		},
+		{
+			name: "pattern mismatch rejected",
+			schema: map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"id": map[string]any{"type": "string", "pattern": `^[a-z]+_[0-9]+$`},
+				},
+			},
+			args:    map[string]any{"id": "ABC-123"},
+			wantErr: "does not match pattern",
+		},
+		{
+			name: "anyOf one branch satisfied",
+			schema: map[string]any{
+				"anyOf": []any{
+					map[string]any{"required": []string{"path"}},
+					map[string]any{"required": []string{"url"}},
+				},
+				"properties": map[string]any{
+					"path": map[string]any{"type": "string"},
+					"url":  map[string]any{"type": "string"},
+				},
+			},
+			args: map[string]any{"url": "https://example.com/a.png"},
+		},
+		{
+			name: "anyOf no branch satisfied",
+			schema: map[string]any{
+				"anyOf": []any{
+					map[string]any{"required": []string{"path"}},
+					map[string]any{"required": []string{"url"}},
+				},
+				"properties": map[string]any{
+					"path": map[string]any{"type": "string"},
+					"url":  map[string]any{"type": "string"},
+				},
+			},
+			args:    map[string]any{},
+			wantErr: "do not match anyOf",
+		},
+		{
+			name: "anyOf branch with type constraint",
+			schema: map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"value": map[string]any{
+						"anyOf": []any{
+							map[string]any{"type": "string", "maxLength": 3},
+							map[string]any{"type": "integer", "minimum": 100},
+						},
+					},
+				},
+			},
+			args: map[string]any{"value": float64(200)},
+		},
+		{
+			name: "anyOf branch type constraint violated",
+			schema: map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"value": map[string]any{
+						"anyOf": []any{
+							map[string]any{"type": "string", "maxLength": 3},
+							map[string]any{"type": "integer", "minimum": 100},
+						},
+					},
+				},
+			},
+			args:    map[string]any{"value": "toolong"},
+			wantErr: "does not match anyOf",
+		},
+		{
+			name: "nested object keywords recurse",
+			schema: map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"inner": map[string]any{
+						"type": "object",
+						"properties": map[string]any{
+							"score": map[string]any{"type": "number", "minimum": 0, "maximum": 1},
+							"label": map[string]any{"type": "string", "maxLength": 5},
+						},
+					},
+				},
+			},
+			args: map[string]any{
+				"inner": map[string]any{"score": float64(2), "label": "ok"},
+			},
+			wantErr: "greater than maximum",
+		},
+		{
+			name: "array item keywords recurse",
+			schema: map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"scores": map[string]any{
+						"type":  "array",
+						"items": map[string]any{"type": "number", "minimum": 0},
+					},
+				},
+			},
+			args:    map[string]any{"scores": []any{float64(1), float64(-1)}},
+			wantErr: "less than minimum",
 		},
 		{
 			name: "required as []any from MCP deserialization",
@@ -438,4 +661,192 @@ func TestValidateToolArgs_RealSchemas(t *testing.T) {
 			}
 		})
 	}
+}
+
+// stubMCPManager 是 MCPManager 的测试替身，只验证校验层，不发起真实调用。
+type stubMCPManager struct{}
+
+func (stubMCPManager) CallTool(
+	_ context.Context,
+	_, _ string,
+	_ map[string]any,
+) (*mcp.CallToolResult, error) {
+	return &mcp.CallToolResult{
+		Content: []mcp.Content{&mcp.TextContent{Text: "stub mcp result"}},
+	}, nil
+}
+
+// TestValidateToolArgsWithOptions_AdditionalPropertiesDefault 验证宽松模式只在
+// schema 未显式声明 additionalProperties 时生效，且显式 false 仍然严格、
+// 嵌套对象继承宽松模式。
+func TestValidateToolArgsWithOptions_AdditionalPropertiesDefault(t *testing.T) {
+	schema := map[string]any{
+		"type": "object",
+		"properties": map[string]any{
+			"query": map[string]any{"type": "string"},
+		},
+	}
+	args := map[string]any{"query": "golang", "extra": float64(1)}
+
+	// 首方工具默认严格。
+	require.Error(t, validateToolArgsWithOptions(schema, args, validateOptions{}))
+
+	// MCP/第三方工具的宽松默认。
+	require.NoError(t, validateToolArgsWithOptions(schema, args, validateOptions{
+		allowAdditionalByDefault: true,
+	}))
+
+	// 显式 additionalProperties:false 优先于宽松默认。
+	explicitStrict := map[string]any{
+		"type":                 "object",
+		"properties":           map[string]any{"query": map[string]any{"type": "string"}},
+		"additionalProperties": false,
+	}
+	require.Error(t, validateToolArgsWithOptions(explicitStrict, args, validateOptions{
+		allowAdditionalByDefault: true,
+	}))
+
+	// 已知属性的类型约束在宽松模式下仍然生效。
+	require.Error(t, validateToolArgsWithOptions(schema, map[string]any{
+		"query": float64(1), "extra": true,
+	}, validateOptions{allowAdditionalByDefault: true}))
+
+	// 宽松模式递归作用于嵌套对象。
+	nested := map[string]any{
+		"type": "object",
+		"properties": map[string]any{
+			"inner": map[string]any{
+				"type":       "object",
+				"properties": map[string]any{"a": map[string]any{"type": "string"}},
+			},
+		},
+	}
+	require.NoError(t, validateToolArgsWithOptions(nested, map[string]any{
+		"inner": map[string]any{"a": "x", "b": float64(2)},
+	}, validateOptions{allowAdditionalByDefault: true}))
+	require.Error(t, validateToolArgsWithOptions(nested, map[string]any{
+		"inner": map[string]any{"a": "x", "b": float64(2)},
+	}, validateOptions{}))
+
+	// 非布尔形式（additionalProperties 为子 schema）回退到调用方默认值：
+	// MCP 宽松语义下不误判为严格。
+	schemaForm := map[string]any{
+		"type":                 "object",
+		"properties":           map[string]any{"query": map[string]any{"type": "string"}},
+		"additionalProperties": map[string]any{"type": "string"},
+	}
+	require.NoError(t, validateToolArgsWithOptions(schemaForm, args, validateOptions{
+		allowAdditionalByDefault: true,
+	}))
+	require.Error(t, validateToolArgsWithOptions(schemaForm, args, validateOptions{}))
+}
+
+// TestValidateToolArgs_MCPToolAllowsUnknownProperties 验证 MCP 工具通过
+// AdditionalPropertiesAllowed 能力在注册表校验中获得宽松模式，而首方工具
+// 保持严格。
+func TestValidateToolArgs_MCPToolAllowsUnknownProperties(t *testing.T) {
+	mcpSchema := map[string]any{
+		"type": "object",
+		"properties": map[string]any{
+			"query": map[string]any{"type": "string"},
+		},
+		"required": []string{"query"},
+	}
+
+	mcpTool := NewMCPTool(stubMCPManager{}, "test_server", &mcp.Tool{
+		Name:        "search",
+		Description: "search tool",
+		InputSchema: mcpSchema,
+	})
+	require.True(t, mcpTool.AdditionalPropertiesAllowed(), "MCP tools must opt into lenient additionalProperties")
+
+	r := NewToolRegistry()
+	r.Register(mcpTool)
+
+	// 服务端 schema 未声明 additionalProperties 时允许未知属性。
+	result := r.Execute(context.Background(), mcpTool.Name(), map[string]any{
+		"query":           "golang",
+		"new_server_flag": true,
+	})
+	require.False(t, result.IsError, "MCP unknown property should be accepted: %s", result.ForLLM)
+	require.Contains(t, result.ForLLM, "stub mcp result")
+
+	// 已知属性的类型约束仍然生效。
+	result = r.Execute(context.Background(), mcpTool.Name(), map[string]any{"query": float64(1)})
+	require.True(t, result.IsError)
+	require.Contains(t, result.ForLLM, "expected string")
+
+	// 首方工具默认严格：同样的 schema 拒绝未知属性。
+	firstParty := NewToolRegistry()
+	firstParty.Register(&mockRegistryTool{
+		name:   "first_party_search",
+		desc:   "first party tool",
+		params: mcpSchema,
+		result: SilentResult("ok"),
+	})
+	result = firstParty.Execute(context.Background(), "first_party_search", map[string]any{
+		"query": "golang",
+		"extra": true,
+	})
+	require.True(t, result.IsError)
+	require.Contains(t, result.ForLLM, "unexpected property")
+}
+
+// TestValidateToolArgs_LoadImageAnyOf 验证真实的 load_image schema 的 anyOf
+// 约束通过注册表校验生效：path/url 至少提供一个。
+func TestValidateToolArgs_LoadImageAnyOf(t *testing.T) {
+	tool := NewLoadImageTool(t.TempDir(), false, 0, nil)
+	params := tool.Parameters()
+
+	r := NewToolRegistry()
+	r.Register(tool)
+
+	// 两者都不提供：校验层拒绝，且错误信息点明 anyOf。
+	result := r.Execute(context.Background(), "load_image", map[string]any{})
+	require.True(t, result.IsError, "load_image without path/url must fail validation")
+	require.Contains(t, result.ForLLM, "参数无效")
+	require.Contains(t, result.ForLLM, "anyOf")
+
+	// 提供 path：通过校验（随后因测试环境缺少 channel 而失败，但不是参数校验失败）。
+	result = r.Execute(context.Background(), "load_image", map[string]any{"path": "a.png"})
+	require.NotContains(t, result.ForLLM, "参数无效")
+
+	// 首方严格默认：未知属性仍被拒绝。
+	require.ErrorContains(t,
+		validateToolArgs(params, map[string]any{"path": "a.png", "hack": true}),
+		"unexpected property",
+	)
+}
+
+// TestValidateToolArgs_WebSearchCountBounds 验证真实的 web_search schema 的
+// minimum/maximum 通过注册表校验生效：count 越界产生明确错误。
+func TestValidateToolArgs_WebSearchCountBounds(t *testing.T) {
+	tool, err := NewWebSearchTool(WebSearchToolOptions{
+		KagiEnabled:    true,
+		KagiAPIKeys:    []string{"test-key"},
+		KagiMaxResults: 5,
+	})
+	require.NoError(t, err)
+	require.NotNil(t, tool, "web_search tool should be constructed for kagi test provider")
+
+	// 合法 count 通过 schema 校验（不实际执行，避免网络依赖）。
+	require.NoError(t, validateToolArgs(tool.Parameters(), map[string]any{
+		"query": "golang", "count": float64(5),
+	}))
+
+	r := NewToolRegistry()
+	r.Register(tool)
+
+	result := r.Execute(context.Background(), "web_search", map[string]any{
+		"query": "golang", "count": float64(11),
+	})
+	require.True(t, result.IsError, "count above maximum must fail validation")
+	require.Contains(t, result.ForLLM, "参数无效")
+	require.Contains(t, result.ForLLM, "maximum")
+
+	result = r.Execute(context.Background(), "web_search", map[string]any{
+		"query": "golang", "count": float64(0),
+	})
+	require.True(t, result.IsError, "count below minimum must fail validation")
+	require.Contains(t, result.ForLLM, "minimum")
 }

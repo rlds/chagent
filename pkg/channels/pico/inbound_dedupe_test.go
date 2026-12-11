@@ -103,9 +103,11 @@ func TestAcceptInboundMessageExpiry(t *testing.T) {
 	if ch.acceptInboundMessage("s", "m") {
 		t.Fatal("duplicate should be rejected")
 	}
-	ch.inboundSeenMu.Lock()
-	ch.inboundSeen["s|m"] = time.Now().Add(-31 * time.Minute)
-	ch.inboundSeenMu.Unlock()
+	ch.ensureDedupTables()
+	shard := ch.inboundSeen.shardFor("s|m")
+	shard.mu.Lock()
+	shard.items["s|m"] = time.Now().Add(-31 * time.Minute)
+	shard.mu.Unlock()
 	if !ch.acceptInboundMessage("s", "m") {
 		t.Fatal("expired entry should be accepted again")
 	}

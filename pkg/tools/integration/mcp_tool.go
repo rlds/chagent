@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 	"unicode/utf8"
 
@@ -78,7 +79,72 @@ func (t *MCPTool) SetEventPublisher(eventBus runtimeevents.Bus) {
 	t.runtimeEvents = eventBus
 }
 
-const maxMCPInlineTextRunes = 16 * 1024
+// AdditionalPropertiesAllowed 让注册表对 MCP/第三方工具采用 JSON Schema 的
+// 默认语义：schema 未显式声明 "additionalProperties" 时允许未知属性。
+// MCP 服务端的 inputSchema 通常省略该键，且可能随服务端升级新增字段，
+// 因此不应按首方工具的"缺省拒绝"规则拦截。
+//
+// 它对应 pkg/tools 中的 AdditionalPropertiesAllowed 可选接口（结构化实现）。
+func (t *MCPTool) AdditionalPropertiesAllowed() bool {
+	return true
+}
+
+const (
+	// maxMCPInlineTextRunes 是 MCP 文本结果默认保留在模型上下文中的上限。
+	// 超过该上限时完整文本会落盘为 artifact，模型只看到摘要与路径。
+	maxMCPInlineTextRunes = 16 * 1024
+	// structuredMCPArtifactMinRunes 是结构化/JSON MCP 结果强制落盘 artifact 的
+	// 最小规模。结构化结果常被 skill 当作文件输入（如告警上下文/白名单 JSON），
+	// 即使远低于内联上限也应提供可读取的 artifact 路径，避免模型手工复制。
+	structuredMCPArtifactMinRunes = 1024
+)
+
+// MCP artifact 保留与清理：避免降低结构化阈值后 .artifacts/mcp 无限增长。
+const (
+	mcpArtifactMaxAge          = 7 * 24 * time.Hour
+	mcpArtifactCleanupInterval = time.Hour
+)
+
+var (
+	mcpArtifactCleanupMu   sync.Mutex
+	mcpArtifactCleanupLast = map[string]time.Time{}
+)
+
+// cleanupOldMCPArtifacts 删除指定 artifact 目录下超过保留期的普通文件。
+// 每个目录每小时最多扫描一次，失败不阻断主流程。
+func cleanupOldMCPArtifacts(dir string) int {
+	dir = strings.TrimSpace(dir)
+	if dir == "" {
+		return 0
+	}
+	now := time.Now()
+	mcpArtifactCleanupMu.Lock()
+	defer mcpArtifactCleanupMu.Unlock()
+	if last, ok := mcpArtifactCleanupLast[dir]; ok && now.Sub(last) < mcpArtifactCleanupInterval {
+		return 0
+	}
+	mcpArtifactCleanupLast[dir] = now
+
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return 0
+	}
+	removed := 0
+	cutoff := now.Add(-mcpArtifactMaxAge)
+	for _, entry := range entries {
+		if entry.IsDir() || !strings.HasSuffix(entry.Name(), ".txt") {
+			continue
+		}
+		info, err := entry.Info()
+		if err != nil || !info.Mode().IsRegular() || !info.ModTime().Before(cutoff) {
+			continue
+		}
+		if err := os.Remove(filepath.Join(dir, entry.Name())); err == nil {
+			removed++
+		}
+	}
+	return removed
+}
 
 // sanitizeIdentifierComponent 规范化字符串，使其可安全用作下游
 // 提供方的工具/函数标识符的一部分。
@@ -453,7 +519,10 @@ func (t *MCPTool) normalizeResultContent(
 
 	forLLM := strings.Join(compactStrings(llmParts), "\n")
 	rawText := strings.Join(compactStrings(rawTextParts), "\n")
-	if artifactResult := t.persistLargeTextArtifact(rawText); artifactResult != nil {
+	// 结构化/JSON 结果即使未超过内联上限，也按较小阈值落盘 artifact：
+	// skill 直接消费 JSON 文件时不需要再手工重建；超过内联上限时同样落盘。
+	forceArtifact := shouldForceMCPArtifact(rawText, structuredContent != nil)
+	if artifactResult := t.persistTextArtifact(rawText, forceArtifact); artifactResult != nil {
 		artifactResult.Media = mediaRefs
 		return artifactResult
 	}
@@ -492,14 +561,39 @@ func structuredContentLLMPart(value any, existingLLMText string) (llmPart, rawJS
 	return "[MCP 结构化内容] " + sanitizeToolLLMContent(compact), compact
 }
 
-func (t *MCPTool) persistLargeTextArtifact(text string) *ToolResult {
+// persistTextArtifact 把较大的 MCP 文本保存到工作区 artifact。
+// force 为 true 时忽略内联上限，仅按结构化阈值决定是否落盘。
+// shouldForceMCPArtifact 判断 MCP 结果是否应强制落盘 artifact。
+// 结构化结果及 JSON 文本结果在达到较小阈值后都落盘，避免 skill 需要文件输入时
+// 模型手工复制 JSON 产生截断/笔误；普通日志类文本仍沿用 16KiB 内联上限。
+func shouldForceMCPArtifact(rawText string, hasStructuredContent bool) bool {
+	if utf8.RuneCountInString(rawText) < structuredMCPArtifactMinRunes {
+		return false
+	}
+	if hasStructuredContent {
+		return true
+	}
+	trimmed := strings.TrimSpace(rawText)
+	if !strings.HasPrefix(trimmed, "{") && !strings.HasPrefix(trimmed, "[") {
+		return false
+	}
+	return json.Valid([]byte(trimmed))
+}
+
+func (t *MCPTool) persistTextArtifact(text string, force bool) *ToolResult {
 	text = strings.TrimSpace(text)
 	limit := t.maxInlineTextRunes
 	if limit <= 0 {
 		limit = maxMCPInlineTextRunes
 	}
 	size := utf8.RuneCountInString(text)
-	if text == "" || size <= limit || t.workspace == "" {
+	if text == "" || t.workspace == "" {
+		return nil
+	}
+	if !force && size <= limit {
+		return nil
+	}
+	if force && size < structuredMCPArtifactMinRunes {
 		return nil
 	}
 
@@ -528,6 +622,7 @@ func (t *MCPTool) persistLargeTextArtifact(text string) *ToolResult {
 		_ = os.Remove(path)
 		return t.largeTextArtifactFallback(text, err)
 	}
+	cleanupOldMCPArtifacts(dir)
 
 	return &ToolResult{
 		ForLLM: fmt.Sprintf(

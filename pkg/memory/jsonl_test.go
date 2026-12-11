@@ -1,8 +1,10 @@
 package memory
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -1246,4 +1248,216 @@ func BenchmarkGetHistory_1000(b *testing.B) {
 	for i := 0; i < b.N; i++ {
 		_, _ = store.GetHistory(ctx, "bench")
 	}
+}
+
+// ---------------------------------------------------------------------------
+// T-MEM-01：JSONL 存储可恢复性（超大消息/损坏行）
+// ---------------------------------------------------------------------------
+
+// TestAddFullMessage_OversizedLineBounded 是 T-MEM-01 的“修复前失败”用例：
+// 单条消息序列化后超过 maxLineSize 时，写侧不能写出超长行；写入侧必须对
+// Content 做 head+tail+标记截断，且后续正常消息仍可读。修复前该消息会写出
+// >10MiB 的单行，读侧 bufio.Scanner 报 "token too long"，整个会话读取失败。
+func TestAddFullMessage_OversizedLineBounded(t *testing.T) {
+	store := newTestStore(t)
+	ctx := context.Background()
+
+	const originalContentBytes = maxLineSize + 512*1024 // 11MiB
+	headMarker := "HEAD-MARKER-"
+	tailMarker := "-TAIL-MARKER"
+	padding := originalContentBytes - len(headMarker) - len(tailMarker)
+	content := headMarker + strings.Repeat("A", padding) + tailMarker
+
+	if err := store.AddFullMessage(ctx, "oversize", providers.Message{
+		Role: "tool", Content: content, ToolCallID: "call-1",
+	}); err != nil {
+		t.Fatalf("AddFullMessage oversized: %v", err)
+	}
+	if err := store.AddMessage(ctx, "oversize", "user", "after-oversize"); err != nil {
+		t.Fatalf("AddMessage after oversized: %v", err)
+	}
+
+	history, err := store.GetHistory(ctx, "oversize")
+	if err != nil {
+		t.Fatalf("GetHistory after oversized message: %v", err)
+	}
+	if len(history) != 2 {
+		t.Fatalf("expected 2 messages, got %d", len(history))
+	}
+	truncated := history[0]
+	wantOriginal := fmt.Sprintf("original_content_bytes=%d", originalContentBytes)
+	if !strings.Contains(truncated.Content, "TRUNCATED") {
+		t.Fatalf("truncated content 缺少明确截断标记: %q", headTailPreview(truncated.Content))
+	}
+	if !strings.Contains(truncated.Content, wantOriginal) {
+		t.Fatalf("truncated content 缺少原始长度标记 %q: %q", wantOriginal, headTailPreview(truncated.Content))
+	}
+	if !strings.HasPrefix(truncated.Content, headMarker) {
+		t.Fatalf("truncated content 未保留头部: %q", headTailPreview(truncated.Content))
+	}
+	if !strings.HasSuffix(truncated.Content, tailMarker) {
+		t.Fatalf("truncated content 未保留尾部: %q", headTailPreview(truncated.Content))
+	}
+	if len(truncated.Content) >= originalContentBytes {
+		t.Fatalf("content 未被截断: len=%d original=%d", len(truncated.Content), originalContentBytes)
+	}
+	if truncated.Role != "tool" || truncated.ToolCallID != "call-1" {
+		t.Fatalf("截断后丢失非内容字段: role=%q tool_call_id=%q", truncated.Role, truncated.ToolCallID)
+	}
+	if history[1].Content != "after-oversize" {
+		t.Fatalf("超长消息之后的正常消息不可读: %+v", history[1])
+	}
+
+	assertJSONLLinesWithinLimit(t, store.jsonlPath("oversize"))
+
+	meta, err := store.GetSessionMeta(ctx, "oversize")
+	if err != nil {
+		t.Fatalf("GetSessionMeta: %v", err)
+	}
+	if meta.Count != 2 {
+		t.Fatalf("meta.Count = %d, want 2", meta.Count)
+	}
+}
+
+// TestAddFullMessage_OversizedNonContentSpilled 覆盖 Content 截断后仍超限的情况
+// （例如超大 tool_calls 参数）：必须退化为带原始长度的 spill 标记消息，保持 JSON 合法。
+func TestAddFullMessage_OversizedNonContentSpilled(t *testing.T) {
+	store := newTestStore(t)
+	ctx := context.Background()
+
+	hugeArgs := `{"blob":"` + strings.Repeat("C", maxLineSize) + `"}`
+	msg := providers.Message{
+		Role:    "assistant",
+		Content: strings.Repeat("D", maxLineSize),
+		ToolCalls: []providers.ToolCall{{
+			ID:       "call-9",
+			Type:     "function",
+			Function: &providers.FunctionCall{Name: "write_file", Arguments: hugeArgs},
+		}},
+	}
+	if err := store.AddFullMessage(ctx, "spill", msg); err != nil {
+		t.Fatalf("AddFullMessage spill: %v", err)
+	}
+
+	history, err := store.GetHistory(ctx, "spill")
+	if err != nil {
+		t.Fatalf("GetHistory spilled message: %v", err)
+	}
+	if len(history) != 1 {
+		t.Fatalf("expected 1 message, got %d", len(history))
+	}
+	if history[0].Role != "assistant" {
+		t.Fatalf("spill 消息未保留角色: %q", history[0].Role)
+	}
+	if !strings.Contains(history[0].Content, "SPILLED") {
+		t.Fatalf("spill 消息缺少标记: %q", headTailPreview(history[0].Content))
+	}
+	if !strings.Contains(history[0].Content, "original_line_bytes=") {
+		t.Fatalf("spill 消息缺少原始长度: %q", headTailPreview(history[0].Content))
+	}
+	assertJSONLLinesWithinLimit(t, store.jsonlPath("spill"))
+}
+
+// TestGetHistory_SkipsOversizedAndCorruptLines 是 T-MEM-01 的“修复前失败”用例：
+// 读侧遇到超长行/损坏行必须跳过并继续返回其余可解析消息，而不是让整个会话读取失败
+// （修复前超长行会让 bufio.Scanner 返回 token too long 错误）。
+func TestGetHistory_SkipsOversizedAndCorruptLines(t *testing.T) {
+	store := newTestStore(t)
+	ctx := context.Background()
+
+	var buf bytes.Buffer
+	buf.WriteString(`{"role":"user","content":"before-corrupt"}` + "\n")
+	buf.WriteString(`{not-json` + "\n")
+	// 模拟修复前版本已经写出的超长行（超过 maxLineSize）。
+	buf.WriteString(`{"role":"user","content":"` + strings.Repeat("B", maxLineSize) + `"}` + "\n")
+	buf.WriteString(`{"role":"assistant","content":"after-oversize"}` + "\n")
+	if err := os.WriteFile(store.jsonlPath("damaged"), buf.Bytes(), 0o644); err != nil {
+		t.Fatalf("write damaged jsonl: %v", err)
+	}
+
+	history, err := store.GetHistory(ctx, "damaged")
+	if err != nil {
+		t.Fatalf("GetHistory 不应因损坏/超长行失败: %v", err)
+	}
+	if len(history) != 2 {
+		t.Fatalf("expected 2 recoverable messages, got %d: %+v", len(history), history)
+	}
+	if history[0].Content != "before-corrupt" || history[1].Content != "after-oversize" {
+		t.Fatalf("recovered history = %+v", history)
+	}
+
+	// 崩溃恢复语义不回归：损坏的末行（无换行）后续追加正常消息仍可读。
+	if err := store.AddMessage(ctx, "damaged", "user", "after-partial"); err != nil {
+		t.Fatalf("AddMessage after damaged file: %v", err)
+	}
+	history, err = store.GetHistory(ctx, "damaged")
+	if err != nil {
+		t.Fatalf("GetHistory after append: %v", err)
+	}
+	if len(history) != 3 || history[2].Content != "after-partial" {
+		t.Fatalf("append after damaged file = %+v", history)
+	}
+}
+
+// TestSetHistory_OversizedLineBounded 确保重写路径（SetHistory/Compact）同样不会
+// 写出超过 maxLineSize 的行。
+func TestSetHistory_OversizedLineBounded(t *testing.T) {
+	store := newTestStore(t)
+	ctx := context.Background()
+
+	content := "SET-HISTORY-HEAD-" + strings.Repeat("E", maxLineSize) + "-SET-HISTORY-TAIL"
+	err := store.SetHistory(ctx, "rewrite", []providers.Message{
+		{Role: "user", Content: content},
+		{Role: "assistant", Content: "ok"},
+	})
+	if err != nil {
+		t.Fatalf("SetHistory oversized: %v", err)
+	}
+
+	history, err := store.GetHistory(ctx, "rewrite")
+	if err != nil {
+		t.Fatalf("GetHistory after SetHistory: %v", err)
+	}
+	if len(history) != 2 {
+		t.Fatalf("expected 2 messages, got %d", len(history))
+	}
+	if !strings.Contains(history[0].Content, "TRUNCATED") {
+		t.Fatalf("SetHistory 未截断超长内容: %q", headTailPreview(history[0].Content))
+	}
+	if !strings.HasPrefix(history[0].Content, "SET-HISTORY-HEAD-") ||
+		!strings.HasSuffix(history[0].Content, "-SET-HISTORY-TAIL") {
+		t.Fatalf("SetHistory 截断未保留 head+tail: %q", headTailPreview(history[0].Content))
+	}
+	assertJSONLLinesWithinLimit(t, store.jsonlPath("rewrite"))
+}
+
+// assertJSONLLinesWithinLimit 校验 JSONL 文件每一非空行都不超过 maxLineSize 且为合法 JSON。
+func assertJSONLLinesWithinLimit(t *testing.T, path string) {
+	t.Helper()
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("read jsonl: %v", err)
+	}
+	lines := strings.Split(strings.TrimSuffix(string(data), "\n"), "\n")
+	for i, line := range lines {
+		if line == "" {
+			continue
+		}
+		if len(line) > maxLineSize {
+			t.Fatalf("jsonl line %d length %d exceeds maxLineSize %d", i+1, len(line), maxLineSize)
+		}
+		var msg providers.Message
+		if err := json.Unmarshal([]byte(line), &msg); err != nil {
+			t.Fatalf("jsonl line %d is not valid JSON: %v", i+1, err)
+		}
+	}
+}
+
+// headTailPreview 截取内容首尾用于失败信息，避免测试输出 10MiB。
+func headTailPreview(content string) string {
+	const edge = 120
+	if len(content) <= 2*edge {
+		return content
+	}
+	return content[:edge] + "…" + content[len(content)-edge:]
 }

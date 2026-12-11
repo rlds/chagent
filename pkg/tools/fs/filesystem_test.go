@@ -18,7 +18,7 @@ func TestFilesystemTool_ReadFile_Success(t *testing.T) {
 	testFile := filepath.Join(tmpDir, "test.txt")
 	os.WriteFile(testFile, []byte("test content"), 0o644)
 
-	tool := NewReadFileBytesTool("", false, MaxReadFileSize)
+	tool := NewReadFileTool("", false, MaxReadFileSize)
 	ctx := context.Background()
 	args := map[string]any{
 		"path": testFile,
@@ -45,7 +45,7 @@ func TestFilesystemTool_ReadFile_Success(t *testing.T) {
 
 // TestFilesystemTool_ReadFile_NotFound verifies error handling for missing file
 func TestFilesystemTool_ReadFile_NotFound(t *testing.T) {
-	tool := NewReadFileBytesTool("", false, MaxReadFileSize)
+	tool := NewReadFileTool("", false, MaxReadFileSize)
 	ctx := context.Background()
 	args := map[string]any{
 		"path": "/nonexistent_file_12345.txt",
@@ -70,6 +70,18 @@ func TestFilesystemTool_ReadFile_NotFound(t *testing.T) {
 }
 
 // TestFilesystemTool_ReadFile_MissingPath verifies error handling for missing path
+func TestFilesystemTool_ReadFile_EmptyPath(t *testing.T) {
+	tmpDir := t.TempDir()
+	tool := NewReadFileTool(tmpDir, true, MaxReadFileSize)
+	result := tool.Execute(context.Background(), map[string]any{"path": "   "})
+	if !result.IsError {
+		t.Fatal("empty path should be rejected")
+	}
+	if !strings.Contains(result.ForLLM, "path 参数必填") {
+		t.Fatalf("empty path error = %q", result.ForLLM)
+	}
+}
+
 func TestFilesystemTool_ReadFile_MissingPath(t *testing.T) {
 	tool := &ReadFileTool{}
 	ctx := context.Background()
@@ -352,76 +364,6 @@ func TestFilesystemTool_WriteFile_OverwriteSandboxed(t *testing.T) {
 	data, err := os.ReadFile(filepath.Join(workspace, testFile))
 	assert.NoError(t, err)
 	assert.Equal(t, "replaced in sandbox", string(data))
-}
-
-// TestFilesystemTool_ListDir_Success verifies successful directory listing
-func TestFilesystemTool_ListDir_Success(t *testing.T) {
-	tmpDir := t.TempDir()
-	os.WriteFile(filepath.Join(tmpDir, "file1.txt"), []byte("content"), 0o644)
-	os.WriteFile(filepath.Join(tmpDir, "file2.txt"), []byte("content"), 0o644)
-	os.Mkdir(filepath.Join(tmpDir, "subdir"), 0o755)
-
-	tool := NewListDirTool("", false)
-	ctx := context.Background()
-	args := map[string]any{
-		"path": tmpDir,
-	}
-
-	result := tool.Execute(ctx, args)
-
-	// Success should not be an error
-	if result.IsError {
-		t.Errorf("Expected success, got IsError=true: %s", result.ForLLM)
-	}
-
-	// Should list files and directories
-	if !strings.Contains(result.ForLLM, "file1.txt") ||
-		!strings.Contains(result.ForLLM, "file2.txt") {
-		t.Errorf("Expected files in listing, got: %s", result.ForLLM)
-	}
-	if !strings.Contains(result.ForLLM, "subdir") {
-		t.Errorf("Expected subdir in listing, got: %s", result.ForLLM)
-	}
-}
-
-// TestFilesystemTool_ListDir_NotFound verifies error handling for non-existent directory
-func TestFilesystemTool_ListDir_NotFound(t *testing.T) {
-	tool := NewListDirTool("", false)
-	ctx := context.Background()
-	args := map[string]any{
-		"path": "/nonexistent_directory_12345",
-	}
-
-	result := tool.Execute(ctx, args)
-
-	// Failure should be marked as error
-	if !result.IsError {
-		t.Errorf("Expected error for non-existent directory, got IsError=false")
-	}
-
-	// Should contain error message
-	if !strings.Contains(result.ForLLM, "读取") &&
-		!strings.Contains(result.ForUser, "读取") {
-		t.Errorf(
-			"Expected error message, got ForLLM: %s, ForUser: %s",
-			result.ForLLM,
-			result.ForUser,
-		)
-	}
-}
-
-// TestFilesystemTool_ListDir_DefaultPath verifies default to current directory
-func TestFilesystemTool_ListDir_DefaultPath(t *testing.T) {
-	tool := NewListDirTool("", false)
-	ctx := context.Background()
-	args := map[string]any{}
-
-	result := tool.Execute(ctx, args)
-
-	// Should use "." as default path
-	if result.IsError {
-		t.Errorf("Expected success with default path '.', got IsError=true: %s", result.ForLLM)
-	}
 }
 
 // Block paths that look inside workspace but point outside via symlink.
@@ -918,7 +860,7 @@ func TestReadFileLinesTool_ChunkedReading(t *testing.T) {
 		t.Fatalf("Failed to write test file: %v", err)
 	}
 
-	tool := NewReadFileLinesTool(tmpDir, false, MaxReadFileSize)
+	tool := NewReadFileToolWithMode(tmpDir, false, MaxReadFileSize, ReadFileModeLines)
 
 	result1 := tool.Execute(context.Background(), map[string]any{
 		"path":       testFile,
@@ -984,7 +926,7 @@ func TestReadFileLinesTool_DefaultOffsetAndRemainingLines(t *testing.T) {
 		t.Fatalf("Failed to write test file: %v", err)
 	}
 
-	tool := NewReadFileLinesTool(tmpDir, false, MaxReadFileSize)
+	tool := NewReadFileToolWithMode(tmpDir, false, MaxReadFileSize, ReadFileModeLines)
 	result := tool.Execute(context.Background(), map[string]any{
 		"path":       testFile,
 		"start_line": 1,
@@ -1009,7 +951,7 @@ func TestReadFileTool_LegacyLengthUsesByteModeForText(t *testing.T) {
 		t.Fatalf("Failed to write test file: %v", err)
 	}
 
-	tool := NewReadFileBytesTool(tmpDir, false, MaxReadFileSize)
+	tool := NewReadFileTool(tmpDir, false, MaxReadFileSize)
 	result := tool.Execute(context.Background(), map[string]any{
 		"path":   testFile,
 		"offset": 10,
@@ -1038,7 +980,7 @@ func TestReadFileLinesTool_OffsetBeyondEOF(t *testing.T) {
 		t.Fatalf("Failed to write test file: %v", err)
 	}
 
-	tool := NewReadFileLinesTool(tmpDir, false, MaxReadFileSize)
+	tool := NewReadFileToolWithMode(tmpDir, false, MaxReadFileSize, ReadFileModeLines)
 	result := tool.Execute(context.Background(), map[string]any{
 		"path":       testFile,
 		"start_line": int64(100),
@@ -1060,9 +1002,10 @@ func TestReadFileLinesTool_RejectsOffset(t *testing.T) {
 		t.Fatalf("Failed to write test file: %v", err)
 	}
 
-	tool := NewReadFileLinesTool(tmpDir, false, MaxReadFileSize)
+	tool := NewReadFileToolWithMode(tmpDir, false, MaxReadFileSize, ReadFileModeLines)
 	result := tool.Execute(context.Background(), map[string]any{
 		"path":       testFile,
+		"mode":       "lines",
 		"start_line": 1,
 		"offset":     1,
 	})
@@ -1083,9 +1026,10 @@ func TestReadFileLinesTool_RejectsLength(t *testing.T) {
 		t.Fatalf("Failed to write test file: %v", err)
 	}
 
-	tool := NewReadFileLinesTool(tmpDir, false, MaxReadFileSize)
+	tool := NewReadFileToolWithMode(tmpDir, false, MaxReadFileSize, ReadFileModeLines)
 	result := tool.Execute(context.Background(), map[string]any{
 		"path":       testFile,
+		"mode":       "lines",
 		"start_line": 1,
 		"length":     1,
 	})
@@ -1097,7 +1041,7 @@ func TestReadFileLinesTool_RejectsLength(t *testing.T) {
 	}
 }
 
-func TestReadFileLinesTool_RejectsLimit(t *testing.T) {
+func TestReadFileLinesTool_LimitAlias(t *testing.T) {
 	tmpDir := t.TempDir()
 	testFile := filepath.Join(tmpDir, "legacy_limit.txt")
 
@@ -1106,17 +1050,17 @@ func TestReadFileLinesTool_RejectsLimit(t *testing.T) {
 		t.Fatalf("Failed to write test file: %v", err)
 	}
 
-	tool := NewReadFileLinesTool(tmpDir, false, MaxReadFileSize)
+	tool := NewReadFileToolWithMode(tmpDir, false, MaxReadFileSize, ReadFileModeLines)
 	result := tool.Execute(context.Background(), map[string]any{
 		"path":       testFile,
 		"start_line": 1,
 		"limit":      1,
 	})
-	if !result.IsError {
-		t.Fatalf("expected limit to be rejected, got success: %s", result.ForLLM)
+	if result.IsError {
+		t.Fatalf("expected limit alias to succeed, got: %s", result.ForLLM)
 	}
-	if !strings.Contains(result.ForLLM, "行模式不支持 limit，请使用 max_lines") {
-		t.Fatalf("unexpected error for limit in line mode: %s", result.ForLLM)
+	if !strings.Contains(result.ForLLM, "1|line 1") || strings.Contains(result.ForLLM, "2|line 2") {
+		t.Fatalf("limit alias should map to max_lines, got: %s", result.ForLLM)
 	}
 }
 
@@ -1130,7 +1074,7 @@ func TestReadFileLinesTool_BinaryFileRejected(t *testing.T) {
 		t.Fatalf("Failed to write test file: %v", err)
 	}
 
-	tool := NewReadFileLinesTool(tmpDir, false, MaxReadFileSize)
+	tool := NewReadFileToolWithMode(tmpDir, false, MaxReadFileSize, ReadFileModeLines)
 	result := tool.Execute(context.Background(), map[string]any{
 		"path":       testFile,
 		"start_line": 1,
@@ -1156,7 +1100,7 @@ func TestReadFileLinesTool_TruncatesSingleLongLineAtByteBudget(t *testing.T) {
 		t.Fatalf("Failed to write test file: %v", err)
 	}
 
-	tool := NewReadFileLinesTool(tmpDir, false, MaxReadFileSize)
+	tool := NewReadFileToolWithMode(tmpDir, false, MaxReadFileSize, ReadFileModeLines)
 	result := tool.Execute(context.Background(), map[string]any{
 		"path":       testFile,
 		"start_line": 1,
@@ -1184,7 +1128,7 @@ func TestReadFileLinesTool_NoTrailingNewline(t *testing.T) {
 		t.Fatalf("Failed to write test file: %v", err)
 	}
 
-	tool := NewReadFileLinesTool(tmpDir, false, MaxReadFileSize)
+	tool := NewReadFileToolWithMode(tmpDir, false, MaxReadFileSize, ReadFileModeLines)
 	result := tool.Execute(context.Background(), map[string]any{
 		"path":       testFile,
 		"start_line": 1,
@@ -1212,7 +1156,7 @@ func TestReadFileLinesTool_ExactByteBudgetBoundaryIncludesPrefix(t *testing.T) {
 		t.Fatalf("Failed to write test file: %v", err)
 	}
 
-	tool := NewReadFileLinesTool(tmpDir, false, 10)
+	tool := NewReadFileToolWithMode(tmpDir, false, 10, ReadFileModeLines)
 	result := tool.Execute(context.Background(), map[string]any{
 		"path":       testFile,
 		"start_line": 1,
@@ -1237,5 +1181,253 @@ func TestReadFileLinesTool_ExactByteBudgetBoundaryIncludesPrefix(t *testing.T) {
 	}
 	if !strings.Contains(result.ForLLM, "start_line=2") {
 		t.Fatalf("expected continuation at line 2, got: %s", result.ForLLM)
+	}
+}
+
+// --- 统一 read_file：mode 分派 -------------------------------------------
+
+func writeModeTestFile(t *testing.T) (string, string) {
+	t.Helper()
+	tmpDir := t.TempDir()
+	testFile := filepath.Join(tmpDir, "modes.txt")
+	if err := os.WriteFile(testFile, []byte("line 1\nline 2\nline 3\n"), 0o644); err != nil {
+		t.Fatalf("Failed to write test file: %v", err)
+	}
+	return tmpDir, testFile
+}
+
+func TestReadFileTool_ModeParamDispatches(t *testing.T) {
+	tmpDir, testFile := writeModeTestFile(t)
+
+	// 默认 bytes 的实现：不传 mode 时保持字节语义，传 mode=lines 时切换行语义。
+	bytesTool := NewReadFileTool(tmpDir, false, MaxReadFileSize)
+	byteResult := bytesTool.Execute(context.Background(), map[string]any{"path": testFile})
+	if byteResult.IsError {
+		t.Fatalf("bytes default failed: %s", byteResult.ForLLM)
+	}
+	if !strings.Contains(byteResult.ForLLM, "字节 0-") {
+		t.Fatalf("expected byte-mode header by default, got: %s", byteResult.ForLLM)
+	}
+	if !strings.Contains(byteResult.ForLLM, "line 1\nline 2\nline 3\n") {
+		t.Fatalf("expected raw byte content, got: %s", byteResult.ForLLM)
+	}
+
+	lineResult := bytesTool.Execute(context.Background(), map[string]any{
+		"path": testFile,
+		"mode": "lines",
+	})
+	if lineResult.IsError {
+		t.Fatalf("mode=lines failed: %s", lineResult.ForLLM)
+	}
+	if !strings.Contains(lineResult.ForLLM, "1|line 1\n2|line 2\n3|line 3\n") {
+		t.Fatalf("expected line-numbered content, got: %s", lineResult.ForLLM)
+	}
+	if !strings.Contains(lineResult.ForLLM, "第 1-3 行") {
+		t.Fatalf("expected line-mode header, got: %s", lineResult.ForLLM)
+	}
+
+	// 默认 lines 的实现：不传 mode 时保持行语义，传 mode=bytes 时切换字节语义。
+	linesTool := NewReadFileToolWithMode(tmpDir, false, MaxReadFileSize, ReadFileModeLines)
+	defaultLineResult := linesTool.Execute(context.Background(), map[string]any{"path": testFile})
+	if defaultLineResult.IsError {
+		t.Fatalf("lines default failed: %s", defaultLineResult.ForLLM)
+	}
+	if !strings.Contains(defaultLineResult.ForLLM, "1|line 1\n2|line 2\n3|line 3\n") {
+		t.Fatalf("expected configured lines default, got: %s", defaultLineResult.ForLLM)
+	}
+
+	explicitByteResult := linesTool.Execute(context.Background(), map[string]any{
+		"path": testFile,
+		"mode": "bytes",
+	})
+	if explicitByteResult.IsError {
+		t.Fatalf("mode=bytes failed: %s", explicitByteResult.ForLLM)
+	}
+	if !strings.Contains(explicitByteResult.ForLLM, "字节 0-") {
+		t.Fatalf("expected byte-mode header for explicit mode=bytes, got: %s", explicitByteResult.ForLLM)
+	}
+}
+
+func TestReadFileTool_ModeParamValidation(t *testing.T) {
+	tmpDir, testFile := writeModeTestFile(t)
+	tool := NewReadFileTool(tmpDir, false, MaxReadFileSize)
+
+	result := tool.Execute(context.Background(), map[string]any{
+		"path": testFile,
+		"mode": "hex",
+	})
+	if !result.IsError || !strings.Contains(result.ForLLM, "mode 参数必须") {
+		t.Fatalf("expected invalid mode error, got: %s", result.ForLLM)
+	}
+
+	result = tool.Execute(context.Background(), map[string]any{
+		"path": testFile,
+		"mode": 42,
+	})
+	if !result.IsError || !strings.Contains(result.ForLLM, "mode 参数必须是字符串") {
+		t.Fatalf("expected mode type error, got: %s", result.ForLLM)
+	}
+
+	// 空字符串 mode 等同于未提供，使用配置默认值。
+	result = tool.Execute(context.Background(), map[string]any{
+		"path": testFile,
+		"mode": "  ",
+	})
+	if result.IsError {
+		t.Fatalf("blank mode should fall back to default, got: %s", result.ForLLM)
+	}
+	if !strings.Contains(result.ForLLM, "字节 0-") {
+		t.Fatalf("expected default byte mode for blank mode, got: %s", result.ForLLM)
+	}
+}
+
+func TestReadFileTool_RejectsCrossModePaginationParams(t *testing.T) {
+	tmpDir, testFile := writeModeTestFile(t)
+	linesTool := NewReadFileToolWithMode(tmpDir, false, MaxReadFileSize, ReadFileModeLines)
+	bytesTool := NewReadFileTool(tmpDir, false, MaxReadFileSize)
+
+	cases := []struct {
+		tool toolIface
+		args map[string]any
+		want string
+	}{
+		{linesTool, map[string]any{"path": testFile, "mode": "lines", "offset": 1}, "行模式不支持 offset"},
+		{linesTool, map[string]any{"path": testFile, "mode": "lines", "length": 1}, "行模式不支持 length"},
+		{bytesTool, map[string]any{"path": testFile, "mode": "bytes", "start_line": 1}, "字节模式不支持 start_line"},
+		{bytesTool, map[string]any{"path": testFile, "mode": "bytes", "max_lines": 1}, "字节模式不支持 max_lines"},
+	}
+	for _, tc := range cases {
+		result := tc.tool.Execute(context.Background(), tc.args)
+		if !result.IsError {
+			t.Errorf("expected error for %v, got success: %s", tc.args, result.ForLLM)
+			continue
+		}
+		if !strings.Contains(result.ForLLM, tc.want) {
+			t.Errorf("error %q does not contain %q", result.ForLLM, tc.want)
+		}
+	}
+}
+
+// toolIface 让上面的用例表同时容纳两种默认模式下的同一工具类型。
+type toolIface interface {
+	Execute(ctx context.Context, args map[string]any) *ToolResult
+}
+
+func TestReadFileTool_LimitCompatibilityAlias(t *testing.T) {
+	tmpDir, testFile := writeModeTestFile(t)
+	tool := NewReadFileTool(tmpDir, false, MaxReadFileSize)
+
+	lines := tool.Execute(context.Background(), map[string]any{"path": testFile, "mode": "lines", "limit": 2})
+	if lines.IsError {
+		t.Fatalf("lines limit alias failed: %s", lines.ForLLM)
+	}
+	if !strings.Contains(lines.ForLLM, "1|line 1") || strings.Contains(lines.ForLLM, "3|line 3") {
+		t.Fatalf("limit alias should map to max_lines, got: %s", lines.ForLLM)
+	}
+
+	bytes := tool.Execute(context.Background(), map[string]any{"path": testFile, "mode": "bytes", "limit": 6})
+	if bytes.IsError {
+		t.Fatalf("bytes limit alias failed: %s", bytes.ForLLM)
+	}
+	if !strings.Contains(bytes.ForLLM, "line 1") || strings.Contains(bytes.ForLLM, "line 2") {
+		t.Fatalf("limit alias should map to length, got: %s", bytes.ForLLM)
+	}
+}
+
+func TestReadFileTool_InfersModeFromPagination(t *testing.T) {
+	tmpDir, testFile := writeModeTestFile(t)
+	tool := NewReadFileTool(tmpDir, false, MaxReadFileSize)
+
+	lineResult := tool.Execute(context.Background(), map[string]any{"path": testFile, "start_line": 2})
+	if lineResult.IsError {
+		t.Fatalf("start_line should infer lines mode: %s", lineResult.ForLLM)
+	}
+	if !strings.Contains(lineResult.ForLLM, "2|line 2") {
+		t.Fatalf("expected inferred lines content, got: %s", lineResult.ForLLM)
+	}
+
+	byteResult := tool.Execute(context.Background(), map[string]any{"path": testFile, "offset": 0, "length": 6})
+	if byteResult.IsError {
+		t.Fatalf("offset/length should infer bytes mode: %s", byteResult.ForLLM)
+	}
+	if !strings.Contains(byteResult.ForLLM, "字节 0-") {
+		t.Fatalf("expected inferred bytes header, got: %s", byteResult.ForLLM)
+	}
+
+	conflict := tool.Execute(context.Background(), map[string]any{
+		"path": testFile, "start_line": 1, "offset": 0,
+	})
+	if !conflict.IsError || !strings.Contains(conflict.ForLLM, "不能同时使用") {
+		t.Fatalf("expected conflict error, got: %s", conflict.ForLLM)
+	}
+}
+
+func TestReadFileTool_ParametersExposeModeAndBothPaginationSets(t *testing.T) {
+	tool := NewReadFileToolWithMode(t.TempDir(), false, MaxReadFileSize, ReadFileModeLines)
+	params := tool.Parameters()
+	props, _ := params["properties"].(map[string]any)
+	for _, key := range []string{"path", "mode", "start_line", "max_lines", "offset", "length"} {
+		if _, ok := props[key]; !ok {
+			t.Errorf("parameters missing %q: %#v", key, props)
+		}
+	}
+	modeSchema, _ := props["mode"].(map[string]any)
+	if got, _ := modeSchema["default"].(string); got != ReadFileModeLines {
+		t.Errorf("mode default = %q, want %q", got, ReadFileModeLines)
+	}
+	enum, _ := modeSchema["enum"].([]string)
+	if len(enum) != 2 || enum[0] != ReadFileModeLines || enum[1] != ReadFileModeBytes {
+		t.Errorf("mode enum = %v", enum)
+	}
+	required, _ := params["required"].([]string)
+	if len(required) != 1 || required[0] != "path" {
+		t.Errorf("required = %v", params["required"])
+	}
+}
+
+func TestReadFileTool_LargeFileBoundedByMaxSize(t *testing.T) {
+	tmpDir := t.TempDir()
+	testFile := filepath.Join(tmpDir, "large.txt")
+	content := strings.Repeat("a", int(MaxReadFileSize)+1024)
+	if err := os.WriteFile(testFile, []byte(content), 0o644); err != nil {
+		t.Fatalf("Failed to write large test file: %v", err)
+	}
+
+	// 字节模式：默认长度被限制为单次上限，并明确提示截断与续读 offset。
+	tool := NewReadFileTool(tmpDir, false, MaxReadFileSize)
+	result := tool.Execute(context.Background(), map[string]any{"path": testFile})
+	if result.IsError {
+		t.Fatalf("Execute() error = %s", result.ForLLM)
+	}
+	if !strings.Contains(result.ForLLM, "字节 0-65535") {
+		t.Fatalf("expected bounded byte range, got: %s", result.ForLLM)
+	}
+	if !strings.Contains(result.ForLLM, "已截断") || !strings.Contains(result.ForLLM, "offset=65536") {
+		t.Fatalf("expected truncation hint with continuation offset, got: %s", result.ForLLM)
+	}
+	if strings.Count(result.ForLLM, "a") < int(MaxReadFileSize) {
+		t.Fatalf("expected full first page of content, got %d a's", strings.Count(result.ForLLM, "a"))
+	}
+
+	// 显式请求超大 length 也会被钳制到单次上限，避免一次读取无界内容。
+	result = tool.Execute(context.Background(), map[string]any{
+		"path":   testFile,
+		"length": int64(10 * MaxReadFileSize),
+	})
+	if result.IsError {
+		t.Fatalf("Execute() error = %s", result.ForLLM)
+	}
+	if !strings.Contains(result.ForLLM, "字节 0-65535") {
+		t.Fatalf("expected length clamped to max read size, got: %s", result.ForLLM)
+	}
+
+	// 行模式：大文件按字节预算截断并给出续读位置。
+	linesTool := NewReadFileToolWithMode(tmpDir, false, MaxReadFileSize, ReadFileModeLines)
+	result = linesTool.Execute(context.Background(), map[string]any{"path": testFile})
+	if result.IsError {
+		t.Fatalf("line mode Execute() error = %s", result.ForLLM)
+	}
+	if !strings.Contains(result.ForLLM, "已截断") || !strings.Contains(result.ForLLM, "行中间被截断") {
+		t.Fatalf("expected line-mode byte budget truncation, got: %s", result.ForLLM)
 	}
 }

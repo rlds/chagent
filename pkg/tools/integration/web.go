@@ -2009,12 +2009,17 @@ func (t *WebSearchTool) Execute(ctx context.Context, args map[string]any) *ToolR
 		return ErrorResult("搜索 provider 未配置")
 	}
 
-	count64, err := getInt64Arg(args, "count", int64(maxResults))
-	if err != nil {
-		return ErrorResult(err.Error())
-	}
 	count := maxResults
-	if count64 > 0 && count64 <= 10 {
+	if _, hasCount := args["count"]; hasCount {
+		count64, err := getInt64Arg(args, "count", int64(maxResults))
+		if err != nil {
+			return ErrorResult(err.Error())
+		}
+		// 与 schema 的 minimum/maximum 保持一致：越界给出明确错误，
+		// 而不是静默回退到默认数量（直接调用工具时不经注册表校验）。
+		if count64 < 1 || count64 > 10 {
+			return ErrorResult(fmt.Sprintf("count 必须在 1 到 10 之间，实际为 %d", count64))
+		}
 		count = min(int(count64), maxResults)
 	}
 

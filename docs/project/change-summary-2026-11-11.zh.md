@@ -52,12 +52,12 @@
 | `tools.task_get` / `task_update` | `tools.task.enabled` |
 | `tools.todo_write` | `tools.todo.enabled` |
 | `tools.skill` | `tools.skill_load.enabled` |
-| `tools.glob` / `grep` | `tools.dsh.glob` / `grep` |
-| `tools.job_run` / `job_list` / `job_output` / `job_kill` | `tools.dsh.jobs.enabled` |
-| `tools.create_goal` / `get_goal` / `update_goal` | `tools.dsh.goal.enabled` |
-| `tools.session_search` / `session_trace` | `tools.dsh.session_query.enabled` |
-| `tools.list_agents` / `wait_agent` / `interrupt_agent` | `tools.dsh.subagent_control.enabled` |
-| `tools.list_mcp_resources` / `list_mcp_resource_templates` / `read_mcp_resource` | `tools.dsh.mcp_resources.enabled` |
+| `tools.glob` / `grep` | `tools.glob` / `grep` |
+| `tools.job_run` / `job_list` / `job_output` / `job_kill` | `tools.jobs.enabled` |
+| `tools.create_goal` / `get_goal` / `update_goal` | `tools.goal.enabled` |
+| `tools.session_search` / `session_trace` | `tools.session_query.enabled` |
+| `tools.list_agents` / `wait_agent` / `interrupt_agent` | `tools.subagent_control.enabled` |
+| `tools.list_mcp_resources` / `list_mcp_resource_templates` / `read_mcp_resource` | `tools.mcp_resources.enabled` |
 | `tools.delegate` | 仅显式 `false` 时关闭多 agent 自动注册 |
 
 规则：同一分组任一扁平开关为 `false` 即关闭该分组；显式 `true` 不覆盖嵌套配置中的显式关闭；标准嵌套写法优先。
@@ -75,7 +75,7 @@
   - `spawn_status` / `list_agents` / `wait_agent`：状态查询；
   - `exec background` / `job_run`：后台执行；
   - `message` 媒体 / `send_file`；`read_file` / `load_image`。
-- 仍可评估的缺口：子代理消息 steer（DSH `send_message`）、`str_replace_editor`、持久 PTY shell；不属于当前默认运行缺口。
+- 仍可评估的缺口：子代理消息 steer（参考实现 `send_message`）、`str_replace_editor`、持久 PTY shell；不属于当前默认运行缺口。
 
 ### 4.3 提示词与工具参数对齐
 
@@ -84,8 +84,8 @@
 ## 5. 文档更新
 
 - `docs/reference/tools.zh.md`：默认工具清单、开关、扁平兼容、重叠关系、缺口与注册位置。
-- `docs/reference/dsh-tools.zh.md`：DSH 分组配置与扁平开关兼容。
-- `docs/reference/dsh-parity.zh.md`：更新默认工具数量、已集成能力与剩余差异。
+- `docs/reference/extended-tools.zh.md`：参考实现 分组配置与扁平开关兼容。
+- `docs/reference/extended-tools.zh.md`：更新默认工具数量、已集成能力与剩余差异。
 - `docs/guides/configuration.zh.md`：补充扁平开关兼容与归一化规则。
 
 ## 6. 测试与真实模型验证
@@ -142,8 +142,8 @@ docs/architecture/taskstate-autonomy.zh.md
 docs/design/agent-workspace-context-prompts.zh.md
 docs/reference/model-facing-text.zh.md
 docs/reference/tools.zh.md
-docs/reference/dsh-tools.zh.md
-docs/reference/dsh-parity.zh.md
+docs/reference/extended-tools.zh.md
+docs/reference/extended-tools.zh.md
 docs/guides/configuration.zh.md
 docs/README.md
 docs/project/change-summary-2026-11-11.zh.md

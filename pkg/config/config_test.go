@@ -899,16 +899,6 @@ func TestLoadConfig_LoadImageCanBeDisabled(t *testing.T) {
 	}
 }
 
-func TestDefaultConfig_MessageMediaDisabled(t *testing.T) {
-	cfg := DefaultConfig()
-	if !cfg.Tools.Message.Enabled {
-		t.Fatal("DefaultConfig().Tools.Message.Enabled should be true")
-	}
-	if !cfg.Tools.Message.MediaEnabled {
-		t.Fatal("DefaultConfig().Tools.Message.MediaEnabled should be true")
-	}
-}
-
 func TestToolsConfig_GetFilterMinLength(t *testing.T) {
 	tests := []struct {
 		name     string
@@ -1964,5 +1954,11 @@ func TestLoadConfig_UnknownCronFieldIgnored(t *testing.T) {
 	}
 	if cfg.Tools.IsToolEnabled("cron") {
 		t.Fatal("legacy tools.cron must not enable a chagent cron tool")
+	}
+}
+
+func TestDefaultConfig_MaxParallelTurns(t *testing.T) {
+	if got := DefaultConfig().Agents.Defaults.MaxParallelTurns; got != 100 {
+		t.Fatalf("MaxParallelTurns = %d, want 100", got)
 	}
 }

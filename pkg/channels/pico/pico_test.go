@@ -1002,6 +1002,9 @@ func (c *PicoChannel) addConnForTest(pc *picoConn) {
 		c.sessionConnections[pc.sessionID] = bySession
 	}
 	bySession[pc.id] = pc
+	// 注册连接后启动单写泵：broadcastToSession 现在只做非阻塞入队，
+	// 测试需要真实写泵才能从 WebSocket 读到帧。
+	c.startConnWriter(pc)
 }
 
 func newTestPicoWebSocket(t *testing.T) (*websocket.Conn, <-chan PicoMessage, func()) {

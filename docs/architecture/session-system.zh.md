@@ -25,11 +25,11 @@ Session 系统承担四件事：
 | 层次 | 文件 | 作用 |
 | --- | --- | --- |
 | Session 抽象 | `pkg/session/session_store.go` | 定义 agent loop 依赖的 `SessionStore` 接口。 |
-| 旧后端 | `pkg/session/manager.go` | 每个 session 一个 JSON 文件的旧实现，仍作为回退方案保留。 |
-| Session 适配层 | `pkg/session/jsonl_backend.go` | 把 `pkg/memory.Store` 适配成 `SessionStore`，并支持 alias 与 scope metadata。 |
+| Session 适配层 | `pkg/session/jsonl_backend.go` | 把 `pkg/memory` 的 `Store` 适配成 `SessionStore`，并支持 alias 与 scope metadata。 |
 | 持久化存储 | `pkg/memory/jsonl.go` | Append-only JSONL 存储与 `.meta.json` 元数据侧文件。 |
 | Scope / Key 构建 | `pkg/session/scope.go`、`pkg/session/key.go`、`pkg/session/allocator.go` | 从路由结果生成结构化 scope、不透明 canonical key 和 legacy alias。 |
-| 运行时集成 | `pkg/agent/instance.go`、`pkg/agent/loop.go`、`pkg/agent/loop_message.go` | 初始化存储、分配 session scope，并在 turn 执行前落 metadata。 |
+| 任务状态存储 | `pkg/session/taskstate_jsonl.go`、`pkg/session/memory_store.go` | TaskState 的 JSONL 持久化与内存实现（测试/子回合）。 |
+| 运行时集成 | `pkg/agent/instance.go`、`pkg/agent/agent_message.go`、`pkg/agent/agent_utils.go` | 初始化存储、分配 session scope，并在 turn 执行前落 metadata。 |
 
 ## Session 数据模型
 
@@ -86,7 +86,7 @@ agent:main:pico:direct:pico:session-123
 JSONL backend 会在读写前先把 alias 解析回 canonical key。
 
 此外，如果调用方已经显式传入了受支持的 session key，agent loop 会保留它，不强行改成新分配的 routed key。
-这条逻辑在 `pkg/agent/loop_utils.go:resolveScopeKey` 中：
+这条逻辑在 `pkg/agent/agent_utils.go:resolveScopeKey` 中：
 
 - 不透明 canonical key
 - legacy `agent:...` key
@@ -109,7 +109,7 @@ InboundMessage
 
 具体来说：
 
-1. `pkg/agent/loop_message.go` 先用归一化后的 inbound context 解析 agent route。
+1. `pkg/agent/agent_message.go` 先用归一化后的 inbound context 解析 agent route。
 2. `session.AllocateRouteSession` 把 route 的 `SessionPolicy` 和 inbound context 组合成结构化 `SessionScope`。
 3. Allocator 会生成：
    - `SessionKey`：当前路由会话的 canonical key
@@ -155,7 +155,7 @@ dispatch 匹配和 session 分配都会使用这套映射，因此同一个人�
 
 ## 存储格式
 
-默认运行时后端是 `pkg/memory.JSONLStore`，外面包了一层 `session.JSONLBackend`。
+默认运行时后端是 `pkg/memory` 的 `JSONLStore`，外面包了一层 `session.JSONLBackend`。
 
 每个 session 使用两类文件：
 
@@ -195,25 +195,22 @@ JSONL store 的设计核心是“追加优先、宁可暂时读到旧数据也�
 
 ## 并发模型
 
-`pkg/memory.JSONLStore` 使用固定 64 分片 mutex，按 session key 的 hash 做串行化。
+`pkg/memory` 的 `JSONLStore` 使用固定 64 分片 mutex，按 session key 的 hash 做串行化。
 这样既能做到“按 session 串行”，又不会因为 session 数量增长而把 mutex map 做成无界结构。
-
-旧的 `SessionManager` 则是一个内存 map 加 RW mutex。
-
-这两个实现都满足同一个 `SessionStore` 接口，所以 agent loop 不需要写任何存储后端特化逻辑。
+跨会话的双会话操作（例如 alias 历史提升）按固定全局锁序获取两个分片锁，避免死锁（T-CONC-05）。
+所有实现都满足同一个 `SessionStore` 接口，所以 agent loop 不需要写任何存储后端特化逻辑。
 
 ## 兼容与迁移
 
-`pkg/agent/instance.go:initSessionStore` 会优先初始化 JSONL 后端。
-
-启动过程如下：
+`pkg/agent/instance.go:initSessionStore` 只初始化 JSONL 后端，**没有旧后端回退**：
 
 1. 创建 `memory.NewJSONLStore(dir)`。
 2. 执行 `memory.MigrateFromJSON(...)`，把旧 `.json` session 迁入新格式。
 3. 用 `session.NewJSONLBackend(store)` 包装。
-4. 如果 JSONL 初始化或迁移失败，则回退到 `session.NewSessionManager(dir)`。
+4. JSONL 初始化或迁移失败时直接返回错误，由调用方 fail-fast（记录错误并拒绝注册该 Agent）。
 
-这个回退是刻意设计的：做一半的迁移，比整轮继续使用旧后端更危险。
+不再保留“整文件 JSON 重写”的 `SessionManager`：两套持久化格式并行会让重启后的会话/任务状态
+出现分歧与丢失，因此宁可启动失败也不静默换用另一套存储。
 
 ### Alias 提升
 
@@ -236,19 +233,20 @@ JSONL store 的设计核心是“追加优先、宁可暂时读到旧数据也�
 
 Session 系统不只被 agent loop 使用：
 
-- `pkg/memory` 的 append-only JSONL（`.jsonl` + `.meta.json`）是唯一持久存储；当前没有任何 HTTP/UI 入口暴露会话历史，读取方是 `pkg/session` 适配层与 agent loop（`pkg/session/jsonl_backend.go`、`pkg/agent/loop.go`）。
+- `pkg/memory` 的 append-only JSONL（`.jsonl` + `.meta.json`）是唯一持久存储；当前没有任何 HTTP/UI 入口暴露会话历史，读取方是 `pkg/session` 适配层与 agent loop（`pkg/session/jsonl_backend.go`、`pkg/agent/agent_message.go`）。
 - `pkg/agent/steering.go` 可以在 steering 场景下恢复 scope metadata。
 - 因为 alias 解析发生在 agent loop 之下，测试和工具仍然可以继续使用 legacy alias。
 
 ## 相关文件
 
 - `pkg/session/session_store.go`
-- `pkg/session/manager.go`
 - `pkg/session/jsonl_backend.go`
+- `pkg/session/memory_store.go`
+- `pkg/session/taskstate_jsonl.go`
 - `pkg/session/scope.go`
 - `pkg/session/key.go`
 - `pkg/session/allocator.go`
 - `pkg/memory/jsonl.go`
 - `pkg/agent/instance.go`
-- `pkg/agent/loop.go`
-- `pkg/agent/loop_message.go`
+- `pkg/agent/agent_message.go`
+- `pkg/agent/agent_utils.go`

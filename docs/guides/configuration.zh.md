@@ -69,7 +69,7 @@ pico 通道内置：`config.json` 不需要 `channels` 与 token。网关与外�
 | `agents.defaults.max_tokens` | 32768 | 输出预留 |
 | `agents.defaults.context_window` | `max_tokens * 4` | 未显式配置时按输出预留 4 倍估算 |
 | `agents.defaults.steering_mode` | `all` | 运行中插入用户消息的策略 |
-| `agents.defaults.max_parallel_turns` | 20 | 并发 turn 上限 |
+| `agents.defaults.max_parallel_turns` | 100 | 并发 turn 上限 |
 | `agents.defaults.max_llm_retries` | 8 | 同路由瞬时错误重试次数（总请求次数为 1+8） |
 | `agents.defaults.llm_retry_backoff_secs` | 2 | 重试退避基数（秒，线性） |
 
@@ -213,17 +213,18 @@ workspace/
 - [任务状态与自主续跑](../architecture/taskstate-autonomy.zh.md)
 
 
-## DSH 工具组（tools.dsh）
+## 扩展工具（tools）
 
-DSH 原生、但 Chagent 原先缺失的工具已用 Go 重写为独立工具组（默认启用）：
+参考实现 原生、但 Chagent 原先缺失的工具已用 Go 重写为独立工具组（默认启用）：
 
 ```json
 {
   "tools": {
-    "dsh": {
+    "tooling": {
       "enabled": true,
       "fs_search": { "enabled": true },
-      "jobs": { "enabled": true },
+      "glob": { "enabled": true },
+      "grep": { "enabled": true },
       "mcp_resources": { "enabled": true },
       "session_query": { "enabled": true },
       "subagent_control": { "enabled": true },
@@ -233,12 +234,13 @@ DSH 原生、但 Chagent 原先缺失的工具已用 Go 重写为独立工具组
 }
 ```
 
-工具清单、能力与安全边界见 [DSH 工具组](../reference/dsh-tools.zh.md)；整组默认启用，可整组或按子组关闭。
+工具清单、能力与安全边界见 [扩展工具](../reference/extended-tools.zh.md)；整组默认启用，可整组或按子组关闭。
 
-外部配置界面可能写出按工具名的扁平开关（`tools.glob.enabled`、`tools.job_run.enabled`、
-`tools.task_get.enabled`、`tools.skill.enabled` 等）。加载器会接受这些键并归一化到
-`tools.dsh.*` / `tools.task` / `tools.todo` / `tools.skill_load`；同一分组内任一扁平开关为
-`false` 会关闭该分组，标准嵌套写法仍优先。完整映射见
+外部配置界面可能写出按工具名的扁平开关（`tools.glob.enabled`、`tools.task_get.enabled`、
+`tools.skill.enabled` 等）。加载器会接受这些键并归一化到
+`tools.*` / `tools.task` / `tools.skill_load`；同一分组内任一扁平开关为
+`false` 会关闭该分组，标准嵌套写法仍优先。
+完整映射见
 [工具参考](../reference/tools.zh.md#扁平工具开关兼容)。
 
 

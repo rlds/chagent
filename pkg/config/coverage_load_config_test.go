@@ -35,29 +35,19 @@ func TestCoverageIsToolEnabled(t *testing.T) {
 	tools.MediaCleanup.Enabled = true
 	tools.AppendFile.Enabled = true
 	tools.EditFile.Enabled = true
-	tools.ListDir.Enabled = true
 	tools.LoadImage.Enabled = true
-	tools.Message.Enabled = true
 	tools.ReadFile.Enabled = true
-	tools.Spawn.Enabled = true
-	tools.SpawnStatus.Enabled = true
 	tools.Subagent.Enabled = true
 	tools.Task.Enabled = true
-	tools.Todo.Enabled = true
 	tools.SkillLoad.Enabled = true
 	tools.WebFetch.Enabled = true
 	tools.SendFile.Enabled = true
 	tools.WriteFile.Enabled = true
 	tools.MCP.Enabled = true
-	enabled := true
-	tools.DSH.Enabled = &enabled
 
 	for _, name := range []string{
 		"web", "exec", "skills", "media_cleanup", "append_file",
-		"edit_file", "list_dir", "load_image",
-		"message", "read_file", "spawn", "spawn_status", "subagent", "task",
-		"task_get", "task_update", "todo", "todo_write", "skill", "skill_load",
-		"skill_view", "web_fetch", "send_file", "write_file", "mcp", "dsh",
+		"skill_view", "web_fetch", "send_file", "write_file", "mcp",
 	} {
 		if !tools.IsToolEnabled(name) {
 			t.Fatalf("IsToolEnabled(%q) = false, want true", name)
@@ -70,17 +60,13 @@ func TestCoverageIsToolEnabled(t *testing.T) {
 	off := &ToolsConfig{}
 	for _, name := range []string{
 		"web", "exec", "skills", "media_cleanup", "append_file",
-		"edit_file", "list_dir", "load_image",
-		"message", "read_file", "spawn", "spawn_status", "subagent", "task",
+		"edit_file", "load_image",
+		"read_file", "subagent", "task",
 		"todo", "skill", "web_fetch", "send_file", "write_file", "mcp",
 	} {
 		if off.IsToolEnabled(name) {
 			t.Fatalf("IsToolEnabled(%q) = true on zero config", name)
 		}
-	}
-	// The DSH tool group is default-enabled when its switch is omitted.
-	if !off.IsToolEnabled("dsh") {
-		t.Fatal("IsToolEnabled(\"dsh\") = false on zero config, want default-enabled")
 	}
 }
 

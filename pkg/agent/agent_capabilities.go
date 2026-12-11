@@ -31,6 +31,17 @@ type CapabilitySnapshot struct {
 	// 用同一 message_id 重投，服务端只回 ack、不重复执行。Client 用它决定是否
 	// 对 1006/EOF 做自动重投（旧 Agent 不支持时必须保守处理）。
 	InboundIdempotent bool `json:"inbound_idempotent"`
+	// 以下 5 个 pico 能力字段为**纯新增**：新 Client 据此决定是否启用
+	// 单连接多路复用/ack/幂等重投；旧 Client 忽略未知字段。
+	PicoMultiplex       bool `json:"pico_multiplex"`
+	PicoPayloadSession  bool `json:"pico_payload_session"`
+	PicoMonitorFallback bool `json:"pico_monitor_fallback"`
+	PicoAck             bool `json:"pico_ack"`
+	PicoInboundDedupe   bool `json:"pico_inbound_dedupe"`
+	// MaxActiveTurns/ActiveTurns 是活跃 LLM 预算（内部常量 OptimalActiveTurns）
+	// 及其当前占用，用于观测"入口并行"与"真正执行"是否一致。
+	MaxActiveTurns int `json:"max_active_turns"`
+	ActiveTurns    int `json:"active_turns"`
 }
 
 type CapabilitySkill struct {
@@ -48,7 +59,17 @@ type CapabilityMCPServer struct {
 // CapabilitySnapshot 返回当前 AgentLoop 实际加载的工具、MCP 工具和路径权限。
 // MCP 初始化在首次调用时完成，以便启动上报不只包含静态 builtin tools。
 func (al *AgentLoop) CapabilitySnapshot(ctx context.Context) CapabilitySnapshot {
-	snapshot := CapabilitySnapshot{ReportedAt: time.Now(), PID: os.Getpid(), InboundIdempotent: true}
+	snapshot := CapabilitySnapshot{
+		ReportedAt:          time.Now(),
+		PID:                 os.Getpid(),
+		InboundIdempotent:   true,
+		PicoMultiplex:       true,
+		PicoPayloadSession:  true,
+		PicoMonitorFallback: true,
+		PicoAck:             true,
+		PicoInboundDedupe:   true,
+		MaxActiveTurns:      OptimalActiveTurns,
+	}
 	if al == nil {
 		return snapshot
 	}
@@ -59,13 +80,17 @@ func (al *AgentLoop) CapabilitySnapshot(ctx context.Context) CapabilitySnapshot 
 		snapshot.Workspace = cfg.WorkspacePath()
 		snapshot.ReadPaths = append([]string{}, cfg.Tools.AllowReadPaths...)
 		snapshot.WritePaths = append([]string{}, cfg.Tools.AllowWritePaths...)
-		snapshot.MaxParallelTurns = cfg.Agents.Defaults.MaxParallelTurns
+		snapshot.MaxParallelTurns = al.turnSlots.Limit()
 	}
 	snapshot.ActiveSessions = al.activeSessionCount()
+	if al.activeTurns != nil {
+		snapshot.MaxActiveTurns = al.activeTurns.Limit()
+		snapshot.ActiveTurns = al.activeTurns.Active()
+	}
 	if err := al.ensureMCPInitialized(ctx); err != nil {
 		snapshot.MCPInitError = err.Error()
 	}
-	if agent := al.registry.GetDefaultAgent(); agent != nil {
+	if agent := al.GetRegistry().GetDefaultAgent(); agent != nil {
 		if agent.Tools != nil {
 			snapshot.Tools = agent.Tools.List()
 		}

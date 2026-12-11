@@ -25,6 +25,11 @@ func (al *AgentLoop) runTurn(ctx context.Context, ts *turnState, pipeline *Pipel
 
 	al.registerActiveTurn(ts)
 	defer al.clearActiveTurn(ts)
+	// 根回合也初始化 SubTurn 并发信号量，防止工具无界扇出并发子回合。
+	al.ensureTurnConcurrencySem(ts)
+	// T-INTERACT-01：回合结束（正常完成/中止/panic）时清理该会话遗留的
+	// 交互提问 pending，避免等待者悬挂到超时。
+	defer al.cancelQuestionsForSession(ts.sessionKey)
 
 	if al.takePendingStop(ts.sessionKey) {
 		_ = ts.requestHardAbort()
@@ -139,7 +144,7 @@ func (al *AgentLoop) runTurn(ctx context.Context, ts *turnState, pipeline *Pipel
 			select {
 			case result, ok := <-ts.pendingResults:
 				if ok && result != nil && result.ForLLM != "" {
-					content := al.cfg.FilterSensitiveData(result.ForLLM)
+					content := al.GetConfig().FilterSensitiveData(result.ForLLM)
 					msg := subTurnResultPromptMessage(content)
 					pendingMessages = append(pendingMessages, msg)
 				}
@@ -169,7 +174,7 @@ func (al *AgentLoop) runTurn(ctx context.Context, ts *turnState, pipeline *Pipel
 					})
 			}
 			// 真实用户插话会改变上下文：跨它的重复不构成循环，
-			// 因此重置重复工具守卫链（DSH 在每次用户提示时重置）。
+			// 因此重置重复工具守卫链（每次用户提示时重置）。
 			ts.resetLoopGuardChain()
 			al.emitEvent(
 				runtimeevents.KindAgentSteeringInjected,
@@ -192,7 +197,7 @@ func (al *AgentLoop) runTurn(ctx context.Context, ts *turnState, pipeline *Pipel
 				messages = ts.flushStepContextMessages(turnCtx, al, messages)
 			} else {
 				messages = ts.runPreStepContextSources(turnCtx, al, messages)
-				// DSH 的替换语义不只在回合起点成立：回合内每步注入的 runtime /
+				// 替换语义不只在回合起点成立：回合内每步注入的 runtime /
 				// task-state / skill-catalog 也必须在本次请求前收敛为最新一份，
 				// 否则模型会同时看到新旧两份状态（会话 JSONL 保留全部副本供审计）。
 				messages = supersedeContextMessages(messages)
@@ -415,7 +420,7 @@ func (al *AgentLoop) selectCandidates(
 }
 
 func (al *AgentLoop) resolveContextManager() ContextManager {
-	name := al.cfg.Agents.Defaults.ContextManager
+	name := al.GetConfig().Agents.Defaults.ContextManager
 	if name == "" || name == "legacy" {
 		return &legacyContextManager{al: al}
 	}
@@ -426,7 +431,7 @@ func (al *AgentLoop) resolveContextManager() ContextManager {
 		})
 		return &legacyContextManager{al: al}
 	}
-	cm, err := factory(al.cfg.Agents.Defaults.ContextManagerConfig, al)
+	cm, err := factory(al.GetConfig().Agents.Defaults.ContextManagerConfig, al)
 	if err != nil {
 		logger.WarnCF("agent", "Failed to create context manager, falling back to legacy", map[string]any{
 			"name":  name,
@@ -615,8 +620,9 @@ func (al *AgentLoop) askSideQuestion(
 	}
 
 	callSideLLM := func(callMessages []providers.Message) (*providers.LLMResponse, error) {
-		if len(activeCandidates) > 1 && al.fallback != nil {
-			fbResult, err := al.fallback.ExecuteCandidate(
+		fallback := al.currentFallback()
+		if len(activeCandidates) > 1 && fallback != nil {
+			fbResult, err := fallback.ExecuteCandidate(
 				ctx,
 				activeCandidates,
 				func(ctx context.Context, candidate providers.FallbackCandidate) (*providers.LLMResponse, error) {

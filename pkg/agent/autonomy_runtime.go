@@ -86,6 +86,7 @@ func advanceAutonomyRoundGuarded(
 	state taskstate.State,
 	cfg config.AutonomyConfig,
 	now time.Time,
+	progressObserved bool,
 ) (taskstate.State, bool, AutonomyRoundReason) {
 	if state.Phase != taskstate.PhaseActive {
 		return state, false, autonomyReasonForState(state)
@@ -97,9 +98,12 @@ func advanceAutonomyRoundGuarded(
 		_ = state.SetRoundLimitBlocked(now)
 		return state, false, AutonomyRoundReasonRoundLimit
 	}
-	// 若某轮推进了计数器却未刷新 LastProgressAt，则没有可验证的进展。
-	// 在决定是否调度前先计入该轮。
-	if state.Round > 0 && state.LastProgressAt.Before(state.UpdatedAt) {
+	// 变更类工具成功执行即视为可验证进展（不要求模型主动调用 task_update）。
+	if progressObserved {
+		state.MarkProgress(now)
+	} else if state.Round > 0 && state.LastProgressAt.Before(state.UpdatedAt) {
+		// 若某轮推进了计数器却未刷新 LastProgressAt，则没有可验证的进展。
+		// 在决定是否调度前先计入该轮。
 		state.RecordNoProgressRound(now)
 	}
 	threshold := cfg.NoProgressRounds
@@ -118,8 +122,55 @@ func advanceAutonomyRoundGuarded(
 
 // advanceAutonomyRound 是现有上下文/运行时测试使用的兼容包装：它丢弃原因码。
 func advanceAutonomyRound(state taskstate.State, cfg config.AutonomyConfig, now time.Time) (taskstate.State, bool) {
-	next, schedule, _ := advanceAutonomyRoundGuarded(state, cfg, now)
+	next, schedule, _ := advanceAutonomyRoundGuarded(state, cfg, now, false)
 	return next, schedule
+}
+
+// autonomyProgressTools 是成功执行即可视为“有可验证进展”的变更类工具。
+// 只读工具（read_file/glob/grep/memory_search/session_* 等）不在此列。
+var autonomyProgressTools = map[string]struct{}{
+	"write_file":  {},
+	"edit_file":   {},
+	"append_file": {},
+	"exec":        {},
+	"memory_edit": {},
+	"subagent":    {},
+	"send_file":   {},
+	"goal":        {},
+}
+
+// turnMadeProgress 报告本回合是否执行过成功的变更类工具。
+// 它用于自主驱动的无进展守卫，避免“真实工作但未调用 task_update”被误判。
+func turnMadeProgress(ts *turnState) bool {
+	if ts == nil {
+		return false
+	}
+	for _, exec := range ts.toolExecutionsSnapshot() {
+		if !exec.Success {
+			continue
+		}
+		if _, ok := autonomyProgressTools[strings.ToLower(strings.TrimSpace(exec.Name))]; ok {
+			return true
+		}
+	}
+	return false
+}
+
+// nextAutonomyDelay 计算下一次自主轮次的实际延迟：
+// 取配置的 RoundDelayMS 与 task defer（NextWakeupAt）剩余时间的较大值。
+func nextAutonomyDelay(
+	cfg config.AutonomyConfig,
+	state taskstate.State,
+	now time.Time,
+) time.Duration {
+	delay := time.Duration(cfg.RoundDelayMS) * time.Millisecond
+	if delay < 0 {
+		delay = 0
+	}
+	if wake := state.WakeupDelay(now); wake > delay {
+		delay = wake
+	}
+	return delay
 }
 
 // pendingStopRequested 报告该会话是否排队了用户停止请求。
@@ -621,7 +672,8 @@ func (al *AgentLoop) maybeScheduleAutonomyRound(
 		return
 	}
 
-	next, schedule, reason := advanceAutonomyRoundGuarded(state, autonomyCfg, time.Now())
+	progress := turnMadeProgress(ts)
+	next, schedule, reason := advanceAutonomyRoundGuarded(state, autonomyCfg, time.Now(), progress)
 	if err := store.SetTaskState(ts.sessionKey, next.Clone()); err != nil {
 		logger.WarnCF("agent", "autonomy: persist guarded state failed", map[string]any{
 			"session_key": ts.sessionKey,
@@ -709,10 +761,7 @@ func (al *AgentLoop) scheduleAutonomyRound(
 	al.emitAutonomyRoundState(agent.ID, sessionKey, "", 0, state,
 		AutonomyRoundPhaseScheduled, "", source)
 
-	delay := time.Duration(autonomyCfg.RoundDelayMS) * time.Millisecond
-	if delay < 0 {
-		delay = 0
-	}
+	delay := nextAutonomyDelay(autonomyCfg, state, time.Now())
 	go func() {
 		defer cancel()
 		if delay > 0 {
@@ -740,7 +789,7 @@ func (al *AgentLoop) scheduleAutonomyRound(
 		"round":       state.Round,
 		"max_rounds":  state.MaxRounds,
 		"source":      source,
-		"delay_ms":    autonomyCfg.RoundDelayMS,
+		"delay_ms":    delay.Milliseconds(),
 	})
 }
 
@@ -854,7 +903,7 @@ func (al *AgentLoop) resumeAutonomyTasksOnStart(ctx context.Context) int {
 			}
 			// 在调度前推进轮次计数器，使 resume 与轮内驱动遵循同一不变量：
 			// State.Round 是将要运行的轮次。
-			next, schedule, reason := advanceAutonomyRoundGuarded(state, cfg.Agents.Defaults.Autonomy, time.Now())
+			next, schedule, reason := advanceAutonomyRoundGuarded(state, cfg.Agents.Defaults.Autonomy, time.Now(), false)
 			if err := store.SetTaskState(sessionKey, next.Clone()); err != nil {
 				logger.WarnCF("agent", "autonomy: persist resumed state failed", map[string]any{
 					"session_key": sessionKey,

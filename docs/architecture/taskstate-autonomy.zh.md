@@ -2,8 +2,8 @@
 
 > 适用范围：Chagent chess 基础 agent 的会话任务状态机与自主续跑驱动。
 > 关键代码路径：`pkg/taskstate/`、`pkg/agent/autonomy_runtime.go`、
-> `pkg/agent/taskstate_context.go`、`pkg/tools/integration/task_*.go`、`todo_write.go`。
-> 核对日期：2026-10-29
+> `pkg/agent/taskstate_context.go`、`pkg/tools/integration/task_*.go`。
+> 核对日期：2026-12-10
 
 会话任务状态（TaskState）是自主续跑驱动与任务控制工具共享的持久化状态。
 该包刻意自包含（只依赖标准库），便于被 `pkg/memory`、`pkg/session`、
@@ -63,13 +63,14 @@
 - `task_get`（`pkg/tools/integration/task_get.go`）：读取目标、阶段、轮次、待办、
   证据、阻塞原因。
 - `task_update`（`pkg/tools/integration/task_update.go`）：`start` 需要直接人类或
-  调度器请求；`complete` 需要证据；`block` 需要同一条件连续 N 轮。
-- `todo_write`（`pkg/tools/integration/todo_write.go`）：维护待办清单。
+  调度器请求；`complete` 需要证据；`block` 需要同一条件连续 N 轮；
+  `defer` 用于等待外部事件后再继续自主执行；提供 `todos` 时替换整份待办清单
+  。
 - `task_authority.go`：工具权限/来源检查。
 
-工具在 `pkg/agent/instance.go` 中按 `tools.enabled.task` / `tools.enabled.todo`
-注册（`TaskToolOptions` 把 `BlockedThreshold`、`DefaultMaxRounds`、
-`AllowParallelInProgress` 传入）。
+工具在 `pkg/agent/instance.go` 中按 `tools.task.enabled` 注册
+（`TaskToolOptions` 把 `BlockedThreshold`、`DefaultMaxRounds`、
+`AllowParallelInProgress`、`DeferMaxSeconds` 传入）。
 
 ## 任务文件协议（默认 system prompt）
 
@@ -96,8 +97,8 @@ P-21 `kernel.task_policy`、P-22 `kernel.memory_policy` 与 P-23 `kernel.role_po
   判定结果必须在新的输出开头列出（编号、目标、判定、理由），继续执行的任务在最终输出
   中说明额外完成的内容。
 
-状态必须与 TaskState、`todo_write` 一致：TaskState 是会话持久状态，任务文件是跨轮次/跨会话
-可读的任务板，二者不能互相矛盾。`task_update` / `todo_write` 不可用时，提示词只保留通用任务
+状态必须与 TaskState、`task_update{todos}` 一致：TaskState 是会话持久状态，任务文件是
+跨轮次/跨会话可读的任务板，二者不能互相矛盾。`task_update` 不可用时，提示词只保留通用任务
 判定，不注入依赖具体工具的协同句。
 
 ## 相关文档

@@ -5,6 +5,7 @@ package agent
 import (
 	"context"
 	"fmt"
+	"sort"
 	"strings"
 	"sync"
 
@@ -16,9 +17,11 @@ import (
 	runtimeevents "github.com/rlds/chagent/pkg/events"
 	"github.com/rlds/chagent/pkg/logger"
 	"github.com/rlds/chagent/pkg/providers"
+	"github.com/rlds/chagent/pkg/session"
 	"github.com/rlds/chagent/pkg/state"
 	"github.com/rlds/chagent/pkg/tools"
-	dshsubagentctl "github.com/rlds/chagent/pkg/tools/dsh/subagentctl"
+	integrationtools "github.com/rlds/chagent/pkg/tools/integration"
+	subagentctl "github.com/rlds/chagent/pkg/tools/subagentctl"
 )
 
 func NewAgentLoop(
@@ -27,6 +30,15 @@ func NewAgentLoop(
 	provider providers.LLMProvider,
 	opts ...AgentLoopOption,
 ) *AgentLoop {
+	// T-MEM-01：会话历史读取失败必须可观测，不能静默当作空历史。
+	session.SetHistoryReadErrorHook(func(e session.HistoryReadError) {
+		logger.ErrorCF("agent", "Session history read failed", map[string]any{
+			"operation":   e.Operation,
+			"session_key": e.SessionKey,
+			"error":       e.Err.Error(),
+		})
+	})
+
 	registry := NewAgentRegistry(cfg, provider)
 
 	// 设置带限流的共享回退链。
@@ -49,11 +61,9 @@ func NewAgentLoop(
 		stateManager = state.NewManager(defaultAgent.Workspace)
 	}
 
-	// 根据配置确定工作池大小（默认值 1，表示按顺序执行）
-	workerPoolSize := cfg.Agents.Defaults.MaxParallelTurns
-	if workerPoolSize <= 0 {
-		workerPoolSize = 1
-	}
+	// 并行上限按"只放宽、不收紧（显式 1 除外）"规则计算：
+	// 旧 config 里的 100/未配置自动用内部最优值 800，显式更大的外部值被尊重。
+	workerPoolSize := effectiveParallelTurns(cfg.Agents.Defaults.MaxParallelTurns)
 
 	al := &AgentLoop{
 		bus:               msgBus,
@@ -63,7 +73,8 @@ func NewAgentLoop(
 		fallback:          fallbackChain,
 		cmdRegistry:       commands.NewRegistry(commands.BuiltinDefinitions()),
 		steering:          newSteeringQueue(parseSteeringMode(cfg.Agents.Defaults.SteeringMode)),
-		workerSem:         make(chan struct{}, workerPoolSize),
+		turnSlots:         newTurnSlots(workerPoolSize),
+		activeTurns:       newTurnSlots(OptimalActiveTurns),
 		ownsRuntimeEvents: true,
 	}
 	for _, opt := range opts {
@@ -87,7 +98,24 @@ func NewAgentLoop(
 	// 向所有 agent 注册共享工具（此时 al 已创建完成）
 	registerSharedTools(al, cfg, msgBus, registry, provider)
 
+	// T-TOOL-05：启动信息输出工具来源/清单，便于排查“工具不存在”与裁剪问题。
+	logToolInventory(registry.GetDefaultAgent())
+
 	return al
+}
+
+// logToolInventory 在启动时输出默认 agent 的工具清单（不标注工具来源）。
+func logToolInventory(agent *AgentInstance) {
+	if agent == nil || agent.Tools == nil {
+		return
+	}
+	names := agent.Tools.List()
+	sort.Strings(names)
+	logger.InfoCF("agent", "Tool inventory loaded", map[string]any{
+		"agent_id": agent.ID,
+		"count":    len(names),
+		"tools":    names,
+	})
 }
 
 func registerSharedTools(
@@ -150,6 +178,18 @@ func registerSharedTools(
 			agent.Tools.Register(reactionTool)
 		}
 
+		// T-INTERACT-01：交互提问默认关闭，只有显式 enabled:true 才注册
+		// （模型不可见、不会询问、不会阻塞）。等待逻辑由 AgentLoop 的
+		// question broker 承载，问题走既有 outbound 路径。
+		if cfg.Tools.IsToolEnabled(integrationtools.AskUserQuestionToolName) {
+			askTool := integrationtools.NewAskUserQuestionTool(integrationtools.AskUserQuestionOptions{
+				DefaultTimeoutSeconds: cfg.Tools.AskUserQuestion.EffectiveTimeoutSeconds(),
+				MaxOptions:            cfg.Tools.AskUserQuestion.EffectiveMaxOptions(),
+			})
+			askTool.SetAskFunc(al.askUserQuestion)
+			agent.Tools.Register(askTool)
+		}
+
 		// 发送文件工具（通过 MediaStore 发送出站媒体 —— store 之后由 SetMediaStore 注入）
 		if cfg.Tools.IsToolEnabled("send_file") {
 			sendFileTool := tools.NewSendFileTool(
@@ -173,49 +213,11 @@ func registerSharedTools(
 			agent.Tools.Register(loadImageTool)
 		}
 
-		if cfg.Tools.IsToolEnabled("message") {
-			messageTool := tools.NewMessageTool()
-			messageTool.ConfigureLocalMedia(
-				agent.Workspace,
-				cfg.Agents.Defaults.RestrictToWorkspace,
-				cfg.Agents.Defaults.GetMaxMediaSize(),
-				allowReadPaths,
-			)
-			messageTool.SetSendCallback(func(
-				ctx context.Context,
-				channel, chatID, content, replyToMessageID string,
-				mediaParts []bus.MediaPart,
-			) error {
-				context := bus.NewOutboundContext(channel, chatID, replyToMessageID)
-				sessionKey := tools.ToolSessionKey(ctx)
-				if len(mediaParts) > 0 {
-					return msgBus.PublishOutboundMedia(ctx, bus.OutboundMediaMessage{
-						Channel:    channel,
-						ChatID:     chatID,
-						Context:    context,
-						AgentID:    agentID,
-						SessionKey: sessionKey,
-						Parts:      mediaParts,
-					})
-				}
-				return msgBus.PublishOutbound(ctx, bus.OutboundMessage{
-					Channel:          channel,
-					ChatID:           chatID,
-					Context:          context,
-					AgentID:          agentID,
-					SessionKey:       sessionKey,
-					Content:          content,
-					ReplyToMessageID: replyToMessageID,
-				})
-			})
-			agent.Tools.Register(messageTool)
-		}
+		// 委派族统一入口：subagent 同时提供同步执行、后台异步（原 spawn）与
+		// 跨 agent 目标（原 delegate）能力，因此 SubagentManager 创建与工具注册
+		// 只由 subagent 开关决定，不再依赖已删除的 spawn/spawn_status 开关。
+		if cfg.Tools.IsToolEnabled("subagent") {
 
-		// spawn 与 spawn_status 工具共享同一个 SubagentManager。
-		// 只要其中任一工具启用（两者都需要 subagent），就创建该管理器。
-		spawnEnabled := cfg.Tools.IsToolEnabled("spawn")
-		spawnStatusEnabled := cfg.Tools.IsToolEnabled("spawn_status")
-		if (spawnEnabled || spawnStatusEnabled) && cfg.Tools.IsToolEnabled("subagent") {
 			subagentManager := tools.NewSubagentManager(provider, agent.Model, agent.Workspace)
 			subagentManager.SetLLMOptions(agent.MaxTokens, agent.Temperature)
 
@@ -285,48 +287,25 @@ func registerSharedTools(
 			})
 
 			// 克隆父级的工具注册表，使子 agent 能使用目前注册的所有工具
-			// （file、web 等），但不包含下面才添加的 spawn/spawn_status ——
+			// （file、web 等），但不包含下面才添加的 subagent ——
 			// 以避免出现递归派生 subagent 的情况。
 			subagentManager.SetTools(agent.Tools.Clone())
-			if spawnEnabled {
-				spawnTool := tools.NewSpawnTool(subagentManager)
-				spawnTool.SetSpawner(NewSubTurnSpawner(al))
-				currentAgentID := agentID
-				spawnTool.SetAllowlistChecker(func(targetAgentID string) bool {
-					return registry.CanSpawnSubagent(currentAgentID, targetAgentID)
-				})
 
-				agent.Tools.Register(spawnTool)
-
-				// 同时注册同步版 subagent 工具
-				subagentTool := tools.NewSubagentTool(subagentManager)
-				subagentTool.SetSpawner(NewSubTurnSpawner(al))
-				agent.Tools.Register(subagentTool)
-			}
-			if spawnStatusEnabled {
-				agent.Tools.Register(tools.NewSpawnStatusTool(subagentManager))
-			}
-			// 独立的 DSH 工具组：在同一个管理器之上提供 subagent 控制面
-			// （list/wait/interrupt）。仅在 subagent 运行时可用时才有意义。
-			if cfg.Tools.DSH.IsSubagentControlEnabled() {
-				dshsubagentctl.Register(agent.Tools, subagentManager)
-			}
-		} else if (spawnEnabled || spawnStatusEnabled) && !cfg.Tools.IsToolEnabled("subagent") {
-			logger.WarnCF("agent", "spawn/spawn_status tools require subagent to be enabled", nil)
-		}
-
-		// 为多 agent 环境注册 delegate 工具。
-		// 存在多个 agent 时自动启用。委派直接使用 SubTurn 机制
-		// （而非 SubagentManager），与 subagent 工具相互独立。
-		if len(registry.ListAgentIDs()) > 1 && cfg.Tools.IsDelegateEnabled() {
-			delegateTool := tools.NewDelegateTool()
-			delegateTool.SetSpawner(NewSubTurnSpawner(al))
+			// 统一入口：同步（async=false）与异步（async=true）共用同一个工具实例。
+			subagentTool := tools.NewSubagentTool(subagentManager)
+			subagentTool.SetSpawner(NewSubTurnSpawner(al))
+			subagentTool.SetSelfAgentID(agentID)
 			currentAgentID := agentID
-			delegateTool.SetSelfAgentID(currentAgentID)
-			delegateTool.SetAllowlistChecker(func(targetAgentID string) bool {
+			subagentTool.SetAllowlistChecker(func(targetAgentID string) bool {
 				return registry.CanSpawnSubagent(currentAgentID, targetAgentID)
 			})
-			agent.Tools.Register(delegateTool)
+			agent.Tools.Register(subagentTool)
+
+			// 子代理控制面（list/wait/interrupt）按功能类别开关，
+			// 仅在 subagent 运行时可用时才有意义。
+			if cfg.Tools.SubagentControl.IsEnabled() {
+				subagentctl.Register(agent.Tools, subagentManager)
+			}
 		}
 
 		warnOnUnknownAgentToolDeclarations(agentID, agent.Workspace, agent.Definition, agent.Tools)

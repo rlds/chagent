@@ -16,10 +16,10 @@ import (
 
 // 上下文计量器：以用量为锚点的上下文压力估算。
 //
-// DSH 的 token-meter 是一个投影，从单一事实来源回答“上下文现在有多满？”。
+// token-meter 是一个投影，从单一事实来源回答“上下文现在有多满？”。
 // chagent 用启发式分词器（pkg/tokenizer）估算，且没有按会话的投影，因此估算值
 // 可能与 provider 实际计费值漂移——尤其是 CJK 文本、工具 schema 和缓存前缀。
-// 本文件补上 DSH 机制中最小的有用部分：每次成功响应后，用 provider 报告的
+// 本文件补上机制中最小的有用部分：每次成功响应后，用 provider 报告的
 // prompt_tokens 作为锚点，后续估算按观测到的比例校正。结果只用于生成提示性的
 // 接近上限通知；压缩仍以 isOverContextBudget 为硬性守卫，所以锚点偏差只会让
 // 通知偏早或偏晚，绝不会破坏历史。
@@ -106,13 +106,13 @@ func (ts *turnState) usageAnchorSnapshot() *contextUsageAnchor {
 }
 
 // contextPromptBudget 返回接近上限通知使用的 prompt token 预算。
-// 这里把 DSH 的公式适配到 chagent 较小的默认窗口：
+// 这里把公式适配到 chagent 较小的默认窗口：
 //
 //	budget = min(contextWindow * thresholdRatio, contextWindow - maxOutput)
 //
-// DSH 还会再减去 headroomTokens（默认 65536），这比 chagent 默认的 32768 窗口
+// 参考实现还会再减去 headroomTokens（默认 65536），这比 chagent 默认的 32768 窗口
 // 还大；无条件相减会让预算变成非正数。因此这里只把输出预留作为 headroom，
-// 并保留 DSH 的比例。当调用方窗口更大时，比例上限本来就会占优。
+// 并保留参考比例。当调用方窗口更大时，比例上限本来就会占优。
 func contextPromptBudget(agent *AgentInstance, policy ContextPressurePolicy) int {
 	if agent == nil || agent.ContextWindow <= 0 {
 		return 0

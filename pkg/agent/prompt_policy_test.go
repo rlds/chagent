@@ -8,7 +8,7 @@ import (
 	"github.com/rlds/chagent/pkg/config"
 )
 
-// 策略 prompt golden 测试（DSH P-01/P-02/P-11）。中文定稿定义在
+// 策略 prompt golden 测试（P-01/P-02/P-11）。中文定稿定义在
 // docs/design/agent-workspace-context-prompts.zh.md §4.10；这些测试同时锁定文本与“默认关闭”契约。
 
 const (
@@ -566,7 +566,7 @@ func TestTeamModePolicyInjectedForTeamTools(t *testing.T) {
 }
 
 func TestAttachmentPromptRules(t *testing.T) {
-	prompt := pathToolPolicyPrompt([]string{"load_image", "read_file", "exec"}, true)
+	prompt := pathToolPolicyPrompt([]string{"load_image", "read_file", "exec"}, true, false)
 	assertPromptContains(t, prompt,
 		"用户消息中的 [图片N] 表示图片已作为视觉输入附带",
 		"[附件N] 表示文件已保存到 Agent 工作区",
@@ -575,7 +575,7 @@ func TestAttachmentPromptRules(t *testing.T) {
 	)
 
 	// 工具不可用时不得出现对应工具名规则，但通用附件约定仍保留。
-	withoutTools := pathToolPolicyPrompt([]string{"web_search"}, true)
+	withoutTools := pathToolPolicyPrompt([]string{"web_search"}, true, false)
 	if strings.Contains(withoutTools, "不要重复调用 load_image") {
 		t.Fatalf("load_image rule leaked when tool disabled")
 	}
@@ -584,15 +584,38 @@ func TestAttachmentPromptRules(t *testing.T) {
 	}
 }
 
+func TestInternalToolCodePolicyPromptRules(t *testing.T) {
+	prompt := pathToolPolicyPrompt([]string{"exec", "json_query", "read_file", "write_file"}, true, false)
+	assertPromptContains(t, prompt,
+		"## 内部工具与代码",
+		"临时代码最小只读",
+		"禁写工作区根目录/密钥/破坏性操作",
+		"按通用性实现并记录功能类别",
+		"同类功能≥3次沉淀到 `tools/reusable/<category>/`",
+		"更新 `tools/reusable/index.md`",
+		"memory_edit add_fact 写入工具条目",
+		"供后续 memory_search 命中",
+	)
+}
+
+func TestJsonQueryNoInlinePythonPromptRule(t *testing.T) {
+	prompt := pathToolPolicyPrompt([]string{"json_query", "exec", "read_file"}, true, false)
+	assertPromptContains(t, prompt,
+		"JSON 读取用 json_query",
+		"禁止用 exec 内联 Python/heredoc 解析 JSON",
+		"复杂计算才允许最小只读 Python",
+	)
+}
+
 func TestToolSkillPriorityPromptRules(t *testing.T) {
-	prompt := pathToolPolicyPrompt([]string{"exec", "read_file", "write_file", "skill"}, true)
+	prompt := pathToolPolicyPrompt([]string{"exec", "read_file", "write_file", "skill"}, true, false)
 	assertPromptContains(t, prompt,
 		"## 工具与技能优先",
 		"用户明确要求使用 MCP 工具、技能或指定工具时",
 		"禁止在工具异常时直接写代码绕过",
 		"除用户明确要求代码开发或修改代码外，禁止编写业务代码",
 		"只有用户明确要求写代码实现需求时才允许编写业务代码",
-		"说明限制并按结论、结果与不能执行原因回复",
+		"说明限制，不得擅自转成业务代码",
 	)
 }
 

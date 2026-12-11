@@ -2,30 +2,22 @@ package agent
 
 import (
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
-	"regexp"
 	"strings"
+	"time"
 
-	"github.com/rlds/chagent/pkg/fileutil"
+	"github.com/rlds/chagent/pkg/memorywrite"
 	toolshared "github.com/rlds/chagent/pkg/tools/shared"
 )
 
 const (
 	memorySearchToolName = "memory_search"
 	memoryEditToolName   = "memory_edit"
+	memoryAddFactAction  = "add_fact"
 )
-
-var memorySecretPatterns = []*regexp.Regexp{
-	regexp.MustCompile(`AKIA[0-9A-Z]{16}`),
-	regexp.MustCompile(`(?i)bearer\s+[a-z0-9._\-]{16,}`),
-	regexp.MustCompile(`sk-[a-zA-Z0-9]{16,}`),
-	regexp.MustCompile(`(?i)(password|passwd|secret|token)\s*[:=]\s*\S+`),
-	regexp.MustCompile(`-----BEGIN [A-Z ]*PRIVATE KEY-----`),
-}
 
 // MemorySearchTool 只读检索 memory/topics 与 memory/experiences。
 type MemorySearchTool struct {
@@ -46,9 +38,9 @@ func (t *MemorySearchTool) Parameters() map[string]any {
 	return map[string]any{
 		"type": "object",
 		"properties": map[string]any{
-			"query": map[string]any{"type": "string", "description": "检索关键词，可为空。"},
+			"query": map[string]any{"type": "string", "description": "检索关键词（可空）。"},
 			"tags":  map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "标签过滤。"},
-			"type":  map[string]any{"type": "string", "enum": []string{"user", "feedback", "project", "reference"}, "description": "事实类型过滤。"},
+			"type":  map[string]any{"type": "string", "enum": []string{"user", "feedback", "project", "reference"}, "description": "类型过滤。"},
 			"limit": map[string]any{"type": "integer", "description": "最多返回条数，默认 5，最大 20。", "default": 5},
 		},
 	}
@@ -83,8 +75,12 @@ func (t *MemorySearchTool) Execute(_ context.Context, args map[string]any) *tool
 
 	var sb strings.Builder
 	for _, f := range facts {
+		confidence := f.Confidence
+		if strings.TrimSpace(confidence) == "" {
+			confidence = "medium"
+		}
 		sb.WriteString(fmt.Sprintf("- [%s] %s (%s, %s)\n  path: %s\n  updated: %s\n  %s\n",
-			f.Type, f.Title, f.ID, f.Confidence, f.Path, f.UpdatedAt, firstLine(f.Content)))
+			f.Type, f.Title, f.ID, confidence, f.Path, f.UpdatedAt, firstLine(f.Content)))
 		if sb.Len() > 6000 {
 			sb.WriteString("[memory_search] 结果已截断；请缩小 query/tags。\n")
 			break
@@ -106,18 +102,23 @@ func NewMemoryEditTool(store *MemoryStore) *MemoryEditTool {
 func (t *MemoryEditTool) Name() string { return memoryEditToolName }
 
 func (t *MemoryEditTool) Description() string {
-	return "编辑 memory 目录内的 Markdown：list/read/upsert/append/delete section。禁止整文件覆盖，禁止 exec/python 编辑 memory。"
+	return "编辑 memory 目录内的 Markdown：list/read/upsert/append/delete section；add_fact 写入一条结构化事实（自动 frontmatter、topics/experiences、异步索引）。禁止整文件覆盖，禁止 exec/python 编辑 memory。"
 }
 
 func (t *MemoryEditTool) Parameters() map[string]any {
 	return map[string]any{
 		"type": "object",
 		"properties": map[string]any{
-			"action":            map[string]any{"type": "string", "enum": []string{"list_sections", "read_section", "upsert_section", "append_section", "delete_section"}},
-			"path":              map[string]any{"type": "string", "description": "memory 目录内文件，默认 memory/MEMORY.md。"},
-			"section":           map[string]any{"type": "string", "description": "Markdown 标题文本（不含 #）。"},
+			"action":            map[string]any{"type": "string", "enum": []string{"list_sections", "read_section", "upsert_section", "append_section", "delete_section", "add_fact"}},
+			"path":              map[string]any{"type": "string", "description": "memory 目录内文件；默认 memory/MEMORY.md。"},
+			"section":           map[string]any{"type": "string", "description": "标题文本（不含 #）。"},
 			"content":           map[string]any{"type": "string", "description": "section 内容。"},
-			"expected_revision": map[string]any{"type": "string", "description": "可选：当前文件 sha256，用于并发冲突检测。"},
+			"expected_revision": map[string]any{"type": "string", "description": "可选：文件 sha256（并发冲突检测）。"},
+			"title":             map[string]any{"type": "string", "description": "add_fact 必填：事实标题。"},
+			"type":              map[string]any{"type": "string", "enum": []string{"user", "feedback", "project", "reference"}, "description": "add_fact 类型（默认 project；reference→experiences，其余→topics）。"},
+			"tags":              map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "add_fact 标签。"},
+			"why":               map[string]any{"type": "string", "description": "add_fact：Why。"},
+			"evidence":          map[string]any{"type": "string", "description": "add_fact：Evidence（不含密钥）。"},
 		},
 		"required": []string{"action"},
 	}
@@ -125,6 +126,11 @@ func (t *MemoryEditTool) Parameters() map[string]any {
 
 func (t *MemoryEditTool) Execute(_ context.Context, args map[string]any) *toolshared.ToolResult {
 	action, _ := args["action"].(string)
+	// add_fact 走独立的写入路径：不读取/不依赖 path 指向的现有文件，
+	// 只做校验 + 原子写 + 索引置脏（T-AUTO-03）。
+	if action == memoryAddFactAction {
+		return t.executeAddFact(args)
+	}
 	path, _ := args["path"].(string)
 	if strings.TrimSpace(path) == "" {
 		path = "memory/MEMORY.md"
@@ -136,24 +142,31 @@ func (t *MemoryEditTool) Execute(_ context.Context, args map[string]any) *toolsh
 	if err != nil {
 		return toolshared.ErrorResult(err.Error())
 	}
-	current, err := os.ReadFile(resolved)
-	if err != nil && !os.IsNotExist(err) {
-		return toolshared.ErrorResult(fmt.Sprintf("读取 memory 文件失败：%v", err))
-	}
-	currentText := string(current)
+	rev, _ := args["expected_revision"].(string)
+	rev = strings.TrimSpace(rev)
 
-	if rev, ok := args["expected_revision"].(string); ok && strings.TrimSpace(rev) != "" {
-		sum := sha256.Sum256(current)
-		if "sha256:"+hex.EncodeToString(sum[:]) != strings.TrimSpace(rev) {
-			t.store.editConflicts.Add(1)
-			return toolshared.ErrorResult("memory revision 冲突：文件已被其他操作修改，请重新读取后再写。")
+	// 只读 action 不需要写锁：写入端使用原子 rename，读侧只会看到完整的旧/新版本。
+	if action == "list_sections" || action == "read_section" {
+		var current []byte
+		if memorywrite.IsDailyNotePath(resolved) {
+			current = []byte(memorywrite.ReadDailyParts(resolved))
+		} else {
+			var readErr error
+			current, readErr = os.ReadFile(resolved)
+			if readErr != nil && !os.IsNotExist(readErr) {
+				return toolshared.ErrorResult(fmt.Sprintf("读取 memory 文件失败：%v", readErr))
+			}
 		}
-	}
-
-	if action == "list_sections" {
-		return toolshared.SilentResult(formatMemorySections(currentText))
-	}
-	if action == "read_section" {
+		if rev != "" {
+			if err := memorywrite.CheckRevision(current, rev); err != nil {
+				t.store.editConflicts.Add(1)
+				return toolshared.ErrorResult(err.Error())
+			}
+		}
+		currentText := string(current)
+		if action == "list_sections" {
+			return toolshared.SilentResult(formatMemorySections(currentText))
+		}
 		if strings.TrimSpace(section) == "" {
 			return toolshared.SilentResult(truncateMemoryText(currentText, memoryFactMax))
 		}
@@ -164,108 +177,323 @@ func (t *MemoryEditTool) Execute(_ context.Context, args map[string]any) *toolsh
 		return toolshared.SilentResult(truncateMemoryText(body, memoryFactMax))
 	}
 
-	if len(content) > memoryFactMax {
-		return toolshared.ErrorResult(fmt.Sprintf("content 过大：%d bytes，上限 %d", len(content), memoryFactMax))
-	}
-	if re := findMemorySecret(content); re != "" {
-		t.store.secretRejected.Add(1)
-		return toolshared.ErrorResult(fmt.Sprintf("拒绝写入疑似密钥/凭据（匹配 %s）", re))
+	if err := memorywrite.ValidateContent(content); err != nil {
+		if memorywrite.IsSecretError(err) {
+			t.store.secretRejected.Add(1)
+		}
+		return toolshared.ErrorResult(err.Error())
 	}
 
-	var updated string
-	switch action {
-	case "upsert_section":
-		if strings.TrimSpace(section) == "" {
-			return toolshared.ErrorResult("upsert_section 需要 section")
+	// 日报是 append-only 分片文件：支持 append_section（自动跨分片），
+	// 不支持跨分片 upsert/delete 历史 section。
+	if memorywrite.IsDailyNotePath(resolved) {
+		switch action {
+		case "append_section":
+			combined := memorywrite.ReadDailyParts(resolved)
+			if rev != "" {
+				if err := memorywrite.CheckRevision([]byte(combined), rev); err != nil {
+					t.store.editConflicts.Add(1)
+					return toolshared.ErrorResult(err.Error())
+				}
+			}
+			suffix := "\n" + content
+			if strings.TrimSpace(section) != "" {
+				suffix = fmt.Sprintf("\n## %s\n\n%s\n", section, strings.TrimSpace(content))
+			}
+			if err := memorywrite.AppendDailyWithLimit(t.store.workspace, resolved, suffix, memorywrite.DailyMaxBytes, memorywrite.Options{Backup: true}); err != nil {
+				return toolshared.ErrorResult(err.Error())
+			}
+			t.store.editCount.Add(1)
+			updated := combined + suffix
+			return toolshared.SilentResult(fmt.Sprintf("memory_edit ok: action=%s path=%s section=%s old_bytes=%d new_bytes=%d revision=%s",
+				action, path, section, len(combined), len(updated), memorywrite.Revision([]byte(updated))))
+		case "upsert_section", "delete_section":
+			return toolshared.ErrorResult("日报文件只支持 append_section 或 append_file；不支持跨分片修改/删除历史 section")
 		}
-		updated = upsertMarkdownSection(currentText, section, content)
-	case "append_section":
-		if strings.TrimSpace(section) == "" {
-			updated = currentText + "\n" + content
-		} else {
-			updated = appendMarkdownSection(currentText, section, content)
-		}
-	case "delete_section":
-		if strings.TrimSpace(section) == "" {
-			return toolshared.ErrorResult("delete_section 需要 section")
-		}
-		updated = deleteMarkdownSection(currentText, section)
-	default:
-		return toolshared.ErrorResult(fmt.Sprintf("未知 action %q", action))
 	}
 
-	limit := memoryFactMax
-	if filepath.Base(resolved) == memoryIndexFile {
-		limit = memoryIndexMax
-	}
-	if len(updated) > limit {
-		return toolshared.ErrorResult(fmt.Sprintf("写入后文件过大：%d bytes，上限 %d", len(updated), limit))
-	}
-	if err := t.backupBeforeWrite(resolved, current); err != nil {
-		return toolshared.ErrorResult(fmt.Sprintf("备份 memory 文件失败：%v", err))
-	}
-	if err := fileutil.WriteFileAtomic(resolved, []byte(updated), 0o600); err != nil {
-		return toolshared.ErrorResult(fmt.Sprintf("写入 memory 文件失败：%v", err))
+	// 写 action 在 workspace 级 memory 写锁内做原子读-改-写（T-CONC-01）：
+	// 并发 memory_edit 同一文件时不会因为"读旧内容→分别写回"而丢更新。
+	// 锁内只做 Markdown 字符串变换与整文件护栏校验，毫秒级，不做 LLM/索引重建。
+	var oldBytes, newBytes int
+	updated := ""
+	err = memorywrite.Update(t.store.workspace, resolved, func(current []byte) ([]byte, error) {
+		currentText := string(current)
+		oldBytes = len(current)
+		var next string
+		switch action {
+		case "upsert_section":
+			if strings.TrimSpace(section) == "" {
+				return nil, fmt.Errorf("upsert_section 需要 section")
+			}
+			next = upsertMarkdownSection(currentText, section, content)
+		case "append_section":
+			if strings.TrimSpace(section) == "" {
+				next = currentText + "\n" + content
+			} else {
+				next = appendMarkdownSection(currentText, section, content)
+			}
+		case "delete_section":
+			if strings.TrimSpace(section) == "" {
+				return nil, fmt.Errorf("delete_section 需要 section")
+			}
+			next = deleteMarkdownSection(currentText, section)
+		default:
+			return nil, fmt.Errorf("未知 action %q", action)
+		}
+		updated = next
+		newBytes = len(next)
+		return []byte(next), nil
+	}, memorywrite.Options{Backup: true, RequireRevision: rev})
+	if err != nil {
+		if errors.Is(err, memorywrite.ErrRevisionConflict) {
+			t.store.editConflicts.Add(1)
+		}
+		return toolshared.ErrorResult(err.Error())
 	}
 
 	t.store.editCount.Add(1)
-	return toolshared.SilentResult(fmt.Sprintf("memory_edit ok: action=%s path=%s section=%s old_bytes=%d new_bytes=%d revision=sha256:%s",
-		action, path, section, len(current), len(updated), fileRevision(updated)))
+	// T-MEM-03：事实文件变更只置脏，索引由下一次读取路径惰性重建；
+	// MEMORY.md 自身是索引，不需要因自身写入而重建。
+	if t.store.isFactMemoryPath(resolved) {
+		t.store.MarkIndexDirty()
+	}
+	return toolshared.SilentResult(fmt.Sprintf("memory_edit ok: action=%s path=%s section=%s old_bytes=%d new_bytes=%d revision=%s",
+		action, path, section, oldBytes, newBytes, memorywrite.Revision([]byte(updated))))
+}
+
+// executeAddFact 结构化写入一条事实：自动生成 frontmatter，写入 topics/experiences，
+// 复用 memorywrite 护栏（密钥/体积/路径/原子写/.bak），返回 fact id/path。
+// 索引只置脏，不在工具调用内重建（非阻断纪律）。
+func (t *MemoryEditTool) executeAddFact(args map[string]any) *toolshared.ToolResult {
+	title := strings.TrimSpace(memoryStringArg(args, "title"))
+	if title == "" {
+		return toolshared.ErrorResult("add_fact 需要 title")
+	}
+	content := strings.TrimSpace(memoryStringArg(args, "content"))
+	why := strings.TrimSpace(memoryStringArg(args, "why"))
+	evidence := strings.TrimSpace(memoryStringArg(args, "evidence"))
+	if content == "" && why == "" && evidence == "" {
+		return toolshared.ErrorResult("add_fact 需要 content、why、evidence 至少一项")
+	}
+	typ := strings.ToLower(strings.TrimSpace(memoryStringArg(args, "type")))
+	if typ == "" {
+		typ = "project"
+	}
+	if !isMemoryFactType(typ) {
+		return toolshared.ErrorResult(fmt.Sprintf("未知 type %q；可选 user/feedback/project/reference", typ))
+	}
+	tags := memoryStringSliceArg(args, "tags")
+	slug := slugifyMemoryTitle(title)
+	if slug == "" {
+		slug = fmt.Sprintf("fact-%d", time.Now().UnixNano())
+	}
+
+	// 统一护栏：标题/正文/Why/Evidence 合并后做密钥与体积校验。
+	if err := memorywrite.ValidateContent(strings.Join([]string{title, content, why, evidence}, "\n")); err != nil {
+		if memorywrite.IsSecretError(err) {
+			t.store.secretRejected.Add(1)
+		}
+		return toolshared.ErrorResult(err.Error())
+	}
+
+	dir := t.store.factDirForType(typ)
+	t.store.addFactMu.Lock()
+	reserved, resolved, factID, err := t.store.reserveFactFile(dir, slug)
+	if err != nil {
+		t.store.addFactMu.Unlock()
+		return toolshared.ErrorResult(err.Error())
+	}
+	body := buildAddFactBody(addFactSpec{
+		ID:       factID,
+		Type:     typ,
+		Title:    frontmatterSafeText(title),
+		Content:  content,
+		Why:      why,
+		Evidence: evidence,
+		Tags:     frontmatterSafeTags(tags),
+		Date:     time.Now().Format("2006-01-02"),
+	})
+	if err := memorywrite.ValidateFileContent(resolved, body); err != nil {
+		t.store.addFactMu.Unlock()
+		_ = os.Remove(reserved)
+		return toolshared.ErrorResult(err.Error())
+	}
+	if err := memorywrite.Write(t.store.workspace, resolved, body, memorywrite.Options{Backup: false}); err != nil {
+		t.store.addFactMu.Unlock()
+		_ = os.Remove(reserved)
+		return toolshared.ErrorResult(err.Error())
+	}
+	t.store.addFactMu.Unlock()
+
+	t.store.editCount.Add(1)
+	t.store.MarkIndexDirty()
+	return toolshared.SilentResult(fmt.Sprintf("memory_edit ok: action=%s id=%s path=%s type=%s bytes=%d revision=%s",
+		memoryAddFactAction, factID, relativeMemoryPath(resolved), typ, len(body), memorywrite.Revision([]byte(body))))
+}
+
+// isFactMemoryPath 报告路径是否位于 memory/topics 或 memory/experiences。
+func (ms *MemoryStore) isFactMemoryPath(resolved string) bool {
+	if ms == nil || strings.TrimSpace(resolved) == "" {
+		return false
+	}
+	clean := filepath.Clean(resolved)
+	for _, dir := range []string{ms.topicsDir, ms.expDir} {
+		rel, err := filepath.Rel(dir, clean)
+		if err != nil {
+			continue
+		}
+		if rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) && rel != "." {
+			return true
+		}
+	}
+	return false
+}
+
+// factDirForType 按事实类型选择目录：reference（外部入口/案例材料）归档 experiences，
+// 其余稳定事实（user/feedback/project）归档 topics。
+func (ms *MemoryStore) factDirForType(typ string) string {
+	if typ == "reference" {
+		return ms.expDir
+	}
+	return ms.topicsDir
+}
+
+// reserveFactFile 以 O_EXCL 占位，保证并发 add_fact 生成互不覆盖的唯一 fact id。
+// 调用方必须持有 addFactMu（进程内串行）；O_EXCL 兜底跨进程竞争。
+func (ms *MemoryStore) reserveFactFile(dir, slug string) (reserved, resolved, factID string, err error) {
+	for i := 0; i < 100; i++ {
+		id := slug
+		if i > 0 {
+			id = fmt.Sprintf("%s-%d", slug, i+1)
+		}
+		candidate := filepath.Join(dir, id+".md")
+		file, openErr := os.OpenFile(candidate, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
+		if openErr == nil {
+			_ = file.Close()
+			return candidate, candidate, id, nil
+		}
+		if !os.IsExist(openErr) {
+			return "", "", "", fmt.Errorf("创建事实文件失败：%v", openErr)
+		}
+	}
+	return "", "", "", fmt.Errorf("无法为标题生成唯一 fact id（同名文件过多）")
+}
+
+// addFactSpec 是 add_fact 渲染 frontmatter/正文所需的输入。
+type addFactSpec struct {
+	ID       string
+	Type     string
+	Title    string
+	Content  string
+	Why      string
+	Evidence string
+	Tags     []string
+	Date     string
+}
+
+// buildAddFactBody 生成事实文件内容（frontmatter + Why/Evidence 段落）。
+func buildAddFactBody(spec addFactSpec) string {
+	var sb strings.Builder
+	sb.WriteString("---\n")
+	fmt.Fprintf(&sb, "id: %s\n", spec.ID)
+	fmt.Fprintf(&sb, "type: %s\n", spec.Type)
+	sb.WriteString("scope: project\n")
+	fmt.Fprintf(&sb, "title: %s\n", spec.Title)
+	fmt.Fprintf(&sb, "created_at: %s\n", spec.Date)
+	fmt.Fprintf(&sb, "updated_at: %s\n", spec.Date)
+	fmt.Fprintf(&sb, "confidence: medium\n")
+	sb.WriteString("source: memory_edit:add_fact\n")
+	if len(spec.Tags) > 0 {
+		fmt.Fprintf(&sb, "tags: [%s]\n", strings.Join(spec.Tags, ", "))
+	}
+	sb.WriteString("---\n")
+	fmt.Fprintf(&sb, "# %s\n", spec.Title)
+	if spec.Content != "" {
+		sb.WriteString("\n")
+		sb.WriteString(spec.Content)
+		sb.WriteString("\n")
+	}
+	if spec.Why != "" {
+		sb.WriteString("\nWhy: ")
+		sb.WriteString(spec.Why)
+		sb.WriteString("\n")
+	}
+	if spec.Evidence != "" {
+		sb.WriteString("\nEvidence: ")
+		sb.WriteString(spec.Evidence)
+		sb.WriteString("\n")
+	}
+	return sb.String()
+}
+
+func isMemoryFactType(typ string) bool {
+	switch typ {
+	case "user", "feedback", "project", "reference":
+		return true
+	default:
+		return false
+	}
+}
+
+// frontmatterSafeText 把标题压成单行，避免正文/换行破坏 frontmatter。
+func frontmatterSafeText(value string) string {
+	return strings.Join(strings.Fields(value), " ")
+}
+
+// frontmatterSafeTags 清理标签中的 frontmatter 分隔符与换行。
+func frontmatterSafeTags(tags []string) []string {
+	out := make([]string, 0, len(tags))
+	for _, tag := range tags {
+		tag = strings.NewReplacer(",", " ", "]", " ", "[", " ", "\n", " ", "\r", " ").Replace(tag)
+		tag = frontmatterSafeText(tag)
+		if tag != "" {
+			out = append(out, tag)
+		}
+	}
+	return out
+}
+
+func memoryStringArg(args map[string]any, key string) string {
+	value, _ := args[key].(string)
+	return value
+}
+
+func memoryStringSliceArg(args map[string]any, key string) []string {
+	var out []string
+	switch raw := args[key].(type) {
+	case []any:
+		for _, item := range raw {
+			if s, ok := item.(string); ok && strings.TrimSpace(s) != "" {
+				out = append(out, strings.TrimSpace(s))
+			}
+		}
+	case []string:
+		for _, s := range raw {
+			if strings.TrimSpace(s) != "" {
+				out = append(out, strings.TrimSpace(s))
+			}
+		}
+	}
+	return out
 }
 
 func (t *MemoryEditTool) resolveMemoryPath(path string) (string, error) {
-	root, err := filepath.Abs(t.store.MemoryDir())
+	resolved, err := memorywrite.ResolveMemoryPath(t.store.workspace, path)
 	if err != nil {
-		return "", err
-	}
-	rootResolved := root
-	if resolved, err := filepath.EvalSymlinks(root); err == nil {
-		rootResolved = resolved
-	}
-	var candidate string
-	if filepath.IsAbs(path) {
-		candidate = filepath.Clean(path)
-	} else {
-		candidate = filepath.Clean(filepath.Join(t.store.workspace, path))
-	}
-	rel, err := filepath.Rel(root, candidate)
-	if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) || filepath.IsAbs(rel) {
-		return "", fmt.Errorf("拒绝访问：只能编辑 memory 目录内的文件")
-	}
-	if !strings.HasSuffix(strings.ToLower(candidate), ".md") {
-		return "", fmt.Errorf("拒绝访问：只允许 Markdown 文件")
-	}
-	// 已存在文件解析 symlink，避免逃逸；root 也使用解析后的路径，
-	// 兼容 macOS /var -> /private/var 等系统级符号链接。
-	if resolved, err := filepath.EvalSymlinks(candidate); err == nil {
-		if r, err := filepath.Rel(rootResolved, resolved); err != nil || r == ".." || strings.HasPrefix(r, ".."+string(filepath.Separator)) {
+		if errors.Is(err, memorywrite.ErrPathEscape) {
 			return "", fmt.Errorf("拒绝访问：符号链接指向 memory 目录之外")
 		}
-	} else if !os.IsNotExist(err) {
-		return "", err
+		return "", fmt.Errorf("拒绝访问：只能编辑 memory 目录内的文件")
 	}
-	return candidate, nil
-}
-
-func (t *MemoryEditTool) backupBeforeWrite(path string, current []byte) error {
-	if len(current) == 0 {
-		return nil
+	if !strings.HasSuffix(strings.ToLower(resolved), ".md") {
+		return "", fmt.Errorf("拒绝访问：只允许 Markdown 文件")
 	}
-	return fileutil.WriteFileAtomic(path+".bak", current, 0o600)
-}
-
-func fileRevision(content string) string {
-	sum := sha256.Sum256([]byte(content))
-	return hex.EncodeToString(sum[:])
+	return resolved, nil
 }
 
 func findMemorySecret(content string) string {
-	for _, re := range memorySecretPatterns {
-		if re.MatchString(content) {
-			return re.String()
-		}
-	}
-	return ""
+	return memorywrite.SecretPattern(content)
 }
 
 func formatMemorySections(content string) string {

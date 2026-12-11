@@ -6,7 +6,7 @@
 > 日期：2026-11-12（Asia/Shanghai）
 > 触发：历史 agent 会话出现模型可见提示「上下文使用约 221693 tokens（预算约 98304，已用 226%）」
 > 排查方式：只读源码 + 单元测试 + 本机真实会话 JSONL 检索；本轮未跑真实模型
-> 关联文档：[上下文处理 vs DSH](../architecture/context-vs-dsh.zh.md)、[配置](../guides/configuration.zh.md)、[模型可见文本](../reference/model-facing-text.zh.md)、[会话系统](../architecture/session-system.zh.md)
+> 关联文档：[上下文处理 vs 参考实现](../architecture/context-comparison.zh.md)、[配置](../guides/configuration.zh.md)、[模型可见文本](../reference/model-facing-text.zh.md)、[会话系统](../architecture/session-system.zh.md)
 
 ---
 
@@ -14,7 +14,7 @@
 
 | # | 结论 | 证据 |
 |---|---|---|
-| 1 | 该提示是 chagent 自有的 `<context_pressure>` 临近上限提醒（DSH 无此机制），只提醒、不触发压缩；同一 band 每 turn 最多一条 | `pkg/agent/context_meter.go:160-169`、`pkg/agent/context_meter.go:172-209`、`pkg/agent/prestep.go:266-294` |
+| 1 | 该提示是 chagent 自有的 `<context_pressure>` 临近上限提醒（参考实现 无此机制），只提醒、不触发压缩；同一 band 每 turn 最多一条 | `pkg/agent/context_meter.go:160-169`、`pkg/agent/context_meter.go:172-209`、`pkg/agent/prestep.go:266-294` |
 | 2 | 「预算约 98304」不是模型窗口，而是**软提醒预算**：默认 `max_tokens=32768`、`context_window` 未配时按 `×4` 猜成 131072，则 `min(0.8×131072, 131072−32768)=98304` | `pkg/config/defaults.go:31`、`pkg/agent/instance.go:274-282`、`pkg/agent/context_meter.go:116-140` |
 | 3 | 默认配置下，98304 同时是**硬压缩阈值**与**摘要阈值**（三者重合），所以提醒一旦 >100%，请求已经越过硬阈值；226%（221693 tokens）≈ **1.69× 假设窗口** | `pkg/agent/context_budget.go:120-134`、`pkg/config/defaults.go:34` |
 | 4 | 超限主因是**回合内没有压缩触发点**：压缩只在回合开始的 `SetupTurn` 与 provider 报 context 溢出后的重试里发生；回合内多轮工具调用期间请求可以单调增长到远超预算 | `pkg/agent/pipeline_setup.go:61-128`、`pkg/agent/pipeline_llm.go:344-451` |
@@ -35,7 +35,7 @@
 | `pkg/agent/context_usage.go` | `/context` 口径（已用/压缩阈值/摘要阈值，百分比钳制） |
 | `pkg/agent/context_budget.go` | 硬预算判定 `isOverContextBudget`、按 turn 边界裁剪 |
 | `pkg/agent/context_legacy.go` | 强制压缩：pruner + spill + 丢弃最旧约 50% 回合 |
-| `pkg/agent/context_pressure.go` | DSH 压力策略纯函数（0.8 / 0.16 / 65536）及接线状态 |
+| `pkg/agent/context_pressure.go` | 参考实现 压力策略纯函数（0.8 / 0.16 / 65536）及接线状态 |
 | `pkg/agent/prestep.go` | 提醒注入位置（order 350）与注入顺序 |
 | `pkg/agent/pipeline_setup.go` | 回合开始的主动压缩与提醒首注 |
 | `pkg/agent/pipeline_llm.go` | 只有 provider 溢出错误才触发的重试压缩 |
@@ -48,7 +48,7 @@
 
 - 单元测试：`go test ./pkg/agent -run 'TestContextPromptBudget|TestContextPressureNotice' -count=1` → PASS（公式 104857/24576 与 band 行为由测试锁定）。
 - 真实会话检索：在 `~/chessdata/*/`（chess 侧 chagent agent 工作区）与 `~/.chagent` 中检索提示原文与数字，命中两个工作区的同机制记录（§2.4）。
-- 文档对照：`docs/guides/configuration.zh.md`、`docs/architecture/context-vs-dsh.zh.md`、`docs/reference/model-facing-text.zh.md`。
+- 文档对照：`docs/guides/configuration.zh.md`、`docs/architecture/context-comparison.zh.md`、`docs/reference/model-facing-text.zh.md`。
 - 未做：真实模型复跑、provider 侧 usage 抓包（建议见 §7）。
 
 ---
@@ -193,7 +193,7 @@ session JSONL + meta.summary
 
 ### R3（中）单 turn 压缩切点 + pruner 只在压缩时运行
 
-- 压缩切点只认 turn 边界（`isTurnBoundary`），单回合多工具时无法安全切分，只能 pruner 或整轮丢弃（`context-vs-dsh.zh.md` C1）。
+- 压缩切点只认 turn 边界（`isTurnBoundary`），单回合多工具时无法安全切分，只能 pruner 或整轮丢弃（`context-comparison.zh.md` C1）。
 - 工具结果 pruner 只在 `forceCompression` 内调用（`pkg/agent/context_legacy.go:126-215`），不是每次请求前；超大工具输出会先原样进入至少一次请求（C8）。
 
 ### R4（中）压缩失败后仍继续发送
@@ -245,7 +245,7 @@ session JSONL + meta.summary
 | **P2** | 窗口 >65536 时接线 `headroomTokens`；多模型补 per-model policy | `context_meter.go:116-140`、配置面 | 大窗口余量正确；对应 C5/C6 |
 | **P3** | 统一口径与文档：`configuration.zh.md:69` 的 8192 → 32768；明确省略 vs 显式 0；`/context` 与提醒的百分比一致；工具集口径统一 | 文档 + `context_usage.go`、`prestep.go` | 排障不再困惑 |
 
-**接线要点（P1 第 1 项）**：`ContextPressurePolicy.Threshold` 已实现且有测试，但当前没有调用方（`context-vs-dsh.zh.md` C4 明确记录）。建议先在 `prestep` 增加一个“预算守卫”步骤：构建 `callMessages` 后判断 `promptTokens > Threshold(window, maxTokens)`，超过则 `Compact(reason=proactive)` 并重建；保留 `isOverContextBudget` 作为最终硬守卫。需要注意压缩失败时不得死循环（限制每回合最多 N 次主动压缩）。
+**接线要点（P1 第 1 项）**：`ContextPressurePolicy.Threshold` 已实现且有测试，但当前没有调用方（`context-comparison.zh.md` C4 明确记录）。建议先在 `prestep` 增加一个“预算守卫”步骤：构建 `callMessages` 后判断 `promptTokens > Threshold(window, maxTokens)`，超过则 `Compact(reason=proactive)` 并重建；保留 `isOverContextBudget` 作为最终硬守卫。需要注意压缩失败时不得死循环（限制每回合最多 N 次主动压缩）。
 
 ### 6.4 不建议
 
@@ -304,7 +304,7 @@ go test ./pkg/agent -run 'TestContextPromptBudget|TestContextPressureNotice' -co
 | `pkg/agent/context_meter.go:144-157` | 锚点校正（钳 `[0.25,4]`，不低于估算） |
 | `pkg/agent/context_meter.go:160-169` | 提示渲染（百分比四舍五入） |
 | `pkg/agent/context_meter.go:172-209` | band 判定（0.85/0.95）与每 turn 去重 |
-| `pkg/agent/context_pressure.go:42-122` | DSH 压力策略纯函数（已实现未接线） |
+| `pkg/agent/context_pressure.go:42-122` | 参考实现 压力策略纯函数（已实现未接线） |
 | `pkg/agent/prestep.go:264-294` | 提醒注入（order 350） |
 | `pkg/agent/pipeline_setup.go:61-128` | 回合开始主动压缩；失败仍继续 |
 | `pkg/agent/pipeline_setup.go:146` | 回合开始首次提醒评估 |
@@ -319,12 +319,12 @@ go test ./pkg/agent -run 'TestContextPromptBudget|TestContextPressureNotice' -co
 | ID | 关系 |
 |---|---|
 | C1（P2） | 压缩切点用 turn 边界而非 tool-pairing → 单 turn 内难以压缩，本报告 R3 |
-| C4（P2） | DSH 80% 提前压缩 vs chagent 满窗触发；策略库已移植未接线 → §6.3 P1 |
+| C4（P2） | 参考实现 80% 提前压缩 vs chagent 满窗触发；策略库已移植未接线 → §6.3 P1 |
 | C5（P3） | `headroomTokens` 未接线（窗口 >64K 时余量偏小） |
 | C8（P3） | 无 tool-result 时点 spill；超大输出先进一次请求 |
 | OPEN-04（已关闭，FIX-R17） | 压缩/摘要与 durable context 的写序列串行 + 版本/前缀 CAS；后续改压缩逻辑需保持该不变量 |
 
-详见 [上下文处理 vs DSH](../architecture/context-vs-dsh.zh.md) §4。
+详见 [上下文处理 vs 参考实现](../architecture/context-comparison.zh.md) §4。
 
 ### 9.3 复现/核对命令
 

@@ -12,10 +12,14 @@ import (
 )
 
 type hookRuntime struct {
-	initOnce sync.Once
-	mu       sync.Mutex
-	initErr  error
-	mounted  []string
+	// initMu 串行化一次性初始化与 reload 重置。不能用 sync.Once：reset 会在
+	// 重新赋值 sync.Once 的同时与并发 Do 竞争，属于 data race（T-CONC-03）。
+	initMu      sync.Mutex
+	initialized bool
+
+	mu      sync.Mutex
+	initErr error
+	mounted []string
 }
 
 func (r *hookRuntime) setInitErr(err error) {
@@ -37,12 +41,14 @@ func (r *hookRuntime) setMounted(names []string) {
 }
 
 func (r *hookRuntime) reset(al *AgentLoop) {
+	r.initMu.Lock()
 	r.mu.Lock()
 	names := append([]string(nil), r.mounted...)
 	r.mounted = nil
 	r.initErr = nil
-	r.initOnce = sync.Once{}
+	r.initialized = false
 	r.mu.Unlock()
+	r.initMu.Unlock()
 
 	for _, name := range names {
 		al.UnmountHook(name)
@@ -112,19 +118,28 @@ func hookTimeoutFromMS(ms int) time.Duration {
 }
 
 func (al *AgentLoop) ensureHooksInitialized(ctx context.Context) error {
-	if al == nil || al.cfg == nil || al.hooks == nil {
+	if al == nil {
+		return nil
+	}
+	// 取一份快照：hook 初始化可能较慢，期间 reload 可能替换 cfg。
+	cfg := al.GetConfig()
+	if cfg == nil || al.hooks == nil {
 		return nil
 	}
 
-	al.hookRuntime.initOnce.Do(func() {
-		al.hookRuntime.setInitErr(al.loadConfiguredHooks(ctx))
-	})
+	runtime := &al.hookRuntime
+	runtime.initMu.Lock()
+	defer runtime.initMu.Unlock()
+	if !runtime.initialized {
+		runtime.initialized = true
+		runtime.setInitErr(al.loadConfiguredHooks(ctx, cfg))
+	}
 
-	return al.hookRuntime.getInitErr()
+	return runtime.getInitErr()
 }
 
-func (al *AgentLoop) loadConfiguredHooks(ctx context.Context) (err error) {
-	if al == nil || al.cfg == nil || !al.cfg.Hooks.Enabled {
+func (al *AgentLoop) loadConfiguredHooks(ctx context.Context, cfg *config.Config) (err error) {
+	if al == nil || cfg == nil || !cfg.Hooks.Enabled {
 		return nil
 	}
 
@@ -139,9 +154,9 @@ func (al *AgentLoop) loadConfiguredHooks(ctx context.Context) (err error) {
 		al.hookRuntime.setMounted(mounted)
 	}()
 
-	builtinNames := enabledBuiltinHookNames(al.cfg.Hooks.Builtins)
+	builtinNames := enabledBuiltinHookNames(cfg.Hooks.Builtins)
 	for _, name := range builtinNames {
-		spec := al.cfg.Hooks.Builtins[name]
+		spec := cfg.Hooks.Builtins[name]
 		factory, ok := lookupBuiltinHook(name)
 		if !ok {
 			return fmt.Errorf("builtin hook %q is not registered", name)
@@ -162,9 +177,9 @@ func (al *AgentLoop) loadConfiguredHooks(ctx context.Context) (err error) {
 		mounted = append(mounted, name)
 	}
 
-	processNames := enabledProcessHookNames(al.cfg.Hooks.Processes)
+	processNames := enabledProcessHookNames(cfg.Hooks.Processes)
 	for _, name := range processNames {
-		spec := al.cfg.Hooks.Processes[name]
+		spec := cfg.Hooks.Processes[name]
 		opts, buildErr := processHookOptionsFromConfig(spec)
 		if buildErr != nil {
 			return fmt.Errorf("configure process hook %q: %w", name, buildErr)

@@ -537,7 +537,7 @@ func DiscoverBaseline(cfg Config, workspace string, excludePath string) ([]Candi
 
 **验收**：
 
-- fixture 下发现顺序与 DSH 规则一致；
+- fixture 下发现顺序与 参考实现 规则一致；
 - definition 排除生效；
 - 权限错误不被吞掉。
 
@@ -553,7 +553,7 @@ func DiscoverBaseline(cfg Config, workspace string, excludePath string) ([]Candi
 | 依赖 | T1.1 |
 | 文件 | `pkg/agent/workspacecontext/discovery.go`、`digest.go`、`*_test.go` |
 
-**目标**：安全地读取候选内容，按 DSH 规则去重。
+**目标**：安全地读取候选内容，按 参考实现 规则去重。
 
 **接口**：
 
@@ -608,7 +608,7 @@ func DedupeByCandidateGroup(candidates []Candidate) (kept []Candidate, deduped [
 | 依赖 | T1.2 |
 | 文件 | `pkg/agent/workspacecontext/render.go`、`render_test.go`、`testdata/` |
 
-**目标**：实现与 DSH 对齐的 frame 文本，纯函数、可单测。
+**目标**：实现与 参考实现 对齐的 frame 文本，纯函数、可单测。
 
 **接口**：
 
@@ -957,7 +957,7 @@ func (p *Projector) Compose(ctx context.Context, history []providers.Message, to
 3. identity 不兼容：
    - 生成 replacement baseline；
    - 旧 scope 中不在新 baseline 的生成 remove；
-   - 同一消息中携带 baseline + removals（DSH 语义）。
+   - 同一消息中携带 baseline + removals（参考实现 语义）。
 4. 压缩丢弃 baseline → 下一次生成完整 baseline（`replace=true`）。
 5. 旧 session 没有 context → 首次注入 baseline。
 6. 旧 session 的 system prompt 已含根 AGENTS.md → 排除 definition，避免重复。
@@ -1328,7 +1328,7 @@ type PromptPart struct {
 
 **实施步骤**：
 
-1. 以 [Prompt 规范 §4.10 中文 Prompt 定稿](agent-workspace-context-prompts.zh.md) 为唯一上线文本；英文 DSH 原文仅对照。
+1. 以 [Prompt 规范 §4.10 中文 Prompt 定稿](agent-workspace-context-prompts.zh.md) 为唯一上线文本；英文 参考实现 原文仅对照。
 2. 翻译 `pkg/agent/context.go`：
    - identity（`# chagent`、Rules、Workspace 说明）；
    - `LoadBootstrapFiles` 的 section 标题/引导（`## AGENTS.md` 等保持文件路径，说明改中文）；
@@ -1684,7 +1684,7 @@ func (al *AgentLoop) runAutonomyRound(ctx context.Context, agent *AgentInstance,
    - 无 `no-progress`。
 3. 调度：
    - 生成 P-10 `task_round` 消息（用 `RenderTaskRound`）；
-   - 递增 `Round` 并持久化（在真正进入模型历史时递增，或进入前 reserve + 进入后 commit；建议与 DSH 一样 reserve/commit，避免空转消耗）；
+   - 递增 `Round` 并持久化（在真正进入模型历史时递增，或进入前 reserve + 进入后 commit；建议与 参考实现 一样 reserve/commit，避免空转消耗）；
    - 延迟 `RoundDelayMS`（默认 1s）；
    - **异步**调度下一轮（`go al.runAutonomyRound(...)`，受 session 锁/active turn 状态约束），不要在当前 `runAgentLoop` 栈内递归，避免长任务栈增长；
    - 直接调用 `runAgentLoop`（同 session，`NoHistory=false`，`SendResponse=false`，`SuppressToolFeedback=true`）；`processOptions` 需要：
@@ -2056,7 +2056,7 @@ go build ./cmd/chagent
 4. **api_key 兼容**：v2 加载时把 `model_list[*].api_key` 归一化为 `api_keys`（同时接受 `api_keys`）；保留已有 `api_keys` 不覆盖。
 5. **channels 兼容**：`channels` 与 `channel_list` 都可读；记录输入键风格；`SaveConfig` 若在 chess 场景被调用，写回同一风格（默认保留 `channels`），避免 chess client 读不到 token。
 6. **环境变量**：仅 `CHAGENT_HOME/CONFIG/WORKSPACE/BUILTIN_SKILLS/GATEWAY_HOST`；旧 `PICOCLAW_*`/`DDMCCLAW_*` 不支持。
-7. **默认值**：按计划 §6.13.2 设置 `max_tool_iterations=300`、`steering_mode=all`、`max_parallel_turns=20`、`session.dm_scope=per-peer`、`gateway.host=127.0.0.1`、`port=0`、`log_level=fatal`、`hot_reload=false`、pico 默认参数、tools 默认开关、heartbeat/hooks 默认。
+7. **默认值**：按计划 §6.13.2 设置 `max_tool_iterations=300`、`steering_mode=all`、`max_parallel_turns=100`、`session.dm_scope=per-peer`、`gateway.host=127.0.0.1`、`port=0`、`log_level=fatal`、`hot_reload=false`、pico 默认参数、tools 默认开关、heartbeat/hooks 默认。
 8. **新增上下文/自主字段**：`workspace_context`、`runtime_context`、`autonomy` 默认按 §6.13.2；全部可选，不写也有默认。
 9. **错误诊断**：pico token 为空时返回明确错误（“channels.pico.token is required for chess client”），不要启动无认证 WS。
 10. **配置写回保护**：在 `LoadConfig` 路径中禁止自动 `SaveConfig`；v2→v3 迁移只内存进行；加测试断言磁盘文件字节不变。

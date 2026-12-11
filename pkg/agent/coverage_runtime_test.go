@@ -137,18 +137,11 @@ func TestCoverRegisterSharedToolsMatrix(t *testing.T) {
 			cfg.Tools.Web.PreferNative = false
 		}},
 		{"web_fetch", func(cfg *config.Config) { cfg.Tools.WebFetch.Enabled = true }},
-		{"message_media", func(cfg *config.Config) {
-			cfg.Tools.Message.Enabled = true
-			cfg.Tools.Message.MediaEnabled = true
-		}},
-		{"spawn_subagent", func(cfg *config.Config) {
-			cfg.Tools.Spawn.Enabled = true
+		{"subagent", func(cfg *config.Config) {
 			cfg.Tools.Subagent.Enabled = true
-			cfg.Tools.SpawnStatus.Enabled = true
 		}},
-		{"task_todo", func(cfg *config.Config) {
+		{"task", func(cfg *config.Config) {
 			cfg.Tools.Task.Enabled = true
-			cfg.Tools.Todo.Enabled = true
 		}},
 		{"skill_load", func(cfg *config.Config) { cfg.Tools.SkillLoad.Enabled = true }},
 		{"edit_append", func(cfg *config.Config) {

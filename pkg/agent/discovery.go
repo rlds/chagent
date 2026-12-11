@@ -59,7 +59,7 @@ func (r *AgentRegistry) ListAgents(workspace string) []AgentDescriptor {
 	return descriptors
 }
 
-// ListSpawnableAgents 仅在当前 agent 可调用 spawn 时返回描述符，
+// ListSpawnableAgents 仅在当前 agent 可调用 subagent（含异步派生）时返回描述符，
 // 且只包含它被允许 spawn 的对等 agent。受限的对等 agent 会被有意从发现结果中省略。
 func (r *AgentRegistry) ListSpawnableAgents(agentID string) []AgentDescriptor {
 	r.mu.RLock()
@@ -251,7 +251,7 @@ func formatAgentDiscoverySection(agents []AgentDescriptor) string {
 	header.WriteString("# Agent 发现\n\n")
 	header.WriteString("此注册表列出当前 agent 被允许 spawn 的对等 agent。\n")
 	header.WriteString(
-		"按描述选择对等 agent；调用 spawn 仅可使用下列 agent ID。\n\n",
+		"按描述选择对等 agent；以 subagent{agent_id} 委托时仅可使用下列 agent ID。\n\n",
 	)
 	header.WriteString("```json\n")
 	header.Write(encoded)

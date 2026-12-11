@@ -3,8 +3,10 @@ package session
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"log"
 	"strings"
+	"sync"
 
 	"github.com/rlds/chagent/pkg/memory"
 	"github.com/rlds/chagent/pkg/providers"
@@ -15,6 +17,59 @@ import (
 // “发后即忘”约定保持一致。
 type JSONLBackend struct {
 	store memory.Store
+}
+
+// HistoryReadError 描述一次会话历史读取失败。
+//
+// JSONLBackend 的 SessionStore 读取方法遵循“发后即忘”契约（读失败返回空历史），
+// 但“空历史”与“读失败”语义完全不同：后者可能意味着会话 JSONL/meta 损坏或被
+// 截断。通过进程内钩子（SetHistoryReadErrorHook）上报这类失败，上层（agent 主
+// 循环、监控/告警）可以观测并决定降级策略，而不是静默把它当成新会话。
+type HistoryReadError struct {
+	// Operation 是失败的读取操作："get_history" 或 "get_summary"。
+	Operation string
+	// SessionKey 是别名解析后的会话键。
+	SessionKey string
+	// Err 是底层存储返回的原始错误。
+	Err error
+}
+
+// Error 实现 error 接口。
+func (e HistoryReadError) Error() string {
+	return fmt.Sprintf("session: %s failed for %q: %v", e.Operation, e.SessionKey, e.Err)
+}
+
+// Unwrap 支持调用方用 errors.Is/errors.As 检查底层错误。
+func (e HistoryReadError) Unwrap() error { return e.Err }
+
+var (
+	historyReadErrorHookMu sync.RWMutex
+	// historyReadErrorHook 是进程内可观测的读失败上报钩子；nil 表示未接线。
+	historyReadErrorHook func(HistoryReadError)
+)
+
+// SetHistoryReadErrorHook 安装（hook=nil 时卸载）会话历史读失败钩子，返回此前
+// 安装的钩子。钩子在读取失败的调用方 goroutine 内同步执行，实现必须快速返回，
+// 且不得回调存储（避免持锁/递归）。未安装钩子时行为与之前一致：只写 log。
+func SetHistoryReadErrorHook(hook func(HistoryReadError)) func(HistoryReadError) {
+	historyReadErrorHookMu.Lock()
+	defer historyReadErrorHookMu.Unlock()
+	previous := historyReadErrorHook
+	historyReadErrorHook = hook
+	return previous
+}
+
+// reportHistoryReadError 同步通知已安装的钩子；未接线或 err 为 nil 时为 no-op。
+func reportHistoryReadError(operation, sessionKey string, err error) {
+	if err == nil {
+		return
+	}
+	historyReadErrorHookMu.RLock()
+	hook := historyReadErrorHook
+	historyReadErrorHookMu.RUnlock()
+	if hook != nil {
+		hook(HistoryReadError{Operation: operation, SessionKey: sessionKey, Err: err})
+	}
 }
 
 type metaAwareStore interface {
@@ -135,7 +190,9 @@ func (b *JSONLBackend) GetHistory(key string) []providers.Message {
 	key = b.resolveSessionKey(key)
 	msgs, err := b.store.GetHistory(context.Background(), key)
 	if err != nil {
+		// 不静默把读失败当成空历史：记日志并上报可观测钩子。
 		log.Printf("session: get history: %v", err)
+		reportHistoryReadError("get_history", key, err)
 		return []providers.Message{}
 	}
 	return msgs
@@ -146,6 +203,7 @@ func (b *JSONLBackend) GetSummary(key string) string {
 	summary, err := b.store.GetSummary(context.Background(), key)
 	if err != nil {
 		log.Printf("session: get summary: %v", err)
+		reportHistoryReadError("get_summary", key, err)
 		return ""
 	}
 	return summary

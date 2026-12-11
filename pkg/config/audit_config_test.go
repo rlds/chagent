@@ -56,22 +56,18 @@ func TestAuditCHA105UnknownDmScopeRejected(t *testing.T) {
 	}
 }
 
-// TestAuditCHA102FlatAliasExplicitFalseDisablesWholeGroup 固化 CHA-102 的现状：
-// 单个扁平工具开关 tools.job_run.enabled=false 会关闭整个 jobs 分组（语义损失）。
-func TestAuditCHA102FlatAliasExplicitFalseDisablesWholeGroup(t *testing.T) {
+// TestAuditFlatAliasExplicitFalseDisablesWholeGroup 固化扁平工具开关的现状：
+// 单个扁平工具开关 tools.task_get.enabled=false 会关闭整个 task 分组（分组不支持单工具粒度）。
+func TestAuditFlatAliasExplicitFalseDisablesWholeGroup(t *testing.T) {
 	tools := &ToolsConfig{}
-	tools.JobRun = &ToolConfig{Enabled: false}
+	tools.TaskGet = &ToolConfig{Enabled: false}
 	tools.ApplyFlatToolAliases()
-
-	if tools.DSH.Jobs.Enabled == nil {
-		t.Fatalf("显式 false 的扁平别名没有落到分组，Jobs.Enabled = nil")
-	}
-	if *tools.DSH.Jobs.Enabled {
-		t.Fatalf("期望 jobs 分组被扁平别名关闭，实际仍启用")
+	if tools.Task.Enabled {
+		t.Fatalf("期望 task 分组被扁平别名关闭，实际仍启用")
 	}
 	// 未触及的分组不应被副作用修改。
-	if tools.DSH.Glob.Enabled != nil {
-		t.Fatalf("未设置的 glob 分组被改写为 %v", *tools.DSH.Glob.Enabled)
+	if !tools.Glob.IsEnabled() {
+		t.Fatalf("未设置的 glob 分组被意外关闭")
 	}
 }
 

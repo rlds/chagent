@@ -18,7 +18,7 @@ import (
 const ToolResultPruneMarker = "\n…[工具输出中段已裁剪]…\n"
 
 // ToolResultPruneConfig 是确定性工具结果裁剪的字符预算策略，
-// 对应 DSH 的 compaction-tool-result-pruner
+// 对应工具结果裁剪器
 // （packages/compaction/compaction-tool-result-pruner/src/config.ts）。
 //
 // 裁剪在 chagent 意义上无模型参与且可安全重放：它只改写将要发送给 provider 的
@@ -33,7 +33,7 @@ type ToolResultPruneConfig struct {
 	TailChars int
 }
 
-// DefaultToolResultPruneConfig 返回 DSH 对编码 agent 工具输出的低摩擦默认值：
+// DefaultToolResultPruneConfig 返回编码 agent 工具输出的默认值：
 // 8192/4096/1024 码点。
 func DefaultToolResultPruneConfig() ToolResultPruneConfig {
 	return ToolResultPruneConfig{
@@ -44,7 +44,7 @@ func DefaultToolResultPruneConfig() ToolResultPruneConfig {
 }
 
 // normalizeToolResultPruneConfig 填充默认值，并拒绝“保留的头 + 标记 + 尾”
-// 不会小于裁剪阈值的预算。DSH 在这种情况下会抛配置错误；
+// 不会小于裁剪阈值的预算。参考实现在这种情况下会抛配置错误；
 // 本纯函数回退到安全默认值，因此裁剪绝不会让 prompt 变大。
 func normalizeToolResultPruneConfig(cfg ToolResultPruneConfig) ToolResultPruneConfig {
 	defaults := DefaultToolResultPruneConfig()
@@ -70,7 +70,7 @@ func normalizeToolResultPruneConfig(cfg ToolResultPruneConfig) ToolResultPruneCo
 // PruneToolResults 返回历史的副本，其中每个超大的纯文本工具结果都被替换为
 // 其头部、裁剪标记和尾部。
 //
-// 规则（等价于 DSH 的 pruneContent）：
+// 规则（等价于参考实现的 pruneContent）：
 //   - 只有 role=="tool" 且内容为纯文本的消息是候选；媒体、附件、SystemParts 和工具调用会让消息变为结构化，
 //     保持原样；
 //   - 只有内容按 Unicode 码点超过 ThresholdChars（> 阈值，不是 >=）的候选才会被裁剪；

@@ -14,98 +14,43 @@ import (
 
 const (
 	MaxRegexPatternLength = 200
-	RegexSearchToolName   = "tool_search_tool_regex"
-	BM25SearchToolName    = "tool_search_tool_bm25"
+	// ToolSearchToolName 是合并后的隐藏工具发现工具名。
+	// 旧的两种隐藏工具搜索入口已由
+	// ToolSearchModeBM25 / ToolSearchModeRegex 两个 mode 取代。
+	ToolSearchToolName = "tool_search"
+
+	// ToolSearchModeBM25 按自然语言查询做 BM25 排序（默认模式）。
+	ToolSearchModeBM25 = "bm25"
+	// ToolSearchModeRegex 按正则表达式匹配工具名或描述。
+	ToolSearchModeRegex = "regex"
 )
 
-type RegexSearchTool struct {
-	registry         *ToolRegistry
-	ttl              int
-	maxSearchResults int
-}
-
-func NewRegexSearchTool(r *ToolRegistry, ttl int, maxSearchResults int) *RegexSearchTool {
-	return &RegexSearchTool{registry: r, ttl: ttl, maxSearchResults: maxSearchResults}
-}
-
-func (t *RegexSearchTool) Name() string {
-	return RegexSearchToolName
-}
-
-func (t *RegexSearchTool) Description() string {
-	return "通过正则模式按需搜索当前隐藏的工具。返回已发现工具的 JSON schema。"
-}
-
-func (t *RegexSearchTool) PromptMetadata() PromptMetadata {
-	return PromptMetadata{
-		Layer:  ToolPromptLayerCapability,
-		Slot:   ToolPromptSlotTooling,
-		Source: ToolPromptSourceDiscovery,
-	}
-}
-
-func (t *RegexSearchTool) Parameters() map[string]any {
-	return map[string]any{
-		"type": "object",
-		"properties": map[string]any{
-			"pattern": map[string]any{
-				"type":        "string",
-				"description": "用于匹配工具名或描述的正则表达式",
-			},
-		},
-		"required": []string{"pattern"},
-	}
-}
-
-func (t *RegexSearchTool) Execute(ctx context.Context, args map[string]any) *ToolResult {
-	pattern, ok := args["pattern"].(string)
-	if !ok || strings.TrimSpace(pattern) == "" {
-		// 空字符串正则 (?i) 会匹配所有隐藏工具，
-		// 把大量数据一次性塞进上下文并浪费 token。
-		return ErrorResult("缺少或无效的 'pattern' 参数，必须是非空字符串。")
-	}
-
-	if len(pattern) > MaxRegexPatternLength {
-		logger.WarnCF("discovery", "Regex pattern rejected (too long)", map[string]any{"len": len(pattern)})
-		return ErrorResult(fmt.Sprintf("pattern 太长：最多允许 %d 个字符", MaxRegexPatternLength))
-	}
-
-	logger.DebugCF("discovery", "Regex search", map[string]any{"pattern": pattern})
-
-	res, err := t.registry.SearchRegex(pattern, t.maxSearchResults)
-	if err != nil {
-		logger.WarnCF("discovery", "Invalid regex pattern", map[string]any{"pattern": pattern, "error": err.Error()})
-		return ErrorResult(fmt.Sprintf("正则表达式语法无效：%v。请修正后重试。", err))
-	}
-
-	logger.InfoCF("discovery", "Regex search completed", map[string]any{"pattern": pattern, "results": len(res)})
-	return formatDiscoveryResponse(t.registry, res, t.ttl)
-}
-
-type BM25SearchTool struct {
+// ToolSearchTool 按需搜索当前隐藏（延迟加载）的工具并临时解锁命中的工具。
+// 它是旧 BM25/Regex 两个发现工具的二合一入口。
+type ToolSearchTool struct {
 	registry         *ToolRegistry
 	ttl              int
 	maxSearchResults int
 
-	// 缓存：仅在注册表版本变化时重建。
+	// 缓存：仅在注册表版本变化时重建 BM25 索引。
 	cacheMu      sync.Mutex
 	cachedEngine *bm25CachedEngine
 	cacheVersion uint64
 }
 
-func NewBM25SearchTool(r *ToolRegistry, ttl int, maxSearchResults int) *BM25SearchTool {
-	return &BM25SearchTool{registry: r, ttl: ttl, maxSearchResults: maxSearchResults}
+func NewToolSearchTool(r *ToolRegistry, ttl int, maxSearchResults int) *ToolSearchTool {
+	return &ToolSearchTool{registry: r, ttl: ttl, maxSearchResults: maxSearchResults}
 }
 
-func (t *BM25SearchTool) Name() string {
-	return BM25SearchToolName
+func (t *ToolSearchTool) Name() string {
+	return ToolSearchToolName
 }
 
-func (t *BM25SearchTool) Description() string {
-	return "通过自然语言描述要执行的动作，按需搜索当前隐藏的工具。返回已发现工具的 JSON schema。"
+func (t *ToolSearchTool) Description() string {
+	return "按需搜索当前隐藏的工具。mode=bm25（默认）按自然语言描述搜索，mode=regex 按正则表达式匹配工具名或描述；返回已发现工具的 JSON schema 并临时解锁这些工具。"
 }
 
-func (t *BM25SearchTool) PromptMetadata() PromptMetadata {
+func (t *ToolSearchTool) PromptMetadata() PromptMetadata {
 	return PromptMetadata{
 		Layer:  ToolPromptLayerCapability,
 		Slot:   ToolPromptSlotTooling,
@@ -113,27 +58,52 @@ func (t *BM25SearchTool) PromptMetadata() PromptMetadata {
 	}
 }
 
-func (t *BM25SearchTool) Parameters() map[string]any {
+func (t *ToolSearchTool) Parameters() map[string]any {
 	return map[string]any{
 		"type": "object",
 		"properties": map[string]any{
 			"query": map[string]any{
 				"type":        "string",
-				"description": "搜索关键词",
+				"description": "搜索关键词（bm25 模式）或用于匹配工具名或描述的正则表达式（regex 模式）；不能为空",
+			},
+			"mode": map[string]any{
+				"type":        "string",
+				"enum":        []string{ToolSearchModeBM25, ToolSearchModeRegex},
+				"description": "搜索模式：bm25（默认，按自然语言描述排序）或 regex（按正则表达式匹配工具名或描述）",
 			},
 		},
 		"required": []string{"query"},
 	}
 }
 
-func (t *BM25SearchTool) Execute(ctx context.Context, args map[string]any) *ToolResult {
+func (t *ToolSearchTool) Execute(_ context.Context, args map[string]any) *ToolResult {
 	query, ok := args["query"].(string)
-	if !ok || strings.TrimSpace(query) == "" {
-		// 空字符串查询会匹配所有隐藏工具，
+	query = strings.TrimSpace(query)
+	if !ok || query == "" {
+		// 空查询会匹配所有隐藏工具，
 		// 把大量数据一次性塞进上下文并浪费 token。
 		return ErrorResult("缺少或无效的 'query' 参数，必须是非空字符串。")
 	}
 
+	mode := ToolSearchModeBM25
+	if rawMode, ok := args["mode"].(string); ok {
+		if trimmed := strings.ToLower(strings.TrimSpace(rawMode)); trimmed != "" {
+			mode = trimmed
+		}
+	}
+
+	switch mode {
+	case ToolSearchModeBM25:
+		return t.executeBM25(query)
+	case ToolSearchModeRegex:
+		return t.executeRegex(query)
+	default:
+		return ErrorResult(fmt.Sprintf("不支持的 mode %q：可选 %s 或 %s。",
+			mode, ToolSearchModeBM25, ToolSearchModeRegex))
+	}
+}
+
+func (t *ToolSearchTool) executeBM25(query string) *ToolResult {
 	logger.DebugCF("discovery", "BM25 search", map[string]any{"query": query})
 
 	cached := t.getOrBuildEngine()
@@ -158,6 +128,24 @@ func (t *BM25SearchTool) Execute(ctx context.Context, args map[string]any) *Tool
 
 	logger.InfoCF("discovery", "BM25 search completed", map[string]any{"query": query, "results": len(results)})
 	return formatDiscoveryResponse(t.registry, results, t.ttl)
+}
+
+func (t *ToolSearchTool) executeRegex(pattern string) *ToolResult {
+	if len(pattern) > MaxRegexPatternLength {
+		logger.WarnCF("discovery", "Regex pattern rejected (too long)", map[string]any{"len": len(pattern)})
+		return ErrorResult(fmt.Sprintf("pattern 太长：最多允许 %d 个字符", MaxRegexPatternLength))
+	}
+
+	logger.DebugCF("discovery", "Regex search", map[string]any{"pattern": pattern})
+
+	res, err := t.registry.SearchRegex(pattern, t.maxSearchResults)
+	if err != nil {
+		logger.WarnCF("discovery", "Invalid regex pattern", map[string]any{"pattern": pattern, "error": err.Error()})
+		return ErrorResult(fmt.Sprintf("正则表达式语法无效：%v。请修正后重试。", err))
+	}
+
+	logger.InfoCF("discovery", "Regex search completed", map[string]any{"pattern": pattern, "results": len(res)})
+	return formatDiscoveryResponse(t.registry, res, t.ttl)
 }
 
 // ToolSearchResult 表示返回给 LLM 的搜索结果。
@@ -264,7 +252,7 @@ func buildBM25Engine(docs []searchDoc) *utils.BM25Engine[searchDoc] {
 
 // getOrBuildEngine 返回缓存的 BM25 引擎，仅当注册表版本发生变化
 // （注册了新工具）时才重建。
-func (t *BM25SearchTool) getOrBuildEngine() *bm25CachedEngine {
+func (t *ToolSearchTool) getOrBuildEngine() *bm25CachedEngine {
 	// 快速路径：不加锁的乐观检查。
 	if t.cachedEngine != nil && t.cacheVersion == t.registry.Version() {
 		return t.cachedEngine
@@ -297,17 +285,12 @@ func (t *BM25SearchTool) getOrBuildEngine() *bm25CachedEngine {
 }
 
 func isToolDiscoveryToolName(name string) bool {
-	switch strings.ToLower(strings.TrimSpace(name)) {
-	case BM25SearchToolName, RegexSearchToolName:
-		return true
-	default:
-		return false
-	}
+	return strings.EqualFold(strings.TrimSpace(name), ToolSearchToolName)
 }
 
 // SearchBM25 通过 utils.BM25Engine 使用 BM25 为隐藏工具按 query 排序。
 // 这个非缓存版本每次调用都会重建引擎，供测试以及
-// 任何未持有 BM25SearchTool 实例的代码使用。
+// 任何未持有 ToolSearchTool 实例的代码使用。
 func (r *ToolRegistry) SearchBM25(query string, maxSearchResults int) []ToolSearchResult {
 	snap := r.SnapshotHiddenTools()
 	docs := snapshotToSearchDocs(snap)

@@ -61,10 +61,7 @@ func NewLoadImageTool(
 func (t *LoadImageTool) Name() string { return "load_image" }
 
 func (t *LoadImageTool) Description() string {
-	return "加载本地图片文件或服务端下发的图片直链，以便通过视觉能力分析其内容。" +
-		"支持格式：JPEG、PNG、GIF、WebP、BMP。" +
-		"用户消息中的 [图片N] 已自动进入视觉上下文，无需重复调用本工具；" +
-		"本工具用于工作区中的其他图片，或正文给出的图片直链。调用后请在下一轮回复中描述或分析该图片。"
+	return "加载本地图片或服务端图片直链以进行视觉分析。支持 JPEG/PNG/GIF/WebP/BMP。[图片N] 已自动进入视觉上下文无需调用；本工具用于工作区其他图片或正文直链。"
 }
 
 func (t *LoadImageTool) Parameters() map[string]any {

@@ -22,6 +22,9 @@ func (p *Pipeline) Finalize(
 	turnStatus TurnEndStatus,
 	finalContent string,
 ) (turnResult, error) {
+	// T-MEM-02：exec 回合末审计（低成本；未执行 exec 时基线为 nil）。
+	ts.auditMemoryAfterTurn()
+
 	al := p.al
 
 	// 当 allResponsesHandled=true 时，ExecuteTools 已完成收尾
@@ -69,6 +72,19 @@ func (p *Pipeline) Finalize(
 			)
 			cancelConfiguredStreamingLLM(turnCtx, exec)
 			return turnResult{status: TurnEndStatusError}, err
+		}
+	}
+
+	if !ts.opts.NoHistory {
+		// T-MEM-06：回合正常结束后异步 capture 当日笔记；维护调度器在空闲时执行，
+		// 不阻塞回合（append 为确定性 O_APPEND/短锁，consolidate 由冷通道触发）。
+		if al.ScheduleMemoryCapture(CaptureEvent{
+			SessionKey: ts.sessionKey,
+			TurnID:     ts.turnID,
+			AgentID:    ts.agent.ID,
+			Summary:    finalContent,
+		}) {
+			al.ScheduleMemoryMaintenance()
 		}
 	}
 

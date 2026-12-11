@@ -9,9 +9,9 @@
 | 项 | 值 |
 |---|---|
 | 分支 / 最新代码提交 | `v2` / `db13b1e1`（Chagent + rlds module + 中文注释/文档/CLI/技能）；module 重命名提交 `85ec8da4` |
-| 本轮提交 | P0/P1/P2 修复、E2E/配置/上下文脚本、项目文档与问题库、MCP 2026-06-30 原生、DSH 工具组 14 工具、残余缺陷修复、覆盖率/竞态/MCP 生命周期修复、**项目重命名 chagent**、中文模型文本、构建/启动脚本（详见 `git log`） |
+| 本轮提交 | P0/P1/P2 修复、E2E/配置/上下文脚本、项目文档与问题库、MCP 2026-06-30 原生、扩展工具 14 工具、残余缺陷修复、覆盖率/竞态/MCP 生命周期修复、**项目重命名 chagent**、中文模型文本、构建/启动脚本（详见 `git log`） |
 | 工具链 | 本机 `go1.27.3 darwin/arm64`；`go.mod` 指令 `1.27.3`；vendor 模式（本地 go-sdk fork `third_party/mcp-go-sdk`） |
-| 包规模 | `go list ./pkg/...` = 45 个包（含 `pkg/tools/dsh/*`） |
+| 包规模 | `go list ./pkg/...` = 45 个包（含 `pkg/tools/{fssearch,goal,mcpresources,sessionquery,subagentctl}`） |
 | 文档 | `docs/` 中文 Markdown：项目/问题库/架构/指南/参考/操作/安全/设计，索引见 [docs/README.md](../README.md)；重命名记录见 [rename-to-chagent](rename-to-chagent.zh.md)，模型文本审计见 [model-facing-text](../reference/model-facing-text.zh.md) |
 | 交付状态 | 代码、测试、脚本、文档均已提交；只读门禁不产生跟踪文件（`build/` 为 gitignored 证据目录） |
 
@@ -24,12 +24,12 @@
 | 代码注释/说明/文档中文化 | ✅ 完成 | 生产代码注释（含包注释/导出 API/行内说明）、内置技能文档、脚本注释、包 README 全部中文；技术标识/命令/URL/许可证标识保留；文档目录 `docs/` 全中文 |
 | 构建/启动脚本 | ✅ 完成 | `scripts/build.sh` → `bin/chagent`；`scripts/start.sh`（缺省自动构建、透传 gateway 参数）；`make build` 输出 `bin/chagent` |
 | 模型可见文本中文 | ✅ 完成 | system prompt/注入 context/工具 Description+Parameters/工具结果包装/默认回复全部中文；审计见 [model-facing-text](../reference/model-facing-text.zh.md) |
-| DSH agent-loop 迁移 | ✅ 完成 | 34 项口径两轮迁移；剩余 DSH 运行时/UI 专属项记录为 ACCEPT-05 |
-| DSH 独立工具组 | ✅ 完成 | 14 个 Go 重写工具（glob/grep、jobs、MCP resources、session query、subagent control、goal），默认启用、可分组关闭 |
+| 参考实现 agent-loop 迁移 | ✅ 完成 | 34 项口径两轮迁移；剩余 参考实现 运行时/UI 专属项记录为 ACCEPT-05 |
+| 参考实现 独立工具组 | ✅ 完成 | 14 个 Go 重写工具（glob/grep、jobs、MCP resources、session query、subagent control、goal），默认启用、可分组关闭 |
 | MCP 协议 | ✅ 2026-06-30 原生 | initialize 请求 2026-06-30、不降级；2025-11-25 等可协商；structuredContent、tools/list_changed 动态重注册、stdio 生命周期修复；P11 live E2E PASS=24/0 |
 | 健壮性 | ✅ 缺陷清零 | 故障注入 35/0；进程级 112/0/1（+2 残留检查）；FIX-R9/R11–R14/R17/R18 |
 | 覆盖率 | ✅ 关键路径达成 | agent 控制面 91.0%、gateway 91.6%、config 92.2%、pico 93.6%；agent 整体 85.0%、四包合计 86.9% |
-| 已知残余 | 仅能力边界 | 问题库 OPEN-17（DSH 剩余接线/不迁移项）+ ACCEPT-01..06 |
+| 已知残余 | 仅能力边界 | 问题库 OPEN-17（参考实现 剩余接线/不迁移项）+ ACCEPT-01..06 |
 
 ## 3. 测试与验证结论
 
@@ -66,10 +66,10 @@
 
 | ID | 残余 | 影响 | 状态 |
 |---|---|---|---|
-| [OPEN-17](../issues/open.zh.md) | DSH 剩余接线/不迁移项：MCP resources/list_changed、同步 subagent 控制面可见性、terminal/working_directory 等 | 能力边界，不阻塞主链路 | 跟进（P3） |
+| [OPEN-17](../issues/open.zh.md) | 参考实现 剩余接线/不迁移项：MCP resources/list_changed、同步 subagent 控制面可见性、terminal/working_directory 等 | 能力边界，不阻塞主链路 | 跟进（P3） |
 | [ACCEPT-03](../issues/open.zh.md) | D4 JSONL 保留审计副本 | 事后断言需按模型可见视图 | 接受 |
 | [ACCEPT-04](../issues/open.zh.md) | Go 版本升级需同步 tidy/CI | 流程约束 | 接受 |
-| [ACCEPT-05](../issues/open.zh.md) | DSH 运行时/UI 专属机制不迁移（含 workflow 专项评估：不迁移） | 能力边界 | 接受 |
+| [ACCEPT-05](../issues/open.zh.md) | 参考实现 运行时/UI 专属机制不迁移（含 workflow 专项评估：不迁移） | 能力边界 | 接受 |
 | [ACCEPT-06](../issues/open.zh.md) | Agent 循环设计性/防御性残余 | 低风险 | 接受 |
 | 重命名破坏性变更 | 旧 `PICOCLAW_*`/`DDMCCLAW_*`、旧二进制、`~/.picoclaw` 不兼容 | 外部对接必须改用 `CHAGENT_*`/`bin/chagent`/`~/.chagent` | 已记录（[rename-to-chagent](rename-to-chagent.zh.md)） |
 
@@ -87,8 +87,8 @@
 | `build/functest-20261030/robustness-live/` | 35 项故障注入矩阵 |
 | `build/functest-20261030/robustness-process/` | 进程级健壮性 112/0/1 |
 | `build/functest-20261030/coverage/` | 四包覆盖率报告与逐函数数据 |
-| `build/functest-20261030/analysis/` | DSH 对标、上下文对比、open04、agent 健壮性等专题 |
-| `docs/reference/{coverage,mcp-support,dsh-parity,dsh-tools,model-facing-text}.zh.md`、`docs/project/rename-to-chagent.zh.md`、`docs/architecture/context-vs-dsh.zh.md`、`docs/operations/robustness.zh.md` | 专题文档 |
+| `build/functest-20261030/analysis/` | 参考实现 对标、上下文对比、open04、agent 健壮性等专题 |
+| `docs/reference/{coverage,mcp-support,extended-tools,extended-tools,model-facing-text}.zh.md`、`docs/project/rename-to-chagent.zh.md`、`docs/architecture/context-comparison.zh.md`、`docs/operations/robustness.zh.md` | 专题文档 |
 
 ## 7. 下一步建议
 

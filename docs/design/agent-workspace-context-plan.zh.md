@@ -4,9 +4,9 @@
 > 日期：2026-10-28  
 > 适用仓库：Chagent（`pkg/agent`、`pkg/config`、`pkg/providers`、`pkg/session`、`pkg/commands`、`pkg/tools`）  
 > 关联文档：
-> - [Prompt 设计规范与 DSH Prompt 适配](agent-workspace-context-prompts.zh.md)
+> - [Prompt 设计规范与 参考实现 Prompt 适配](agent-workspace-context-prompts.zh.md)
 > - [详细任务书](agent-workspace-context-task-book.zh.md)
-> - DSH 参考仓库：`../../deepseek-harness/`（外部仓库，本文以相对链接引用其文档与源码）
+> - 参考实现 参考仓库：`../../deepseek-harness/`（外部仓库，本文以相对链接引用其文档与源码）
 > - Chess 参考仓库：`../../chess/`（外部仓库，尤其 `client/`）
 
 > **需求变更（v0.2，2026-10-28）**
@@ -28,7 +28,7 @@ Chagent 当前把“身份、工作区文件、技能目录、记忆、时间/�
 2. **动态内容与稳定前缀混在一起**：时间、会话、发送者、记忆、技能目录都在 system prompt 内；任何文件或时间变化都会改写 system prompt，破坏 provider 的 KV Cache 前缀，也无法把“上下文变化”作为可回放的历史事实。
 3. **没有自主连续性状态**：模型不调用工具、达到 `max_tool_iterations`、上下文压缩、进程重启或 heartbeat 的 `NoHistory` 都会让任务提前结束；系统没有持久目标、任务清单、轮次、阻塞原因和恢复机制。
 
-DSH 的做法是把“稳定提示”和“动态上下文”分开：
+参考实现的做法是把“稳定提示”和“动态上下文”分开：
 
 - **system prompt** 只放稳定身份、规则、能力和值无关的指导；
 - **工作区指令** 在首次 pre-step 作为一条持久的 user-role `<system-reminder>` 注入，之后由成功的 `read` / `write` / `edit` 工具触碰驱动增量发现、替换和删除；
@@ -146,7 +146,7 @@ AgentInstance
 4. **不破坏现有语义**：`AGENT.md` / `SOUL.md` / `USER.md` / `IDENTITY.md` 仍是 persona/definition；根 `AGENTS.md` 在作为 legacy definition 时不得重复注入。
 5. **可回放**：新增上下文消息必须带类型化来源元数据，能从 session history 重放；压缩丢弃后能重新生成。
 6. **无异常不中断**：上下文扫描/刷新失败不能导致 turn 失败；应保留 last-good 状态、记录日志、继续执行。
-7. **不解析 shell 导航**：与 DSH 一致，只根据结构化文件工具（`read_file` / `write_file` / `edit_file` / `append_file`）的触碰发现嵌套指令；不解析 `exec` 的 `cd`。
+7. **不解析 shell 导航**：与 参考实现 一致，只根据结构化文件工具（`read_file` / `write_file` / `edit_file` / `append_file`）的触碰发现嵌套指令；不解析 `exec` 的 `cd`。
 
 ### 2.6 Chess 集成契约（硬约束）
 
@@ -189,9 +189,9 @@ Chagent 作为 chess 基础 agent，必须保持与 `chess/client` 现有启动/
 
 ---
 
-## 3. DSH 设计分析
+## 3. 参考实现 设计分析
 
-DSH 的实现细节分布在以下文档/源码中，本节把它们还原成可执行的规则：
+参考实现的实现细节分布在以下文档/源码中，本节把它们还原成可执行的规则：
 
 - [agent-instructions README](../../../deepseek-harness/packages/context/agent-instructions/README.md)
 - [agent-instructions/files.ts](../../../deepseek-harness/packages/context/agent-instructions/src/files.ts)
@@ -210,7 +210,7 @@ DSH 的实现细节分布在以下文档/源码中，本节把它们还原成可
 
 **文档/源码映射**：
 
-| 设计面 | DSH 文档 | 关键源码 | 本文对应 |
+| 设计面 | 参考实现 文档 | 关键源码 | 本文对应 |
 |---|---|---|---|
 | system prompt 组装/上下文抑制 | [system-prompt.md](../../../deepseek-harness/docs/subsystems/system-prompt.md)、[system-prompt README](../../../deepseek-harness/packages/core/system-prompt/README.md) | `packages/core/system-prompt/src/index.ts` | 3.1、6.6 |
 | 运行时上下文快照 | [agent-lifecycle.md](../../../deepseek-harness/docs/agent-lifecycle.md) | `packages/core/agent-loop/src/runtime-context.ts` | 3.1、6.4 |
@@ -224,7 +224,7 @@ DSH 的实现细节分布在以下文档/源码中，本节把它们还原成可
 
 ### 3.1 两层上下文模型：稳定 system prompt + 动态 durable context
 
-DSH 把每个 step 的模型输入拆成两类贡献：
+参考实现 把每个 step 的模型输入拆成两类贡献：
 
 | 类型 | 注册接口 | 最终形态 | 变化策略 |
 |---|---|---|---|
@@ -259,8 +259,8 @@ else:                                    追加一条 user/message（或 "none" 
 `agent-instructions` 的 baseline 发现顺序（见 [files.ts](../../../deepseek-harness/packages/context/agent-instructions/src/files.ts)）：
 
 1. **用户级链**（顺序固定）：
-   - `$DSH_HOME/AGENTS.md`（默认 `~/.dsh/AGENTS.md`）
-   - `$DSH_AGENTS_HOME/AGENTS.md`（默认 `~/.agents/AGENTS.md`）
+   - `$参考实现_HOME/AGENTS.md`（默认 `~/.dsh/AGENTS.md`）
+   - `$参考实现_AGENTS_HOME/AGENTS.md`（默认 `~/.agents/AGENTS.md`）
    - 两者构成一个 candidate group：trim 后内容相同则只渲染更靠前的一份。
 2. **项目根发现**：
    - 从 session 当前目录向上走，第一个包含 `projectRootMarkers`（默认 `.git`）的目录即项目根；
@@ -274,7 +274,7 @@ else:                                    追加一条 user/message（或 "none" 
    - 同一 group 内（同一项目目录，或两个用户级根合并为一组）trim 后字节相同的内容只保留最早一份；
    - 不同 group 即使内容相同也不合并。
 5. **符号链接**：
-   - 最终组件是符号链接时解析目标并读取；DSH 在文档中明确提示这会把仓库外的内容带入为低优先级 workspace guidance，需要用 sandbox/fs policy 约束。
+   - 最终组件是符号链接时解析目标并读取；参考实现在文档中明确提示这会把仓库外的内容带入为低优先级 workspace guidance，需要用 sandbox/fs policy 约束。
 6. **读取上限**：
    - 单文件 `maxSourceBytes` 默认 1 MiB，超过则忽略；
    - baseline 渲染另有每链 `maxBytes` 预算。
@@ -306,7 +306,7 @@ Instructions from: AGENTS.md
 
 ### 3.4 增量刷新：触碰驱动、按 scope 对账
 
-DSH 不在每个请求全量扫描，而是：
+参考实现 不在每个请求全量扫描，而是：
 
 1. **记录触碰**：成功的 first-party `read` / `write` / `edit` 调用携带 `file_path`；`tools/result` 把触碰冒泡到父执行 token；
 2. **等到 step 持久化**：如果 step 还开着，先挂在 `stepTouches`，`step/end` 后再投影；否则直接排队；
@@ -319,7 +319,7 @@ DSH 不在每个请求全量扫描，而是：
 9. **无 watcher**：外部编辑在下次成功文件工具、resume 或 pre-step 恢复 baseline 时才可见；
 10. **不解析 shell**：`bash`/`exec` 里的 `cd` 不触发嵌套发现，因为 shell 语法和每次调用的进程状态不是可靠的文件系统 seam。
 
-模型看到的增量文本（DSH 原文）：
+模型看到的增量文本（参考实现 原文）：
 
 ```markdown
 <system-reminder>
@@ -351,7 +351,7 @@ The previously loaded instructions from this file no longer apply.
 
 ### 3.5 预算与渲染：每链独立、宽文件先丢、UTF-8 安全
 
-DSH 的 `maxBytes` 是**每条链**（user-global、project）的预算，因此一条同时包含两链的消息最多是 `2 * maxBytes`。算法：
+参考实现的 `maxBytes` 是**每条链**（user-global、project）的预算，因此一条同时包含两链的消息最多是 `2 * maxBytes`。算法：
 
 1. 先尝试整条链完整渲染；能放下就结束；
 2. 放不下时，从最宽（数组开头）开始整文件丢弃，直到后缀能放下；记录 `omitted`；
@@ -369,7 +369,7 @@ Workspace instruction budget 32768 bytes: omitted packages/app/AGENTS.md; trunca
 
 ### 3.6 运行时上下文与其他 context 来源
 
-DSH 的 context group 把不同事实拆成独立来源，各有自己的变化策略：
+参考实现的 context group 把不同事实拆成独立来源，各有自己的变化策略：
 
 | 来源 | 注入形态 | 变化策略 | 关键点 |
 |---|---|---|---|
@@ -380,7 +380,7 @@ DSH 的 context group 把不同事实拆成独立来源，各有自己的变化�
 | `session-reference` | 有界只读快照 | 引用时注入 | 其他 session 的内容作为有界上下文 |
 | `skill` catalog | durable user-role catalog + `skill` 工具 | 成员/描述/可见性变化时整表替换 | 渐进披露：catalog 只给 name+description，正文按需加载 |
 
-DSH 的时间上下文原文（见 [time-context README](../../../deepseek-harness/packages/context/time-context/README.md)）：
+参考实现的时间上下文原文（见 [time-context README](../../../deepseek-harness/packages/context/time-context/README.md)）：
 
 ```markdown
 Time sampled while preparing turn <turn>, step 1: <timestamp>
@@ -396,13 +396,13 @@ Current working directory: "<JSON-quoted absolute path>".
 
 ### 3.7 自主连续性：goal + round driver + todo
 
-DSH 把“持续推进”拆成三个独立部件：
+参考实现 把“持续推进”拆成三个独立部件：
 
 1. **goal（持久目标）**：每个 session 一个当前 goal，`active | paused | blocked | complete` 四态；`goal/change` 事件持久化；`maxGoalRounds` 限定轮次。
 2. **goal-round-driver（续跑驱动）**：agent idle 且 goal active 且还有轮次时，排队一条 goal-round prompt，开始新一轮；只有真正进入模型历史的 round 消耗额度；完成/暂停/阻塞停止续跑；轮次耗尽记录 `round-limit` blocker；resume/fork 后不自动复活，需要人类显式 resume。
 3. **goal tools（模型控制面）**：`get_goal` / `create_goal` / `update_goal`；`create/edit/pause/resume` 需要直接人类请求；`complete/blocked` 也允许在自主 round 中；blocked 必须同一阻塞条件持续至少 3 个 round。
 
-DSH 的 round prompt 原文（[goal-round-driver/src/prompt.ts](../../../deepseek-harness/packages/goal/goal-round-driver/src/prompt.ts)）：
+参考实现的 round prompt 原文（[goal-round-driver/src/prompt.ts](../../../deepseek-harness/packages/goal/goal-round-driver/src/prompt.ts)）：
 
 ```markdown
 <goal_round>
@@ -413,13 +413,13 @@ Continue working toward the objective in this same session. Treat the current wo
 </goal_round>
 ```
 
-DSH 的 goal policy 原文（[tool-goal README](../../../deepseek-harness/packages/goal/tool-goal/README.md)）：
+参考实现的 goal policy 原文（[tool-goal README](../../../deepseek-harness/packages/goal/tool-goal/README.md)）：
 
 ```markdown
 create_goal may infer goal intent from a direct human request in any language. After session resume or fork, an active goal is disarmed: when a human asks to continue or resume in any wording or language, use update_goal action resume to rearm it. Mark complete only when the objective is actually achieved. Mark blocked only after the same blocking condition persists for at least 3 consecutive goal rounds, and report that concrete condition in blocked_reason; difficulty, uncertainty, or useful remaining work is not blocked.
 ```
 
-DSH 的 todo 工具描述（[tool-catalog](../../../deepseek-harness/docs/tool-catalog.md)）：
+参考实现的 todo 工具描述（[tool-catalog](../../../deepseek-harness/docs/tool-catalog.md)）：
 
 ```markdown
 Record and update a task list to plan multi-step work and show progress; skip it for trivial single-step tasks. Add one todo per concrete step before you start. While work remains, keep the todos being worked on `in_progress`, several only when work runs in parallel. Mark each todo `completed` as soon as it is done.
@@ -433,7 +433,7 @@ Record and update a task list to plan multi-step work and show progress; skip it
 - **任务清单是模型可写的计划面**，不是 UI 装饰；
 - **用户停止优先**，自主续跑必须能被用户消息、steer、stop 立即打断。
 
-### 3.8 DSH 设计规则提炼
+### 3.8 参考实现 设计规则提炼
 
 | # | 规则 | 说明 |
 |---|---|---|
@@ -471,7 +471,7 @@ Record and update a task list to plan multi-step work and show progress; skip it
 
 ### 4.2 差距矩阵
 
-| 维度 | DSH | Chagent 现状 | 影响 | 优先级 |
+| 维度 | 参考实现 | Chagent 现状 | 影响 | 优先级 |
 |---|---|---|---|---|
 | 项目根发现 | `.git` marker，向上查找 | 无 | 在子目录运行时拿不到项目级规则 | P0 |
 | 祖先链 | 项目根 → cwd 全链 | 只 workspace 根 | monorepo/子项目规则缺失 | P0 |
@@ -504,9 +504,9 @@ Record and update a task list to plan multi-step work and show progress; skip it
 |---|---|---|---|---|
 | A. 只扩展根文件扫描 | 在 `LoadBootstrapFiles` 里加祖先链/嵌套候选，仍拼进 system prompt | 改动最小、见效快 | 任何文件变化重写 system prompt；无刷新/删除/预算/恢复；嵌套发现仍需触碰逻辑；缓存前缀失效 | 只能作为临时验证，不作为目标 |
 | B. durable context（本计划） | 扫描/渲染库 + context 消息 + 对账/恢复 | 缓存友好、可刷新、可恢复、可预算 | 需要改压缩/turn 边界；需要新增元数据；实现量中等 | **推荐** |
-| C. 完整 DSH 事件溯源 | 独立 context 事件、projection、surface node | 语义最完整 | 对 Chagent 过重，需要重构 session/event/compaction；与轻量目标冲突 | 不作为当前范围 |
+| C. 完整 参考实现 事件溯源 | 独立 context 事件、projection、surface node | 语义最完整 | 对 Chagent 过重，需要重构 session/event/compaction；与轻量目标冲突 | 不作为当前范围 |
 
-选择 B 的关键理由：Chagent 已经有 session JSONL 和 `providers.Message`，只要增加类型化元数据，就能以较小代价获得 DSH 的核心收益；不需要引入第二套事件日志或 projection 框架。
+选择 B 的关键理由：Chagent 已经有 session JSONL 和 `providers.Message`，只要增加类型化元数据，就能以较小代价获得 参考实现的核心收益；不需要引入第二套事件日志或 projection 框架。
 
 ### 4.5 约束下的取舍
 
@@ -554,7 +554,7 @@ Record and update a task list to plan multi-step work and show progress; skip it
 
 ### 5.3 非目标
 
-- 本计划不实现 DSH 的 worktree、browser-use、computer-use、session-reference 全量能力；
+- 本计划不实现 参考实现的 worktree、browser-use、computer-use、session-reference 全量能力；
 - 不实现 session 级 `cd` / working-directory 工具；
 - 不引入常驻文件 watcher；
 - 不重构所有 provider 适配器，只保证新增 Message 字段不出现在线格式；
@@ -663,13 +663,13 @@ touchedScopes(workspace, touchedPaths):
   return scopes
 ```
 
-只对 `read_file` / `write_file` / `edit_file` / `append_file` 的成功调用记录触碰；不记录 `list_dir`、`exec`、失败调用、hook respond。`list_dir` 可以看到目录，但 DSH 也只用 read/write/edit 作为 seam；保持一致，避免“列目录就注入一堆规则”的噪声。
+只对 `read_file` / `write_file` / `edit_file` / `append_file` 的成功调用记录触碰；不记录 `list_dir`、`exec`、失败调用、hook respond。`list_dir` 可以看到目录，但 参考实现 也只用 read/write/edit 作为 seam；保持一致，避免“列目录就注入一堆规则”的噪声。
 
-已知限制：外部进程在**尚未触碰**的深目录新建 `AGENTS.md`，不会被立即发现；要等到该目录被文件工具触碰、baseline identity 变化或进程重启后的 baseline 探测。这与 DSH 的“无 watcher、触碰驱动”一致；如果需要接近实时，可后续增加可选的目录 mtime 探测，但不作为当前范围目标。
+已知限制：外部进程在**尚未触碰**的深目录新建 `AGENTS.md`，不会被立即发现；要等到该目录被文件工具触碰、baseline identity 变化或进程重启后的 baseline 探测。这与 参考实现的“无 watcher、触碰驱动”一致；如果需要接近实时，可后续增加可选的目录 mtime 探测，但不作为当前范围目标。
 
 #### 6.2.5 渲染
 
-Baseline frame 与 DSH 一致；Delta frame 分 `Additional` / `Updated` / `Removed`；预算 notice 放在 frame 内。实现要求：
+Baseline frame 与 参考实现 一致；Delta frame 分 `Additional` / `Updated` / `Removed`；预算 notice 放在 frame 内。实现要求：
 
 - 插件拥有完整 frame，内容中的 `</system-reminder>` 转义；
 - 预算按 user-global / project 两链分别计算；合并结果 ≤ `2*maxBytes`；
@@ -758,7 +758,7 @@ Compose(history, touchedPaths):
   return one delta message
 ```
 
-预算排除：被 `maxBytes` 省略的 scope 记入本轮 `excluded`，后续对账不反复探测，直到 baseline 重建或该目录被触碰。这与 DSH 的“预算遗漏不进入 reconciliation”一致。
+预算排除：被 `maxBytes` 省略的 scope 记入本轮 `excluded`，后续对账不反复探测，直到 baseline 重建或该目录被触碰。这与 参考实现的“预算遗漏不进入 reconciliation”一致。
 
 #### 6.3.4 注入点
 
@@ -772,7 +772,7 @@ Compose(history, touchedPaths):
 
 顺序建议：`system → history（含旧 context） → 新 context → 当前 user / <task_round>`。这样 context 总在“下一步输入”之前，且 durable 后成为后续请求的前缀。
 
-> 与 DSH 的差异：DSH 把 baseline 折在 claimed user 消息**之后**（直接 prompt 先出现），再追加 driver-owned runtime context。Chagent 的 `BuildMessagesFromPrompt` 是“system + history + current user”的单一组装点，Chagent 选择在 history 与 current user 之间插入，改动最小、media 起点计算不变。两者都是 append-only durable，缓存效果一致；若要与 DSH 完全一致，可在 T2.2 把插入点改为 current user 之后，并同步调整持久化顺序。
+> 与 参考实现的差异：参考实现 把 baseline 折在 claimed user 消息**之后**（直接 prompt 先出现），再追加 driver-owned runtime context。Chagent 的 `BuildMessagesFromPrompt` 是“system + history + current user”的单一组装点，Chagent 选择在 history 与 current user 之间插入，改动最小、media 起点计算不变。两者都是 append-only durable，缓存效果一致；若要与 参考实现 完全一致，可在 T2.2 把插入点改为 current user 之后，并同步调整持久化顺序。
 
 #### 6.3.5 与压缩/摘要的配合
 
@@ -802,7 +802,7 @@ Current time, workspace, and session facts arrive as runtime context snapshots. 
 
 #### 6.5.1 数据结构
 
-建议单会话一个 TaskState（Chagent 的“最小概念”取舍；DSH 的 goal/todo 分离可作为未来扩展）：
+建议单会话一个 TaskState（Chagent 的“最小概念”取舍；参考实现的 goal/todo 分离可作为未来扩展）：
 
 ```go
 type Phase string
@@ -856,7 +856,7 @@ type State struct {
 
 #### 6.5.3 续跑驱动
 
-不建议在 `runTurn` 内无限循环；建议在 `runAgentLoop` 结束后由 `AutonomyDriver` 调度下一轮（与 DSH goal-round-driver 同构）：
+不建议在 `runTurn` 内无限循环；建议在 `runAgentLoop` 结束后由 `AutonomyDriver` 调度下一轮（与 参考实现 goal-round-driver 同构）：
 
 ```text
 after turn ends:
@@ -903,7 +903,7 @@ after turn ends:
 - 记录每轮结束时的 `todoDigest`（todos 内容的 hash）、`evidenceCount`、`LastProgressAt`（只在 objective/todos/evidence 发生实质变化时更新，轮次递增不算进展）、`successfulSideEffectTools` 数量；
 - 如果连续 3 轮这些都没有变化，且模型没有报告新的阻塞原因，标记 `no-progress`；
 - 不把“模型说了不同的话”算作进展；
-- 允许配置阈值（默认 3），与 DSH 的 blocked threshold 一致。
+- 允许配置阈值（默认 3），与 参考实现的 blocked threshold 一致。
 
 ### 6.6 组件五：Prompt/Context 扩展机制
 
@@ -1041,7 +1041,7 @@ type ContextContribution struct {
 
 | 工具 | 优先级 | 理由 | 依赖 |
 |---|---|---|---|
-| `todo_write` | P0 | 自主任务需要可见计划；DSH 已有成熟 schema/prompt | TaskState 或独立 todo 存储 |
+| `todo_write` | P0 | 自主任务需要可见计划；参考实现 已有成熟 schema/prompt | TaskState 或独立 todo 存储 |
 | `task_get` / `task_update` | P0 | 目标/阶段/轮次/阻塞/证据的模型控制面 | SessionMeta TaskState |
 | `skill` | P1 | 渐进披露，避免全量技能正文进 system；替代手动 `read_file SKILL.md` | 现有 `SkillsLoader` |
 | `context` 诊断（用户命令） | P1 | 让用户看到加载了哪些工作区指令/预算/TaskState；**不新增模型工具** | 现有 `/context` 扩展 |
@@ -1096,7 +1096,7 @@ type ContextContribution struct {
 | `agents.defaults.max_tokens` | `32768` | 轻量默认；chess 可覆盖为 166000 |
 | `agents.defaults.max_tool_iterations` | `300` | 面向长任务；配合 autonomy 轮次/无进展守卫 |
 | `agents.defaults.steering_mode` | `"all"` | 与 chess 生成配置一致 |
-| `agents.defaults.max_parallel_turns` | `20` | 与 chess 生成配置一致；按设备可下调 |
+| `agents.defaults.max_parallel_turns` | `100` | 与 chess 生成配置一致；按设备可下调 |
 | `agents.defaults.restrict_to_workspace` | `true` | 安全默认 |
 | `agents.defaults.allow_read_outside_workspace` | `false` | 安全默认 |
 | `session.dm_scope` | `per-peer` | 与 chess 生成配置一致 |
@@ -1356,7 +1356,7 @@ type ContextContribution struct {
 | 问题 | 建议 |
 |---|---|
 | 根 `AGENTS.md` 同时是 definition 和 instruction 怎么办？ | 当前 definition 排除；`AGENT.md` 存在时根 `AGENTS.md` 作为 instruction。文档明确。 |
-| 用户级根用 `~/.chagent` 还是 `~/.agents`？ | 两个都读，去重；与 DSH 一致。 |
+| 用户级根用 `~/.chagent` 还是 `~/.agents`？ | 两个都读，去重；与 参考实现 一致。 |
 | 默认 `max_bytes` 多少？ | 32 KiB/链；轻量设备可调到 8–16 KiB；发布前用真实仓库测 token。 |
 | 是否跟随符号链接？ | 默认否；需要时显式开启并校验目标在允许根内。 |
 | 是否引入 session cwd？ | 不引入；workspace 固定 + 项目根向上 + 触碰向下已覆盖大部分场景。 |
@@ -1375,7 +1375,7 @@ type ContextContribution struct {
 
 ## 11. 参考资料
 
-### DSH
+### 参考实现
 
 - [agent-instructions README](../../../deepseek-harness/packages/context/agent-instructions/README.md) — baseline/refresh/budget/model experience/limitations
 - [agent-instructions/files.ts](../../../deepseek-harness/packages/context/agent-instructions/src/files.ts) — discovery, root marker, bounded read, dedupe
@@ -1434,7 +1434,7 @@ type ContextContribution struct {
 
 1. 默认 `workspace_context.enabled=true` 的启用时机（T2.5 完成 vs T3.5 完成）。
 2. `max_bytes` 默认 32 KiB 是否适合嵌入式默认配置。
-3. 单 TaskState vs DSH 式 goal/todo 分离。
+3. 单 TaskState vs 参考实现 式 goal/todo 分离。
 4. 自主续跑默认值（v0.2 建议 `true`）与 `resume_on_start` 语义。
 5. 用户级指令根是否包含 `~/.agents`。
 6. 根 `AGENTS.md` 的 definition/instruction 双语义处理。

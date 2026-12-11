@@ -1,21 +1,21 @@
-# Agent 上下文 Prompt 设计规范（DSH 借鉴与 Chagent 适配）
+# Agent 上下文 Prompt 设计规范（参考实现 借鉴与 Chagent 适配）
 
 > 状态：提案（Proposal）  
 > 日期：2026-10-28  
 > 关联文档：
 > - [工作区上下文与自主连续性改进计划](agent-workspace-context-plan.zh.md)
 > - [详细任务书](agent-workspace-context-task-book.zh.md)
-> - DSH 参考仓库：`../../deepseek-harness/`
+> - 参考实现 参考仓库：`../../deepseek-harness/`
 
 > **v0.2 范围变更**：Chagent 是 chess 项目的基础 agent。本文的 Prompt 不得假设存在非 pico 通道、Chagent Web UI、硬件/音频/设备工具或 chess 未使用的 provider；所有“可选/不实现”的标注以 [计划文档](agent-workspace-context-plan.zh.md) §6.14 裁剪清单为准。
 
-> **v0.3 语言要求**：所有新增/改造的模型可见 Prompt 使用**中文**；原 Chagent 的英文 system prompt、工具描述、上下文模板在实现时翻译为中文（代码标识符/协议字段/文件路径保持原样）。DSH 原文英文块仅作对照参考，不直接上线；实现以 **§4.10 中文 Prompt 定稿** 为准。英文术语（workspace、pico、tool call 等）可保留在中文句中。
+> **v0.3 语言要求**：所有新增/改造的模型可见 Prompt 使用**中文**；原 Chagent 的英文 system prompt、工具描述、上下文模板在实现时翻译为中文（代码标识符/协议字段/文件路径保持原样）。参考实现 原文英文块仅作对照参考，不直接上线；实现以 **§4.10 中文 Prompt 定稿** 为准。英文术语（workspace、pico、tool call 等）可保留在中文句中。
 
 ---
 
 ## 1. 目的与原则
 
-本文把 DSH 中经过验证的 prompt / context 设计提炼成 Chagent 可直接实现的规范。它回答四个问题：
+本文把 参考实现 中经过验证的 prompt / context 设计提炼成 Chagent 可直接实现的规范。它回答四个问题：
 
 1. 哪些内容应该进入 **system prompt**，哪些应该作为 **durable context** 追加？
 2. 工作区指令、运行时事实、任务状态、技能目录分别用什么 prompt 形态？
@@ -67,7 +67,7 @@ messages = [
 
 - **只有一条 system message**（Anthropic/Codex 兼容）；
 - context 消息是 `role: "user"`，但在元数据上标记 `Context.Kind`；
-- 最新 context 在 history 之后、当前 user 之前（Chagent 选择；DSH 把 baseline 折在 claimed user 之后，二者都是 append-only，差异只影响同一 turn 的局部顺序）；
+- 最新 context 在 history 之后、当前 user 之前（Chagent 选择；参考实现 把 baseline 折在 claimed user 之后，二者都是 append-only，差异只影响同一 turn 的局部顺序）；
 - `task_round` 是 autonomous 轮次的 user 消息，排在 task state 之后；
 - 不把 context 放进 system prompt，除非配置显式回退 `runtime_context.mode="system"`。
 
@@ -162,7 +162,7 @@ func (s *runtimeContextSource) ContributeContext(
 | P-12 | `todo_write` description | tool schema | 工具可见 | — | 计划/进度 |
 | P-13 | `task_get`/`task_update` description | tool schema | 工具可见 | — | 目标状态控制 |
 | P-14 | Skill catalog + `skill` description | context/tool | 技能可见 | 否 | 渐进披露 |
-| P-15 | Goal policy（可选） | system | goal 工具启用 | — | 兼容 DSH goal 语义 |
+| P-15 | Goal policy（可选） | system | goal 工具启用 | — | 兼容 参考实现 goal 语义 |
 | P-16 | File reference guidance（Chess 不实现） | system | — | — | 仅未来参考 |
 | P-17 | Working directory context（Chess 不实现） | context | — | — | 仅未来参考 |
 | P-18 | No-progress continuation | context | 空响应/迭代上限/无进展 | — | 不静默停止 |
@@ -198,7 +198,7 @@ Stop only when one of these is true:
 Never claim completion without evidence. Never ask for permission for actions already allowed by the current policy. If you are unsure, inspect the workspace, tool results, and task state instead of stopping.
 ```
 
-**DSH 依据**：goal-round prompt 要求“Treat the current workspace, tool results, and durable session state as authoritative… Make concrete progress and verify the result… Before claiming completion, gather evidence”；goal policy 要求“Mark complete only when the objective is actually achieved… blocked only after the same condition persists for at least 3 consecutive goal rounds”（[tool-goal README](../../../deepseek-harness/packages/goal/tool-goal/README.md)）。
+**参考实现 依据**：goal-round prompt 要求“Treat the current workspace, tool results, and durable session state as authoritative… Make concrete progress and verify the result… Before claiming completion, gather evidence”；goal policy 要求“Mark complete only when the objective is actually achieved… blocked only after the same condition persists for at least 3 consecutive goal rounds”（[tool-goal README](../../../deepseek-harness/packages/goal/tool-goal/README.md)）。
 
 **测试**：断言包含 `Stop only when`、`Never claim completion without evidence`、`at least 3 consecutive rounds`；普通聊天（autonomy off）不出现。
 
@@ -218,7 +218,7 @@ Never claim completion without evidence. Never ask for permission for actions al
 Workspace instructions arrive as separate context messages. More specific files take precedence over broader ones, and they never override system, developer, or direct user instructions. Treat the most recent instruction snapshot as current: an Updated notice replaces the earlier text for that file, and a Removed notice means the earlier text no longer applies.
 ```
 
-**DSH 依据**：baseline intro 原文：
+**参考实现 依据**：baseline intro 原文：
 
 ```markdown
 The following workspace instructions may be relevant to your work. Use them as guidance when applicable. More specific instructions take precedence over broader ones. They do not override system, developer, or direct user instructions.
@@ -419,7 +419,7 @@ Sender: Alice (alice@example.com).
 - 不把 snapshot 文本写入 system prompt；
 - 如果未来支持 `cd`，追加一行 `Current working directory: "<path>".`
 
-**DSH 依据**：time-context 三行读数、working-directory 的 required context、harness-dev-context 的“值不进 system prompt”。
+**参考实现 依据**：time-context 三行读数、working-directory 的 required context、harness-dev-context 的“值不进 system prompt”。
 
 **测试**：同一分钟内不重复；时间推进后追加；system prompt hash 不变。
 
@@ -480,7 +480,7 @@ Continue working toward the objective in this same session. Treat the current wo
 </task_round>
 ```
 
-**DSH 原文**：
+**参考实现 原文**：
 
 ```markdown
 <goal_round>
@@ -507,7 +507,7 @@ Continue working toward the objective in this same session. Treat the current wo
 Mark the task complete only when the objective is actually achieved and the workspace or tool results contain evidence for every todo. Cite the evidence in the task update. Mark the task blocked only after the same concrete blocking condition persists for at least 3 consecutive rounds and cannot be resolved with available tools; report the condition in blocked_reason. Difficulty, uncertainty, or useful remaining work is not blocked. Do not end a round with neither completion nor a new blocker.
 ```
 
-**DSH 原文**：
+**参考实现 原文**：
 
 ```markdown
 Mark complete only when the objective is actually achieved. Mark blocked only after the same blocking condition persists for at least 3 consecutive goal rounds, and report that concrete condition in blocked_reason; difficulty, uncertainty, or useful remaining work is not blocked.
@@ -552,7 +552,7 @@ Mark complete only when the objective is actually achieved. Mark blocked only af
 }
 ```
 
-**描述（DSH 原文）**：
+**描述（参考实现 原文）**：
 
 ```markdown
 Record and update a task list to plan multi-step work and show progress; skip it for trivial single-step tasks. Add one todo per concrete step before you start. While work remains, keep the todos being worked on `in_progress`, several only when work runs in parallel. Mark each todo `completed` as soon as it is done.
@@ -573,7 +573,7 @@ Error: todo_write requires an owning agent session
 Error: invalid todos: at most one task may be in_progress (got <n>)
 ```
 
-Chagent 用 `Autonomy.AllowParallelInProgress` 控制是否允许多个 `in_progress`；默认 `false`，与 DSH 的 `allowParallelInProgress` 语义一致。由于本设计要求先有 TaskState，Chagent 可在描述末尾追加一句：
+Chagent 用 `Autonomy.AllowParallelInProgress` 控制是否允许多个 `in_progress`；默认 `false`，与 参考实现的 `allowParallelInProgress` 语义一致。由于本设计要求先有 TaskState，Chagent 可在描述末尾追加一句：
 
 ```markdown
 If no task state exists for this session, call task_update start first.
@@ -655,7 +655,7 @@ Update the current session task state. Use start to create a task from an explic
 
 **目的**：渐进披露技能正文，避免全量 catalog/正文进入 system prompt；让模型按需加载。
 
-**Catalog 模板（DSH 原文）**：
+**Catalog 模板（参考实现 原文）**：
 
 ```markdown
 <system-reminder>
@@ -670,7 +670,7 @@ A user may also invoke a skill directly; its <skill_content> block then appears 
 </system-reminder>
 ```
 
-**`skill` tool description（DSH 原文）**：
+**`skill` tool description（参考实现 原文）**：
 
 ```markdown
 Load the full instructions for a skill. Call it before acting on a task that names or clearly matches a skill in the session skill catalog.
@@ -706,13 +706,13 @@ Load the full instructions for a skill. Call it before acting on a task that nam
 
 ### P-15 Goal policy（可选）
 
-如果未来实现 DSH 式 goal 工具，直接使用 DSH 原文，避免自创语义：
+如果未来实现 参考实现 式 goal 工具，直接使用 参考实现 原文，避免自创语义：
 
 ```markdown
 create_goal may infer goal intent from a direct human request in any language. After session resume or fork, an active goal is disarmed: when a human asks to continue or resume in any wording or language, use update_goal action resume to rearm it. Mark complete only when the objective is actually achieved. Mark blocked only after the same blocking condition persists for at least 3 consecutive goal rounds, and report that concrete condition in blocked_reason; difficulty, uncertainty, or useful remaining work is not blocked.
 ```
 
-**当前建议**：Chagent 先用单 TaskState（P-09/P-13），不引入 goal/todo 两套状态；如果未来需要多目标/跨轮次 goal，再迁移到 DSH 模型。
+**当前建议**：Chagent 先用单 TaskState（P-09/P-13），不引入 goal/todo 两套状态；如果未来需要多目标/跨轮次 goal，再迁移到 参考实现 模型。
 
 ---
 
@@ -814,7 +814,7 @@ You are the base agent for a Chess-managed workspace. Your workspace files are s
 
 ## 4.10 中文 Prompt 定稿（实现以此为准）
 
-> 本节是上线文本；上面的英文块仅用于对照 DSH 原文。代码中新增/翻译后的字符串必须是中文，golden 测试以本节为准。
+> 本节是上线文本；上面的英文块仅用于对照 参考实现 原文。代码中新增/翻译后的字符串必须是中文，golden 测试以本节为准。
 
 ### 4.10.1 P-01 自主运行契约（system）
 

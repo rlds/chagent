@@ -269,22 +269,40 @@ func isWithinWorkspace(candidate, workspace string) bool {
 	return err == nil && (rel == "." || filepath.IsLocal(rel))
 }
 
+// read_file 的两种读取模式：lines 输出带行号的文本（LINE_NUMBER|LINE_CONTENT），
+// bytes 输出原始字节。单一工具按 mode 分派，mode 缺省时使用构造时的配置默认值。
+const (
+	ReadFileModeBytes = "bytes"
+	ReadFileModeLines = "lines"
+)
+
 type ReadFileTool struct {
-	fs      fileSystem
-	maxSize int64
+	fs          fileSystem
+	maxSize     int64
+	defaultMode string
 }
 
-type ReadFileLinesTool struct {
-	fs      fileSystem
-	maxSize int64
-}
-
+// NewReadFileTool 创建统一 read_file 工具；未显式指定 mode 时默认字节模式。
 func NewReadFileTool(
 	workspace string,
 	restrict bool,
 	maxReadFileSize int,
 	allowPaths ...[]*regexp.Regexp,
 ) *ReadFileTool {
+	return NewReadFileToolWithMode(
+		workspace, restrict, maxReadFileSize, ReadFileModeBytes, allowPaths...,
+	)
+}
+
+// NewReadFileToolWithMode 创建统一 read_file 工具，并把 defaultMode 作为
+// 模型未传 mode 参数时的缺省读取模式（通常来自配置 tools.read_file.mode）。
+func NewReadFileToolWithMode(
+	workspace string,
+	restrict bool,
+	maxReadFileSize int,
+	defaultMode string,
+	allowPaths ...[]*regexp.Regexp,
+) *ReadFileTool {
 	var patterns []*regexp.Regexp
 	if len(allowPaths) > 0 {
 		patterns = allowPaths[0]
@@ -293,42 +311,18 @@ func NewReadFileTool(
 	maxSize := int64(maxReadFileSize)
 	if maxSize <= 0 {
 		maxSize = MaxReadFileSize
+	}
+
+	if strings.EqualFold(strings.TrimSpace(defaultMode), ReadFileModeLines) {
+		defaultMode = ReadFileModeLines
+	} else {
+		defaultMode = ReadFileModeBytes
 	}
 
 	return &ReadFileTool{
-		fs:      buildFs(workspace, restrict, patterns),
-		maxSize: maxSize,
-	}
-}
-
-func NewReadFileBytesTool(
-	workspace string,
-	restrict bool,
-	maxReadFileSize int,
-	allowPaths ...[]*regexp.Regexp,
-) *ReadFileTool {
-	return NewReadFileTool(workspace, restrict, maxReadFileSize, allowPaths...)
-}
-
-func NewReadFileLinesTool(
-	workspace string,
-	restrict bool,
-	maxReadFileSize int,
-	allowPaths ...[]*regexp.Regexp,
-) *ReadFileLinesTool {
-	var patterns []*regexp.Regexp
-	if len(allowPaths) > 0 {
-		patterns = allowPaths[0]
-	}
-
-	maxSize := int64(maxReadFileSize)
-	if maxSize <= 0 {
-		maxSize = MaxReadFileSize
-	}
-
-	return &ReadFileLinesTool{
-		fs:      buildFs(workspace, restrict, patterns),
-		maxSize: maxSize,
+		fs:          buildFs(workspace, restrict, patterns),
+		maxSize:     maxSize,
+		defaultMode: defaultMode,
 	}
 }
 
@@ -336,16 +330,8 @@ func (t *ReadFileTool) Name() string {
 	return "read_file"
 }
 
-func (t *ReadFileLinesTool) Name() string {
-	return "read_file"
-}
-
 func (t *ReadFileTool) Description() string {
-	return "读取文件内容。支持通过 `offset` 和 `length` 分页读取。"
-}
-
-func (t *ReadFileLinesTool) Description() string {
-	return "从文件系统读取 UTF-8 文本文件。输出始终包含行号，格式为 `LINE_NUMBER|LINE_CONTENT`（从 1 开始）。大文本文件可通过 `start_line` 和 `max_lines` 分段读取。"
+	return fmt.Sprintf("读取工作区文件。mode=lines：行号+内容（start_line/max_lines）；mode=bytes：原始字节（offset/length）。mode 缺省按分页参数推断，否则用默认值（%q）。", t.defaultMode)
 }
 
 func (t *ReadFileTool) Parameters() map[string]any {
@@ -356,47 +342,134 @@ func (t *ReadFileTool) Parameters() map[string]any {
 				"type":        "string",
 				"description": "要读取的文件路径。",
 			},
-			"offset": map[string]any{
-				"type":        "integer",
-				"description": "起始读取的字节偏移量。",
-				"default":     0,
-			},
-			"length": map[string]any{
-				"type":        "integer",
-				"description": "最多读取的字节数。",
-				"default":     t.maxSize,
-			},
-		},
-		"required": []string{"path"},
-	}
-}
-
-func (t *ReadFileLinesTool) Parameters() map[string]any {
-	return map[string]any{
-		"type": "object",
-		"properties": map[string]any{
-			"path": map[string]any{
+			"mode": map[string]any{
 				"type":        "string",
-				"description": "要读取的文件路径。",
+				"description": fmt.Sprintf("lines=带行号文本，bytes=原始字节；省略时按分页参数推断，否则用默认值（%q）。", t.defaultMode),
+				"enum":        []string{ReadFileModeLines, ReadFileModeBytes},
+				"default":     t.defaultMode,
 			},
 			"start_line": map[string]any{
 				"type":        "integer",
-				"description": "起始行号（从 1 开始，包含）。",
+				"description": "lines 起始行号（从 1 开始）。",
 				"default":     1,
 			},
 			"max_lines": map[string]any{
 				"type":        "integer",
-				"description": "最多读取的行数。",
+				"description": "lines 最多行数；省略读到末尾/字节预算。",
+			},
+			"offset": map[string]any{
+				"type":        "integer",
+				"description": "bytes 起始偏移。",
+				"default":     0,
+			},
+			"length": map[string]any{
+				"type":        "integer",
+				"description": "bytes 最多读取字节数。",
+				"default":     t.maxSize,
+			},
+			"limit": map[string]any{
+				"type":        "integer",
+				"description": "兼容别名：lines=max_lines，bytes=length。",
 			},
 		},
 		"required": []string{"path"},
 	}
 }
 
-func (t *ReadFileTool) Execute(ctx context.Context, args map[string]any) *ToolResult {
-	path, ok := args["path"].(string)
+// resolveMode 解析本次调用的模式：显式 mode 优先；未显式提供时按分页参数推断
+// （start_line/max_lines → lines，offset/length → bytes）；都没有才使用配置默认值。
+// 空字符串等同于未提供。
+func (t *ReadFileTool) resolveMode(args map[string]any) (string, error) {
+	raw, exists := args["mode"]
+	if !exists || raw == nil {
+		return t.inferMode(args)
+	}
+	value, ok := raw.(string)
 	if !ok {
+		return "", fmt.Errorf("mode 参数必须是字符串")
+	}
+	mode := strings.ToLower(strings.TrimSpace(value))
+	switch mode {
+	case "":
+		return t.inferMode(args)
+	case ReadFileModeLines, ReadFileModeBytes:
+		return mode, nil
+	default:
+		return "", fmt.Errorf("mode 参数必须是 %q 或 %q", ReadFileModeLines, ReadFileModeBytes)
+	}
+}
+
+func hasArg(args map[string]any, key string) bool {
+	value, ok := args[key]
+	return ok && value != nil
+}
+
+func (t *ReadFileTool) inferMode(args map[string]any) (string, error) {
+	hasLines := hasArg(args, "start_line") || hasArg(args, "max_lines")
+	hasBytes := hasArg(args, "offset") || hasArg(args, "length")
+	if hasLines && hasBytes {
+		return "", fmt.Errorf("不能同时使用 lines 分页参数 start_line/max_lines 与 bytes 分页参数 offset/length")
+	}
+	if hasLines {
+		return ReadFileModeLines, nil
+	}
+	if hasBytes {
+		return ReadFileModeBytes, nil
+	}
+	return t.defaultMode, nil
+}
+
+func (t *ReadFileTool) Execute(ctx context.Context, args map[string]any) *ToolResult {
+	mode, err := t.resolveMode(args)
+	if err != nil {
+		return ErrorResult(err.Error())
+	}
+	args = adaptReadFileLimitAlias(args, mode)
+	if mode == ReadFileModeLines {
+		return t.executeLines(ctx, args)
+	}
+	return t.executeBytes(ctx, args)
+}
+
+// adaptReadFileLimitAlias 把兼容参数 limit 映射到当前模式的正式分页字段。
+func adaptReadFileLimitAlias(args map[string]any, mode string) map[string]any {
+	limit, hasLimit := args["limit"]
+	if !hasLimit || limit == nil {
+		return args
+	}
+	out := cloneArgs(args)
+	delete(out, "limit")
+	if mode == ReadFileModeLines {
+		if _, ok := out["max_lines"]; !ok {
+			out["max_lines"] = limit
+		}
+		return out
+	}
+	if _, ok := out["length"]; !ok {
+		out["length"] = limit
+	}
+	return out
+}
+
+func cloneArgs(args map[string]any) map[string]any {
+	out := make(map[string]any, len(args)+1)
+	for key, value := range args {
+		out[key] = value
+	}
+	return out
+}
+
+func (t *ReadFileTool) executeBytes(ctx context.Context, args map[string]any) *ToolResult {
+	path, ok := args["path"].(string)
+	if !ok || strings.TrimSpace(path) == "" {
 		return ErrorResult("path 参数必填")
+	}
+
+	if _, exists := args["start_line"]; exists {
+		return ErrorResult("字节模式不支持 start_line，请使用 offset")
+	}
+	if _, exists := args["max_lines"]; exists {
+		return ErrorResult("字节模式不支持 max_lines，请使用 length")
 	}
 
 	// offset（可选，默认 0）
@@ -533,9 +606,9 @@ func (t *ReadFileTool) Execute(ctx context.Context, args map[string]any) *ToolRe
 	return NewToolResult(header + "\n\n" + string(data))
 }
 
-func (t *ReadFileLinesTool) Execute(ctx context.Context, args map[string]any) *ToolResult {
+func (t *ReadFileTool) executeLines(ctx context.Context, args map[string]any) *ToolResult {
 	path, ok := args["path"].(string)
-	if !ok {
+	if !ok || strings.TrimSpace(path) == "" {
 		return ErrorResult("path 参数必填")
 	}
 
@@ -674,19 +747,19 @@ func (t *ReadFileLinesTool) Execute(ctx context.Context, args map[string]any) *T
 	case byteBudgetTruncated:
 		if limit > 0 {
 			header += fmt.Sprintf(
-				"\n[已截断 - 达到字节预算。请再次调用 read_file 并设置 start_line=%d、max_lines=%d 从下一行继续。]",
+				"\n[已截断 - 达到字节预算。请再次调用 read_file（mode=\"lines\"）并设置 start_line=%d、max_lines=%d 从下一行继续。]",
 				startLine+linesRead,
 				limit,
 			)
 		} else {
 			header += fmt.Sprintf(
-				"\n[已截断 - 达到字节预算。请再次调用 read_file 并设置 start_line=%d 从下一行继续。]",
+				"\n[已截断 - 达到字节预算。请再次调用 read_file（mode=\"lines\"）并设置 start_line=%d 从下一行继续。]",
 				startLine+linesRead,
 			)
 		}
 	case !reachedEOF && limit > 0 && linesRead >= limit:
 		header += fmt.Sprintf(
-			"\n[部分内容 - 还有更多内容。请再次调用 read_file 并设置 start_line=%d、max_lines=%d 继续。]",
+			"\n[部分内容 - 还有更多内容。请再次调用 read_file（mode=\"lines\"）并设置 start_line=%d、max_lines=%d 继续。]",
 			startLine+linesRead,
 			limit,
 		)
@@ -861,7 +934,8 @@ func getInt64Arg(args map[string]any, key string, defaultVal int64) (int64, erro
 }
 
 type WriteFileTool struct {
-	fs fileSystem
+	fs        fileSystem
+	workspace string
 }
 
 func NewWriteFileTool(
@@ -873,7 +947,7 @@ func NewWriteFileTool(
 	if len(allowPaths) > 0 {
 		patterns = allowPaths[0]
 	}
-	return &WriteFileTool{fs: buildFs(workspace, restrict, patterns)}
+	return &WriteFileTool{fs: buildFs(workspace, restrict, patterns), workspace: workspace}
 }
 
 func (t *WriteFileTool) Name() string {
@@ -919,6 +993,26 @@ func (t *WriteFileTool) Execute(ctx context.Context, args map[string]any) *ToolR
 
 	overwrite, _ := args["overwrite"].(bool)
 
+	// memory 路径统一走写入护栏：密钥/体积拒绝、.bak 备份、原子写、逃逸拒绝。
+	// 非 memory 路径保持原有行为完全不变。
+	memoryPath, isMemory, guardErr := resolveMemoryGuardPath(t.workspace, path)
+	if guardErr != nil {
+		return ErrorResult(guardErr.Error())
+	}
+	if isMemory {
+		if !overwrite {
+			if _, err := t.fs.Open(memoryPath); err == nil {
+				return ErrorResult(
+					fmt.Sprintf("文件 %s 已存在。如需覆盖请设置 overwrite=true。", path),
+				)
+			}
+		}
+		if err := writeMemoryGuarded(t.workspace, memoryPath, content); err != nil {
+			return ErrorResult(err.Error())
+		}
+		return SilentResult(fmt.Sprintf("文件已写入：%s", path))
+	}
+
 	if !overwrite {
 		if _, err := t.fs.Open(path); err == nil {
 			return ErrorResult(
@@ -934,69 +1028,13 @@ func (t *WriteFileTool) Execute(ctx context.Context, args map[string]any) *ToolR
 	return SilentResult(fmt.Sprintf("文件已写入：%s", path))
 }
 
-type ListDirTool struct {
-	fs fileSystem
-}
-
-func NewListDirTool(workspace string, restrict bool, allowPaths ...[]*regexp.Regexp) *ListDirTool {
-	var patterns []*regexp.Regexp
-	if len(allowPaths) > 0 {
-		patterns = allowPaths[0]
-	}
-	return &ListDirTool{fs: buildFs(workspace, restrict, patterns)}
-}
-
-func (t *ListDirTool) Name() string {
-	return "list_dir"
-}
-
-func (t *ListDirTool) Description() string {
-	return "列出路径下的文件和目录"
-}
-
-func (t *ListDirTool) Parameters() map[string]any {
-	return map[string]any{
-		"type": "object",
-		"properties": map[string]any{
-			"path": map[string]any{
-				"type":        "string",
-				"description": "要列出的路径",
-			},
-		},
-		"required": []string{"path"},
-	}
-}
-
-func (t *ListDirTool) Execute(ctx context.Context, args map[string]any) *ToolResult {
-	path, ok := args["path"].(string)
-	if !ok {
-		path = "."
-	}
-
-	entries, err := t.fs.ReadDir(path)
-	if err != nil {
-		return ErrorResult(fmt.Sprintf("读取目录失败：%v", err))
-	}
-	return formatDirEntries(entries)
-}
-
-func formatDirEntries(entries []os.DirEntry) *ToolResult {
-	var result strings.Builder
-	for _, entry := range entries {
-		if entry.IsDir() {
-			result.WriteString("目录：" + entry.Name() + "\n")
-		} else {
-			result.WriteString("文件：" + entry.Name() + "\n")
-		}
-	}
-	return NewToolResult(result.String())
-}
-
 // fileSystem 抽象了文件的读取、写入和列举，使不受限（宿主文件系统）和
 // 沙箱（os.Root）实现可以共用同一套多态接口。
 type fileSystem interface {
 	ReadFile(path string) ([]byte, error)
 	WriteFile(path string, data []byte) error
+	// RemoveFile 删除文件；新增它是为了 edit_file{mode:"patch"} 的多文件原子应用。
+	RemoveFile(path string) error
 	ReadDir(path string) ([]os.DirEntry, error)
 	Open(path string) (fs.File, error)
 }
@@ -1026,6 +1064,19 @@ func (h *hostFs) WriteFile(path string, data []byte) error {
 	// 使用统一的原子写入工具并显式 sync，以保证闪存存储的可靠性。
 	// 使用 0o600（仅属主可读写）作为安全的默认权限。
 	return fileutil.WriteFileAtomic(path, data, 0o600)
+}
+
+func (h *hostFs) RemoveFile(path string) error {
+	if err := os.Remove(path); err != nil {
+		if os.IsNotExist(err) {
+			return fmt.Errorf("删除文件失败：文件不存在：%w", err)
+		}
+		if os.IsPermission(err) {
+			return fmt.Errorf("删除文件失败：拒绝访问：%w", err)
+		}
+		return fmt.Errorf("删除文件失败：%w", err)
+	}
+	return nil
 }
 
 func (h *hostFs) Open(path string) (fs.File, error) {
@@ -1088,6 +1139,21 @@ func (r *sandboxFs) ReadFile(path string) ([]byte, error) {
 		return nil
 	})
 	return content, err
+}
+
+func (r *sandboxFs) RemoveFile(path string) error {
+	return r.execute(path, func(root *os.Root, relPath string) error {
+		if err := root.Remove(relPath); err != nil {
+			if os.IsNotExist(err) {
+				return fmt.Errorf("删除文件失败：文件不存在：%w", err)
+			}
+			if os.IsPermission(err) || strings.Contains(err.Error(), "escapes from parent") {
+				return fmt.Errorf("删除文件失败：拒绝访问：%w", err)
+			}
+			return fmt.Errorf("删除文件失败：%w", err)
+		}
+		return nil
+	})
 }
 
 func (r *sandboxFs) WriteFile(path string, data []byte) error {
@@ -1200,6 +1266,13 @@ func (w *whitelistFs) WriteFile(path string, data []byte) error {
 		return w.host.WriteFile(path, data)
 	}
 	return w.sandbox.WriteFile(path, data)
+}
+
+func (w *whitelistFs) RemoveFile(path string) error {
+	if w.matches(path) {
+		return w.host.RemoveFile(path)
+	}
+	return w.sandbox.RemoveFile(path)
 }
 
 func (w *whitelistFs) ReadDir(path string) ([]os.DirEntry, error) {

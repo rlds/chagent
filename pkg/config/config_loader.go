@@ -18,8 +18,9 @@ func loadConfig(data []byte) (*Config, error) {
 	if err := decodeJSONWithDiagnostics(data, cfg, "config.json"); err != nil {
 		return nil, err
 	}
-	// 兼容外部界面输出的按工具名扁平开关（tools.glob、tools.job_run 等）。
+	// 兼容外部界面输出的按工具名扁平开关（tools.glob、tools.task_get 等）。
 	cfg.Tools.ApplyFlatToolAliases()
+	// 已删除/合并工具的历史配置键：安全忽略，但输出 WARN 指引迁移。
 	return cfg, nil
 }
 

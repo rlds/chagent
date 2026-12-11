@@ -210,7 +210,7 @@ func builtinPromptSources() []PromptSourceDescriptor {
 		{
 			ID:              PromptSourcePathToolPolicy,
 			Owner:           "agent",
-			Description:     "Path, tool-use and verification policy (DSH-derived), always emitted",
+			Description:     "Path, tool-use and verification policy, always emitted",
 			Allowed:         []PromptPlacement{{Layer: PromptLayerKernel, Slot: PromptSlotPolicy}},
 			StableByDefault: true,
 		},

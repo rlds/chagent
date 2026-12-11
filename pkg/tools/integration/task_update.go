@@ -25,7 +25,7 @@ func (t *TaskUpdateTool) Name() string { return "task_update" }
 
 // Description 实现 Tool（提示词 P-13，中文）。
 func (t *TaskUpdateTool) Description() string {
-	return "更新当前会话的任务状态。使用 start 从明确的人类或调度器请求创建任务；使用 pause/resume/complete/block 改变阶段。恢复 blocked 任务需要直接的人类请求。没有具体证据不要标记完成。同一个条件未连续持续至少 3 轮前不要标记阻塞。"
+	return "更新会话任务状态。start（需人类/调度器请求）创建任务；pause/resume/complete/block/defer 改变阶段；complete 需证据；同一条件连续 ≥3 轮才可 block；恢复 blocked 需人类请求。提供 todos 时替换任务清单（省略 action）：多步任务用，未完成保持 in_progress（并行才允许多个），完成即 completed；无任务状态先 start。"
 }
 
 // Parameters 实现 Tool（提示词 P-13）。
@@ -35,37 +35,53 @@ func (t *TaskUpdateTool) Parameters() map[string]any {
 		"properties": map[string]any{
 			"action": map[string]any{
 				"type": "string",
-				"description": "start、pause、resume、complete 或 block。" +
+				"description": "start、pause、resume、complete、block 或 defer。" +
 					"start 需要直接的人类或调度器请求；complete 需要证据；" +
-					"block 需要同一个具体条件连续至少 3 轮。",
-				"enum": []string{"start", "pause", "resume", "complete", "block"},
+					"block 需要同一个具体条件连续至少 3 轮；" +
+					"defer 用于等待外部事件后再继续自主执行；" +
+					"只更新任务清单时省略 action 并提供 todos。",
+				"enum": []string{"start", "pause", "resume", "complete", "block", "defer"},
 			},
 			"objective": map[string]any{
 				"type":        "string",
-				"description": "目标；start 时必填，resume 时可选用于更新目标。",
+				"description": "目标；start 必填，resume 可选更新。",
 			},
 			"max_rounds": map[string]any{
 				"type":        "integer",
-				"description": "可选的轮次上限（1–200），用于 start/resume。",
+				"description": "轮次上限（1–200），用于 start/resume。",
+			},
+			"delay_seconds": map[string]any{
+				"type":        "integer",
+				"description": "defer 必填：下一次自主轮次前等待秒数。",
 			},
 			"blocked_reason": map[string]any{
 				"type":        "string",
-				"description": "block 时必填：连续多轮持续存在的具体条件。",
+				"description": "block 必填：连续多轮存在的具体条件。",
 			},
 			"evidence": map[string]any{
 				"type":        "array",
-				"description": "complete 的具体证据：文件路径、测试输出、命令结果或用户确认。",
+				"description": "complete 证据：文件路径、测试输出、命令结果或用户确认。",
 				"items": map[string]any{
 					"type": "string",
 				},
 			},
+			"todos": todosParameter(),
 		},
-		"required": []string{"action"},
+		// action 与 todos 二选一：只更新任务清单时省略 action，
+		// 其余情况仍需 action。执行时校验两者至少出现一个。
+		"required": []string{},
 	}
 }
 
 // Execute 实现 Tool。
 func (t *TaskUpdateTool) Execute(ctx context.Context, args map[string]any) *ToolResult {
+	if hasTodoArg(args) {
+		if hasTaskActionArg(args) {
+			return ErrorResult("错误：`todos` 不能与 `action` 同时使用；更新任务清单时请省略 action")
+		}
+		return t.applyTodos(ctx, t.Name(), args)
+	}
+
 	sessionKey, store, errResult := t.resolve(ctx, t.Name())
 	if errResult != nil {
 		return errResult
@@ -89,13 +105,36 @@ func (t *TaskUpdateTool) Execute(ctx context.Context, args map[string]any) *Tool
 		return t.complete(store, sessionKey, state, found, args, now)
 	case "block":
 		return t.block(store, sessionKey, state, found, args, now)
+	case "defer":
+		return t.deferUpdate(store, sessionKey, state, found, args, now)
 	case "":
-		return ErrorResult("错误：无效参数：`action` 不能为空")
+		return ErrorResult("错误：无效参数：`action` 不能为空；或提供 `todos` 更新任务清单")
 	default:
 		return ErrorResult(fmt.Sprintf(
-			"错误：无效 action：%q；必须是 start、pause、resume、complete 或 block", action,
+			"错误：无效 action：%q；必须是 start、pause、resume、complete、block 或 defer", action,
 		))
 	}
+}
+
+// hasTodoArg 报告本次调用是否提供了 todos 键。显式 null 也算提供，
+// 由 getTodoArgs 给出“不能为空”的诊断。
+func hasTodoArg(args map[string]any) bool {
+	_, exists := args["todos"]
+	return exists
+}
+
+// hasTaskActionArg 报告本次调用是否提供了非空 action 参数。
+// 非字符串的 action 也算已提供，由调用方给出冲突或参数错误。
+func hasTaskActionArg(args map[string]any) bool {
+	raw, exists := args["action"]
+	if !exists || raw == nil {
+		return false
+	}
+	action, ok := raw.(string)
+	if !ok {
+		return true
+	}
+	return action != ""
 }
 
 func (t *TaskUpdateTool) start(
@@ -308,6 +347,45 @@ func (t *TaskUpdateTool) block(
 	}
 	return NewToolResult(fmt.Sprintf(
 		"任务已标记为阻塞：%s：%s。", reason.Code, reason.Message,
+	))
+}
+
+// deferUpdate 为下一次自主轮次设置最早开始时间。
+// 它不记为进展、不推进轮次；等待期间用户消息或 /stop 仍可抢占。
+func (t *TaskUpdateTool) deferUpdate(
+	store taskstate.Store,
+	sessionKey string,
+	state taskstate.State,
+	found bool,
+	args map[string]any,
+	now time.Time,
+) *ToolResult {
+	if !found {
+		return noTaskStateError(t.Name())
+	}
+	if state.Phase != taskstate.PhaseActive {
+		return ErrorResult(fmt.Sprintf(
+			"错误：只有 active 任务可以 defer，当前阶段为 %s", state.Phase,
+		))
+	}
+	delay, provided, err := getIntArg(args, "delay_seconds")
+	if err != nil {
+		return ErrorResult("错误：无效参数：" + err.Error())
+	}
+	if !provided || delay <= 0 {
+		return ErrorResult("错误：task_update defer 需要 delay_seconds（正整数秒）")
+	}
+	maxDelay := t.opts.deferMaxSeconds()
+	if delay > maxDelay {
+		delay = maxDelay
+	}
+	state.SetNextWakeup(now.Add(time.Duration(delay) * time.Second))
+	if persistResult := persistState(store, sessionKey, state); persistResult != nil {
+		return persistResult
+	}
+	return NewToolResult(fmt.Sprintf(
+		"已设置 defer：下一次自主轮次将在约 %d 秒后开始（上限 %d 秒）；等待期间新的用户消息或 /stop 可提前打断。",
+		delay, maxDelay,
 	))
 }
 

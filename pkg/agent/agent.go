@@ -61,8 +61,30 @@ type AgentLoop struct {
 	executionReports *executionReportSink
 	mu               sync.RWMutex
 
-	// workerSem 限制并发处理轮次的 worker 数量。
-	workerSem chan struct{}
+	// turnSlots 限制并发处理轮次的 worker 数量，并支持配置重载动态调整。
+	turnSlots *turnSlots
+	// activeTurns 是"真正同时执行 LLM 的回合数"预算（内部常量
+	// OptimalActiveTurns）。它与 turnSlots 取 min 生效：turnSlots 决定入口
+	// 排队并行度，activeTurns 防止外部把并行度放大到不可控的活跃 LLM 数量。
+	activeTurns *turnSlots
+
+	// notifyMu/notifyQueue 保护并持有 T-FLOW-01 的有界 system 通知队列。
+	// 通知由独立的后台 worker 消费，Run 主循环只做入队/分发，绝不等待回合执行。
+	notifyMu    sync.Mutex
+	notifyQueue *notificationQueue
+
+	// T-FLOW-02：每 workspace 一个的非阻断维护调度器（懒启动）。
+	// hot path 只置脏（原子指针读取 + scheduler 内存标记），维护在空闲后的
+	// 独立 goroutine 中执行；workspace 为空时不创建。
+	maintenance       atomic.Pointer[MaintenanceScheduler]
+	memoryCapture     atomic.Pointer[MemoryCapture]
+	maintenanceOnce   sync.Once
+	maintenanceClosed atomic.Bool
+
+	// questionMu/questions 保护 T-INTERACT-01 的交互提问 pending。
+	// 只有显式启用 ask_user_question 并实际提问时才懒创建，默认关闭时零开销。
+	questionMu sync.Mutex
+	questions  *questionBroker
 
 	// activeTurnStates 跟踪每个会话的活动轮次，防止重复。
 	activeTurnStates sync.Map
@@ -86,6 +108,13 @@ type AgentLoop struct {
 	reloadFunc func() error
 
 	providerFactory func(*config.ModelConfig) (providers.LLMProvider, string, error)
+
+	// reloadMu 串行化 ReloadProviderAndConfig：热重载会替换 cfg/registry、
+	// 重建 MCP/Hook 运行时并延迟回收旧 registry，两次重载交错会破坏这些
+	// 步骤的先后关系（例如把 MCP 工具注册进已退役的 registry）。网关的
+	// reloading CAS 已做单飞，这里再在 AgentLoop 层兜底，使直接调用
+	// （测试/嵌入式用法）同样安全。
+	reloadMu sync.Mutex
 }
 
 // processOptions 配置消息的处理方式
@@ -146,11 +175,15 @@ const (
 	metadataKeyParentPeerID    = "parent_peer_id"
 )
 
-// registerSharedTools 注册在所有 agent 之间共享的工具（web、message、spawn）。
+// registerSharedTools 注册在所有 agent 之间共享的工具（web、send_file、spawn）。
 
 func (al *AgentLoop) Run(ctx context.Context) error {
 	al.running.Store(true)
 	defer al.running.Store(false)
+
+	// T-FLOW-02：按当前 workspace 初始化非阻断维护调度器（不启动 goroutine；
+	// 首次置脏时懒启动）。workspace 为空时为空操作。
+	al.ensureMemoryMaintenance()
 
 	// Hooks 与 MCP 是可选子系统。它们的初始化失败必须让循环降级
 	// （记录日志并继续），而不是提前返回：提前返回会让 gateway 保持健康，
@@ -169,6 +202,11 @@ func (al *AgentLoop) Run(ctx context.Context) error {
 	// 默认禁用（autonomy.resume_on_start=false）。
 	al.resumeAutonomyTasksOnStart(ctx)
 
+	// T-FLOW-01：system/异步通知交给有界队列 + 独立后台 worker。
+	// 主循环只负责入队/分发，绝不等待回合执行；用户入站始终优先。
+	al.startNotificationWorker(ctx)
+	defer al.shutdownNotificationWorker()
+
 	idleTicker := time.NewTicker(100 * time.Millisecond)
 	defer idleTicker.Stop()
 
@@ -185,12 +223,25 @@ func (al *AgentLoop) Run(ctx context.Context) error {
 				return nil
 			}
 
+			// T-INTERACT-01：在会话占位/路由之前按入站消息的 channel+chatID
+			// 检查是否有等待回答的提问。命中则把消息内容作为答案交付给工具，
+			// 不新起回合、不重复写历史；/stop 优先取消等待并交回既有
+			// HardAbort 路径处理。
+			if al.handlePendingQuestionInbound(msg) {
+				continue
+			}
+
 			// 解析此消息的会话键
 			sessionKey, agentID, ok := al.resolveSteeringTarget(msg)
 			if !ok {
-				// 不可路由的消息（例如 system）——立即处理。
-				// 注意：system 消息在主 goroutine 中处理，因此会阻塞接收循环，
-				// 但能保证会话串行化。
+				// 不可路由的消息。system（异步工具回调、后台完成、维护结果等）
+				// 进入有界通知队列，由独立 worker 按会话串行处理；主循环只入队，
+				// 因此慢 system 回合不会再阻塞用户入站。
+				if msg.Channel == "system" {
+					al.enqueueSystemNotification(msg)
+					continue
+				}
+				// 其他不可路由消息保持原有的快速同步语义（通常为路由失败立即返回）。
 				al.processMessageSync(ctx, msg)
 				continue
 			}
@@ -232,16 +283,24 @@ func (al *AgentLoop) Run(ctx context.Context) error {
 			// 该 goroutine 会在信号量上阻塞。
 			go func(m bus.InboundMessage, ph *turnState) {
 				var releaseSession bool
-				// 获取信号量槽位（容量满时阻塞）
-				select {
-				case al.workerSem <- struct{}{}:
-					// 拿到槽位，启动 worker
-				case <-ctx.Done():
+				// 先获取入口并行槽位（会话并行度），再获取活跃 LLM 预算。
+				// 全进程统一按"turnSlots → activeTurns"顺序加锁、按相反顺序释放，
+				// 因此不会与其它 worker 形成循环等待（无死锁）。
+				releaseSlot, acquired := al.turnSlots.acquire(ctx)
+				if !acquired {
 					// 等待槽位期间上下文被取消——清理
 					// 占位符，以防止会话级死锁。
 					al.releaseSessionTurnState(sessionKey, nil)
 					return
 				}
+				defer releaseSlot() // 释放入口槽位（LIFO：活跃预算先释放）
+
+				releaseActive, activeAcquired := al.activeTurns.acquire(ctx)
+				if !activeAcquired {
+					al.releaseSessionTurnState(sessionKey, nil)
+					return
+				}
+				defer releaseActive()
 
 				// 兜底清理：如果占位符从未被真正的 turnState 替换
 				// （例如在 runTurn 之前出错），就在此删除它。当 runTurn 正常完成时，
@@ -279,8 +338,6 @@ func (al *AgentLoop) Run(ctx context.Context) error {
 							})
 					}
 				}()
-				defer func() { <-al.workerSem }() // 释放槽位
-
 				if al.channelManager != nil {
 					defer al.channelManager.InvokeTypingStop(m.Channel, m.ChatID)
 				}
@@ -336,12 +393,29 @@ func (al *AgentLoop) Run(ctx context.Context) error {
 
 func (al *AgentLoop) Stop() {
 	al.running.Store(false)
+	// 关闭/停止时停止通知 worker 并清空队列；不等待慢回合（Run 的 defer 负责回收）。
+	al.stopNotificationWorker()
+	// T-FLOW-02：取消并等待维护 goroutine 退出；不阻塞（受 job deadline 约束）。
+	al.stopMemoryMaintenance()
+
+	// 取消所有等待中的交互提问：/stop 或关闭必须让 ask_user_question 立即返回 canceled。
+	al.cancelAllPendingQuestions()
 	// 排队的自主轮次不得在关闭/停止请求后存活。
 	al.cancelAllAutonomyRounds(AutonomyRoundReasonUserStop)
 }
 
 // Close 释放 agent 会话存储持有的资源。应在 Stop 之后调用。
 func (al *AgentLoop) Close() {
+	// T-FLOW-02：先停止维护调度器，避免其在工具注册表/MCP 关闭后仍执行作业。
+	al.stopMemoryMaintenance()
+
+	// 先停掉通知 worker，避免其在 runtime event bus / 工具注册表关闭后仍执行回合。
+	al.shutdownNotificationWorker()
+	// 关闭 broker：唤醒所有等待中的提问（canceled），并拒绝新的 pending。
+	if broker := al.currentQuestionBroker(); broker != nil {
+		broker.close()
+	}
+
 	mcpManager := al.mcp.takeManager()
 
 	if mcpManager != nil {
@@ -385,6 +459,21 @@ type turnEventScope struct {
 // ReloadProviderAndConfig 在正确同步下原子地替换 provider 与 config。
 // 它使用 context 允许调用方控制超时。
 // 如果重载失败或上下文被取消，则返回错误。
+//
+// 关闭/回收顺序（T-CONC-03）：
+//  1. 先在 al.mu 写锁下原子替换 cfg/registry/fallback：新回合从此刻起使用
+//     新 registry，在途回合继续持有调用开始时的旧 *AgentInstance。
+//  2. 按新 workspace 重建（必要时停止旧）维护调度器，避免旧调度器在
+//     工具/记忆资源回收后仍执行作业。
+//  3. 停用旧 MCP 运行时并关闭旧 MCP manager，再用新配置初始化 MCP；旧
+//     registry 中的 MCP 工具因此在关闭后只会返回 “manager is closed” 错误，
+//     不会 panic（MCP Manager 的 CallTool 对已关闭状态有保护）。
+//  4. 等待在途 LLM 请求排空后再关闭旧 provider（有宽限期，见
+//     closeReloadedProvider）。
+//  5. 最后 retire 旧 registry：它不再被新回合使用，但可能仍被在途回合引用；
+//     retire 只标记退役，等最后一个在途回合释放租约后才真正 Close（释放
+//     会话存储等资源）。因此旧 registry 的 tools/agent 对象在回合期间保持
+//     可用，且每次 reload 不会泄漏上一代 registry。
 func (al *AgentLoop) ReloadProviderAndConfig(
 	ctx context.Context,
 	provider providers.LLMProvider,
@@ -397,6 +486,12 @@ func (al *AgentLoop) ReloadProviderAndConfig(
 	if cfg == nil {
 		return fmt.Errorf("config cannot be nil")
 	}
+
+	// 串行化重载：两条并发重载会互相替换 registry/MCP/Hook 运行时，
+	// 使后完成的一条把工具注册进已退役的 registry。网关已有 reloading CAS，
+	// 这里在 AgentLoop 层兜底（直接 API 调用同样安全）。
+	al.reloadMu.Lock()
+	defer al.reloadMu.Unlock()
 
 	var registry *AgentRegistry
 	func() {
@@ -446,9 +541,13 @@ func (al *AgentLoop) ReloadProviderAndConfig(
 
 	al.mu.Unlock()
 
-	// 终止上一 agent 代际拥有的后台任务；
-	// 新一代以空的任务 registry 启动。
-	oldRegistry.CloseBackgroundJobs()
+	// 配置重载可能改变并发轮次上限；动态替换槽位容量（在途轮次继续完成）。
+	// 规则与启动一致：只放宽不收紧（显式 1 除外）。
+	al.turnSlots.SetLimit(effectiveParallelTurns(cfg.Agents.Defaults.MaxParallelTurns))
+
+	// T-FLOW-02：配置重载可能切换 workspace；按新 registry 重建维护调度器
+	// （旧调度器停止并等待退出）。未启动的调度器没有 goroutine，重建成本为 0。
+	al.refreshMemoryMaintenance()
 
 	al.refreshRuntimeEventLogger(cfg)
 
@@ -477,6 +576,10 @@ func (al *AgentLoop) ReloadProviderAndConfig(
 			al.closeReloadedProvider(ctx, stateful)
 		}
 	}
+
+	// 旧 registry 延迟回收：在途回合仍持有旧 agent 及其会话/工具；等它们
+	// 释放租约后再关闭，避免在回合写入会话存储期间关闭资源。
+	oldRegistry.retire()
 
 	logger.InfoCF("agent", "Provider and config reloaded successfully",
 		map[string]any{
@@ -514,6 +617,14 @@ func (al *AgentLoop) runAgentLoop(
 	agent *AgentInstance,
 	opts processOptions,
 ) (string, string, *providers.UsageInfo, error) {
+	// T-CONC-03：整个回合（LLM 调用 + 工具批 + 收尾）持有该 agent 所属
+	// registry 的租约。热重载替换 registry 后，旧 registry 只退役不立即关闭，
+	// 等最后一个在途回合释放租约再回收，从而避免回合中途会话/工具资源被关闭。
+	if agent != nil && agent.registry != nil {
+		agent.registry.acquireTurnLease()
+		defer agent.registry.releaseTurnLease()
+	}
+
 	opts = normalizeProcessOptions(opts)
 	var err error
 	opts, err = resolveTurnProfileOptions(al.GetConfig(), opts)

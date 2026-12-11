@@ -10,8 +10,8 @@ import (
 	"github.com/rlds/chagent/pkg/taskstate"
 )
 
-// TaskToolOptions 配置任务控制工具（task_get、task_update、
-// todo_write）。
+// TaskToolOptions 配置任务控制工具（task_get、task_update）。
+// task_update{todos} 与 task_get 共享同一套存储与待办校验选项。
 //
 // 零值只提供工具默认值；存储必须通过 Store 或 Sessions 提供
 // （后者是 agent 的 SessionStore，执行时会被断言为
@@ -34,9 +34,12 @@ type TaskToolOptions struct {
 	// DefaultMaxRounds 用于 task_update start 时省略 max_rounds
 	// 的情况。默认为 taskstate.DefaultMaxRounds。
 	DefaultMaxRounds int
-	// AllowParallelInProgress 允许 todo_write 中存在多个
-	// in_progress 待办。Chess 默认为 false。
+	// AllowParallelInProgress 允许 task_update{todos} 中
+	// 存在多个 in_progress 待办。Chess 默认为 false。
 	AllowParallelInProgress bool
+	// DeferMaxSeconds 是 task_update defer 允许的最大等待秒数。
+	// 非正值使用默认 21600（6 小时）。
+	DeferMaxSeconds int
 }
 
 func (o TaskToolOptions) authority() Authority {
@@ -65,6 +68,13 @@ func (o TaskToolOptions) defaultMaxRounds() int {
 		return o.DefaultMaxRounds
 	}
 	return taskstate.DefaultMaxRounds
+}
+
+func (o TaskToolOptions) deferMaxSeconds() int {
+	if o.DeferMaxSeconds > 0 {
+		return o.DeferMaxSeconds
+	}
+	return 21600
 }
 
 // resolveStore 返回任务状态存储；配置的存储不支持任务状态时返回 nil。
@@ -179,7 +189,7 @@ func getStringSliceArg(args map[string]any, key string) ([]string, bool, error) 
 	return values, true, nil
 }
 
-// getTodoArgs 解析并校验 todo_write 的 `todos` 参数。
+// getTodoArgs 解析并校验 task_update{todos} 的 `todos` 参数。
 func getTodoArgs(args map[string]any, allowParallelInProgress bool) ([]taskstate.Todo, error) {
 	raw, exists := args["todos"]
 	if !exists || raw == nil {

@@ -48,6 +48,10 @@ type CompactRequest struct {
 	SessionKey string                // 会话标识
 	Reason     ContextCompressReason // proactive_budget | llm_retry | summarize
 	Budget     int                   // 上下文窗口预算（用于重试时的激进压缩）
+	// OverheadTokens 是工具定义等不随历史变化、但每次请求都会占用的固定 token 开销。
+	// 预算判断必须把它计入，否则“消息本身没超、但完整请求已超”时强压会误判为
+	// 仍在窗口内而跳过必要压缩。零值保持旧行为（只按消息估算）。
+	OverheadTokens int
 }
 
 // IngestRequest 是 Ingest 的输入。

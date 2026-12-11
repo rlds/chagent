@@ -298,7 +298,6 @@ func TestNewAgentInstance_AllowsMediaTempDirForReadListAndExec(t *testing.T) {
 		},
 		Tools: config.ToolsConfig{
 			ReadFile: config.ReadFileToolConfig{Enabled: true},
-			ListDir:  config.ToolConfig{Enabled: true},
 			Exec: config.ExecConfig{
 				ToolConfig:         config.ToolConfig{Enabled: true},
 				EnableDenyPatterns: true,
@@ -320,16 +319,17 @@ func TestNewAgentInstance_AllowsMediaTempDirForReadListAndExec(t *testing.T) {
 		t.Fatalf("read_file output missing media content: %s", readResult.ForLLM)
 	}
 
-	listTool, ok := agent.Tools.Get("list_dir")
+	// 目录列举由 glob 吸收（等价旧 list_dir）：path 为目录且未指定 pattern。
+	globTool, ok := agent.Tools.Get("glob")
 	if !ok {
-		t.Fatal("list_dir tool not registered")
+		t.Fatal("glob tool not registered")
 	}
-	listResult := listTool.Execute(context.Background(), map[string]any{"path": mediaDir})
+	listResult := globTool.Execute(context.Background(), map[string]any{"path": mediaDir})
 	if listResult.IsError {
-		t.Fatalf("list_dir should allow media temp dir, got: %s", listResult.ForLLM)
+		t.Fatalf("glob directory listing should allow media temp dir, got: %s", listResult.ForLLM)
 	}
-	if !strings.Contains(listResult.ForLLM, filepath.Base(mediaPath)) {
-		t.Fatalf("list_dir output missing media file: %s", listResult.ForLLM)
+	if !strings.Contains(listResult.ForLLM, "文件："+filepath.Base(mediaPath)) {
+		t.Fatalf("glob directory listing output missing media file: %s", listResult.ForLLM)
 	}
 
 	execTool, ok := agent.Tools.Get("exec")
@@ -542,8 +542,12 @@ func TestNewAgentInstance_CandidateProvidersPopulatedForCrossProviderFallbacks(t
 	}
 }
 
-func TestNewAgentInstance_ReadFileModeSelectsSchema(t *testing.T) {
+func TestNewAgentInstance_ReadFileToolUsesConfigDefaultMode(t *testing.T) {
 	workspace := t.TempDir()
+	testFile := filepath.Join(workspace, "mode.txt")
+	if err := os.WriteFile(testFile, []byte("line 1\nline 2\n"), 0o644); err != nil {
+		t.Fatalf("write test file: %v", err)
+	}
 
 	cfg := &config.Config{
 		Agents: config.AgentsConfig{
@@ -569,17 +573,36 @@ func TestNewAgentInstance_ReadFileModeSelectsSchema(t *testing.T) {
 
 	params := readTool.Parameters()
 	props, _ := params["properties"].(map[string]any)
-	if _, ok := props["start_line"]; !ok {
-		t.Fatalf("expected line-mode schema to expose start_line, got %#v", props)
+	// 单一 read_file 工具在任意配置下都暴露 mode 与两套分页参数。
+	for _, key := range []string{"mode", "start_line", "max_lines", "offset", "length"} {
+		if _, ok := props[key]; !ok {
+			t.Fatalf("single read_file schema missing %q, got %#v", key, props)
+		}
 	}
-	if _, ok := props["max_lines"]; !ok {
-		t.Fatalf("expected line-mode schema to expose max_lines, got %#v", props)
+	modeSchema, _ := props["mode"].(map[string]any)
+	if got, _ := modeSchema["default"].(string); got != config.ReadFileModeLines {
+		t.Fatalf("mode default = %q, want config default %q", got, config.ReadFileModeLines)
 	}
-	if _, ok := props["offset"]; ok {
-		t.Fatalf("did not expect line-mode schema to expose offset, got %#v", props)
+
+	// 未传 mode 时使用配置默认值（lines）。
+	result := readTool.Execute(context.Background(), map[string]any{"path": testFile})
+	if result.IsError {
+		t.Fatalf("read_file with config default mode failed: %s", result.ForLLM)
 	}
-	if _, ok := props["length"]; ok {
-		t.Fatalf("did not expect line-mode schema to expose length, got %#v", props)
+	if !strings.Contains(result.ForLLM, "1|line 1\n2|line 2\n") {
+		t.Fatalf("expected config default lines mode, got: %s", result.ForLLM)
+	}
+
+	// 显式 mode=bytes 覆盖配置默认值。
+	result = readTool.Execute(context.Background(), map[string]any{
+		"path": testFile,
+		"mode": "bytes",
+	})
+	if result.IsError {
+		t.Fatalf("read_file with explicit bytes mode failed: %s", result.ForLLM)
+	}
+	if !strings.Contains(result.ForLLM, "字节 0-") {
+		t.Fatalf("expected explicit bytes mode to override config default, got: %s", result.ForLLM)
 	}
 }
 
@@ -758,7 +781,7 @@ mcpServers: []
 		t.Fatal("expected empty mcpServers allowlist to deny all servers")
 	}
 	messages := agent.ContextBuilder.BuildMessagesFromPrompt(PromptBuildRequest{CurrentMessage: "hello"})
-	if prompt := messages[0].Content; strings.Contains(prompt, tools.BM25SearchToolName) {
+	if prompt := messages[0].Content; strings.Contains(prompt, tools.ToolSearchToolName) {
 		t.Fatalf("expected no tool discovery prompt when no MCP servers are selected, got %q", prompt)
 	}
 }
@@ -801,7 +824,7 @@ mcpServers: [github]
 	}, &cfg.Agents.Defaults, cfg, &mockProvider{})
 
 	messages := agent.ContextBuilder.BuildMessagesFromPrompt(PromptBuildRequest{CurrentMessage: "hello"})
-	if prompt := messages[0].Content; !strings.Contains(prompt, tools.BM25SearchToolName) {
+	if prompt := messages[0].Content; !strings.Contains(prompt, tools.ToolSearchToolName) {
 		t.Fatalf("expected tool discovery prompt when a discoverable MCP server is selected, got %q", prompt)
 	}
 }
@@ -877,7 +900,6 @@ func TestNewAgentInstance_ExplicitEmptyToolsFieldBlocksAllTools(t *testing.T) {
 				},
 				Tools: config.ToolsConfig{
 					ReadFile: config.ReadFileToolConfig{Enabled: true},
-					ListDir:  config.ToolConfig{Enabled: true},
 				},
 			}
 
@@ -891,9 +913,6 @@ func TestNewAgentInstance_ExplicitEmptyToolsFieldBlocksAllTools(t *testing.T) {
 			}
 			if _, ok := agent.Tools.Get("read_file"); ok {
 				t.Fatal("expected read_file to be blocked by explicit empty tools field")
-			}
-			if _, ok := agent.Tools.Get("list_dir"); ok {
-				t.Fatal("expected list_dir to be blocked by explicit empty tools field")
 			}
 		})
 	}

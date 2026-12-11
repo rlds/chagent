@@ -35,7 +35,24 @@ var (
 
 // getSubTurnConfig 返回应用默认值后的有效 SubTurn 配置。
 func (al *AgentLoop) getSubTurnConfig() subTurnRuntimeConfig {
-	cfg := al.cfg.Agents.Defaults.SubTurn
+	if al == nil {
+		return subTurnRuntimeConfig{
+			maxDepth:           defaultMaxSubTurnDepth,
+			maxConcurrent:      defaultMaxConcurrentSubTurns,
+			concurrencyTimeout: defaultConcurrencyTimeout,
+			defaultTimeout:     defaultSubTurnTimeout,
+		}
+	}
+	rootCfg := al.GetConfig()
+	if rootCfg == nil {
+		return subTurnRuntimeConfig{
+			maxDepth:           defaultMaxSubTurnDepth,
+			maxConcurrent:      defaultMaxConcurrentSubTurns,
+			concurrencyTimeout: defaultConcurrencyTimeout,
+			defaultTimeout:     defaultSubTurnTimeout,
+		}
+	}
+	cfg := rootCfg.Agents.Defaults.SubTurn
 
 	maxDepth := cfg.MaxDepth
 	if maxDepth <= 0 {
@@ -64,6 +81,22 @@ func (al *AgentLoop) getSubTurnConfig() subTurnRuntimeConfig {
 		defaultTimeout:     defaultTimeout,
 		defaultTokenBudget: cfg.DefaultTokenBudget,
 	}
+}
+
+// ensureTurnConcurrencySem 为根回合初始化 SubTurn 并发信号量。
+//
+// 旧实现只有子回合设置 concurrencySem，根回合（parentTurnState == nil）没有
+// 上限，工具可无界扇出并发子回合。这里沿用既有 subturn.max_concurrent 配置
+// （不新增字段），让根回合同样受限。
+func (al *AgentLoop) ensureTurnConcurrencySem(ts *turnState) {
+	if al == nil || ts == nil || ts.concurrencySem != nil {
+		return
+	}
+	maxConcurrent := al.getSubTurnConfig().maxConcurrent
+	if maxConcurrent <= 0 {
+		maxConcurrent = defaultMaxConcurrentSubTurns
+	}
+	ts.concurrencySem = make(chan struct{}, maxConcurrent)
 }
 
 // subTurnRuntimeConfig 保存 SubTurn 执行的有效运行时配置。
@@ -175,6 +208,8 @@ type SubTurnConfig struct {
 	// 此时使用目标 agent 的工作区、模型、工具和 system prompt，
 	// 而不是调用方的。若为空，子回合以父 agent 的身份运行。
 	TargetAgentID string
+	// CancelCtx 仅传递取消信号（async subagent 中断），不承载父回合生命周期。
+	CancelCtx context.Context
 }
 
 // ====================== 上下文键 ======================
@@ -233,6 +268,7 @@ func (s *AgentLoopSpawner) SpawnSubTurn(
 		Timeout:            cfg.Timeout,
 		MaxContextRunes:    cfg.MaxContextRunes,
 		TargetAgentID:      cfg.TargetAgentID,
+		CancelCtx:          cfg.CancelCtx,
 	}
 
 	return spawnSubTurn(ctx, s.al, parentTS, agentCfg)
@@ -331,6 +367,11 @@ func spawnSubTurn(
 	// 子上下文有自己的超时，用于自我保护。
 	childCtx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
+	// 中断信号独立于父回合生命周期：只取消子回合，不影响 Critical 的后台存活语义。
+	if cfg.CancelCtx != nil {
+		stopCancel := context.AfterFunc(cfg.CancelCtx, cancel)
+		defer stopCancel()
+	}
 
 	childID := al.generateSubTurnID()
 
@@ -341,14 +382,14 @@ func spawnSubTurn(
 	var baseAgent *AgentInstance
 	if cfg.TargetAgentID != "" {
 		var ok bool
-		baseAgent, ok = al.registry.GetAgent(cfg.TargetAgentID)
+		baseAgent, ok = al.GetRegistry().GetAgent(cfg.TargetAgentID)
 		if !ok {
 			return nil, fmt.Errorf("target agent %q not found in registry", cfg.TargetAgentID)
 		}
 	} else {
 		baseAgent = parentTS.agent
 		if baseAgent == nil {
-			baseAgent = al.registry.GetDefaultAgent()
+			baseAgent = al.GetRegistry().GetDefaultAgent()
 		}
 	}
 	if baseAgent == nil {

@@ -19,11 +19,10 @@ import (
 	"github.com/rlds/chagent/pkg/routing"
 	"github.com/rlds/chagent/pkg/session"
 	"github.com/rlds/chagent/pkg/tools"
-	dshfssearch "github.com/rlds/chagent/pkg/tools/dsh/fssearch"
-	dshgoal "github.com/rlds/chagent/pkg/tools/dsh/goal"
-	dshjobs "github.com/rlds/chagent/pkg/tools/dsh/jobs"
-	dshsessionquery "github.com/rlds/chagent/pkg/tools/dsh/sessionquery"
+	fssearch "github.com/rlds/chagent/pkg/tools/fssearch"
+	goal "github.com/rlds/chagent/pkg/tools/goal"
 	integrationtools "github.com/rlds/chagent/pkg/tools/integration"
+	sessionquery "github.com/rlds/chagent/pkg/tools/sessionquery"
 )
 
 // AgentInstance 表示一个完整配置的 agent，拥有自己的工作区、
@@ -75,9 +74,13 @@ type AgentInstance struct {
 	// 而不是继承主模型的 provider 配置。
 	CandidateProviders map[string]providers.LLMProvider
 
-	// DSHJobs 拥有由独立 DSH 工具组启动的后台任务。
-	// 除非 jobs 子组已启用，否则为 nil；Close() 会终止它们。
-	DSHJobs *dshjobs.Manager
+	// MemoryStore 是该 agent 的长期记忆存储（运行期维护/索引重建使用）。
+	MemoryStore *MemoryStore
+
+	// registry 指回创建该实例的 AgentRegistry（见 NewAgentRegistry 设置）。
+	// 用于热重载时登记在途回合租约，使旧 registry 延迟到最后一个回合结束后
+	// 才关闭（T-CONC-03）。直接 NewAgentInstance 构造的实例该字段为 nil。
+	registry *AgentRegistry
 }
 
 // NewAgentInstance 根据配置创建 agent 实例。
@@ -108,20 +111,34 @@ func NewAgentInstance(
 	allowReadPaths := buildAllowReadPatterns(cfg)
 	allowWritePaths := compilePatterns(cfg.Tools.AllowWritePaths)
 	agentToolAllowlist := withMemoryCompanionTools(resolveAgentToolAllowlist(definition))
+	// T-INTERACT-01：启用 ask_user_question 且存在显式 AGENT.md 工具 allowlist 时，
+	// 把 ask_user_question 作为 companion 加入，避免被旧 allowlist 误挡。
+	agentToolAllowlist = withAskUserQuestionCompanion(
+		agentToolAllowlist,
+		cfg.Tools.IsToolEnabled(integrationtools.AskUserQuestionToolName),
+	)
 	agentMCPServerAllowlist := resolveAgentMCPServerAllowlist(definition)
 
 	toolsRegistry := tools.NewToolRegistry()
+	if cfg != nil && cfg.Tools.ResultLimits.MaxTokens > 0 {
+		toolsRegistry.SetResultLimits(tools.ResultLimits{MaxTokens: cfg.Tools.ResultLimits.MaxTokens})
+	}
+	if cfg != nil && cfg.Tools.ExecuteTimeoutSeconds > 0 {
+		toolsRegistry.SetExecuteTimeout(time.Duration(cfg.Tools.ExecuteTimeoutSeconds) * time.Second)
+	}
+	if spill := NewSpillStore(workspace); spill != nil {
+		toolsRegistry.SetResultSpillWriter(spill.Save)
+	}
 	toolsRegistry.SetAllowlist(agentToolAllowlist)
 	memoryStore := NewMemoryStore(workspace)
 
 	if cfg.Tools.IsToolEnabled("read_file") {
 		maxReadFileSize := cfg.Tools.ReadFile.MaxReadFileSize
-		switch cfg.Tools.ReadFile.EffectiveMode() {
-		case config.ReadFileModeLines:
-			toolsRegistry.Register(tools.NewReadFileLinesTool(workspace, readRestrict, maxReadFileSize, allowReadPaths))
-		default:
-			toolsRegistry.Register(tools.NewReadFileBytesTool(workspace, readRestrict, maxReadFileSize, allowReadPaths))
-		}
+		// 单一 read_file 工具：mode 参数分派 lines/bytes，缺省值来自配置。
+		toolsRegistry.Register(tools.NewReadFileToolWithMode(
+			workspace, readRestrict, maxReadFileSize,
+			cfg.Tools.ReadFile.EffectiveMode(), allowReadPaths,
+		))
 	}
 	// JSON/MCP 结果的结构化只读查询；默认开启，不依赖 read_file 开关或外部配置。
 	toolsRegistry.Register(tools.NewJSONQueryTool(workspace, readRestrict, allowReadPaths))
@@ -130,9 +147,6 @@ func NewAgentInstance(
 	toolsRegistry.Register(NewMemoryEditTool(memoryStore))
 	if cfg.Tools.IsToolEnabled("write_file") {
 		toolsRegistry.Register(tools.NewWriteFileTool(workspace, restrict, allowWritePaths))
-	}
-	if cfg.Tools.IsToolEnabled("list_dir") {
-		toolsRegistry.Register(tools.NewListDirTool(workspace, readRestrict, allowReadPaths))
 	}
 	if cfg.Tools.IsToolEnabled("exec") {
 		execTool, err := tools.NewExecToolWithConfig(workspace, restrict, cfg, allowReadPaths)
@@ -151,27 +165,21 @@ func NewAgentInstance(
 		toolsRegistry.Register(tools.NewAppendFileTool(workspace, restrict, allowWritePaths))
 	}
 
-	// 独立 DSH 工具组：这些工具与现有 Chagent 工具的功能并不等同，
-	// 从 DSH 移植而来并放在专属分组中（PromptMetadata slot "dsh"）。
-	// 该分组默认启用，并可通过 tools.dsh.* 按子组调整。
-	var dshJobsManager *dshjobs.Manager
-	if cfg.Tools.DSH.IsGlobEnabled() {
-		toolsRegistry.Register(dshfssearch.NewGlobTool(workspace, readRestrict, allowReadPaths))
+	// 扩展工具按功能类别注册（文件搜索、会话查询、目标），默认启用，
+	// 可通过 tools.glob、tools.grep、tools.session_query、tools.goal 调整。
+	if cfg.Tools.Glob.IsEnabled() {
+		toolsRegistry.Register(fssearch.NewGlobTool(workspace, readRestrict, allowReadPaths))
 	}
-	if cfg.Tools.DSH.IsGrepEnabled() {
-		toolsRegistry.Register(dshfssearch.NewGrepTool(workspace, readRestrict, allowReadPaths))
+	if cfg.Tools.Grep.IsEnabled() {
+		toolsRegistry.Register(fssearch.NewGrepTool(workspace, readRestrict, allowReadPaths))
 	}
-	if cfg.Tools.DSH.IsSessionQueryEnabled() {
-		toolsRegistry.Register(dshsessionquery.NewSearchTool(workspace))
-		toolsRegistry.Register(dshsessionquery.NewTraceTool(workspace))
+	if cfg.Tools.SessionQuery.IsEnabled() {
+		toolsRegistry.Register(sessionquery.NewSearchTool(workspace))
+		toolsRegistry.Register(sessionquery.NewTraceTool(workspace))
 	}
-	if cfg.Tools.DSH.IsGoalEnabled() {
-		goalManager := dshgoal.NewManager(workspace)
-		dshgoal.Register(toolsRegistry, goalManager)
-	}
-	if cfg.Tools.DSH.IsJobsEnabled() {
-		dshJobsManager = dshjobs.NewManager(workspace, dshjobs.Options{})
-		dshjobs.Register(toolsRegistry, dshJobsManager)
+	if cfg.Tools.Goal.IsEnabled() {
+		goalManager := goal.NewManager(workspace)
+		goal.RegisterMerged(toolsRegistry, goalManager)
 	}
 
 	sessionsDir := filepath.Join(workspace, "sessions")
@@ -191,13 +199,11 @@ func NewAgentInstance(
 		BlockedThreshold:        defaults.Autonomy.NoProgressRounds,
 		DefaultMaxRounds:        defaults.Autonomy.MaxRounds,
 		AllowParallelInProgress: defaults.Autonomy.AllowParallelInProgress,
+		DeferMaxSeconds:         defaults.Autonomy.DeferMaxSeconds,
 	}
 	if cfg.Tools.IsToolEnabled("task") {
 		toolsRegistry.Register(integrationtools.NewTaskGetTool(taskOpts))
 		toolsRegistry.Register(integrationtools.NewTaskUpdateTool(taskOpts))
-	}
-	if cfg.Tools.IsToolEnabled("todo") {
-		toolsRegistry.Register(integrationtools.NewTodoWriteTool(taskOpts))
 	}
 
 	mcpDiscoveryActive := agentHasDiscoverableMCPServers(cfg, agentMCPServerAllowlist)
@@ -209,10 +215,8 @@ func NewAgentInstance(
 		skillCatalogMode = config.SkillsCatalogModeSystem
 	}
 	contextBuilder := NewContextBuilder(workspace).
-		WithToolDiscovery(
-			mcpDiscoveryActive && cfg.Tools.MCP.Discovery.UseBM25,
-			mcpDiscoveryActive && cfg.Tools.MCP.Discovery.UseRegex,
-		).
+		WithToolDiscovery(mcpDiscoveryActive).
+		WithAskUserQuestionEnabled(cfg != nil && cfg.Tools.AskUserQuestion.Enabled).
 		WithSplitOnMarker(cfg.Agents.Defaults.SplitOnMarker).
 		WithRuntimeContextMode(defaults.RuntimeContext.Mode).
 		WithPolicyPrompts(defaults.Autonomy.Enabled, defaults.WorkspaceContext.Enabled).
@@ -294,10 +298,13 @@ func NewAgentInstance(
 		temperature = *defaults.Temperature
 	}
 
+	// 配置优先级：model_list 显式值 > agents.defaults 显式值 > 内置模型能力 > 估算。
+	// 这样用户显式设置的小窗口（如测试/降级）不会被内置能力覆盖。
 	contextWindow := defaults.ContextWindow
+	explicitContextWindow := contextWindow > 0
+	explicitMaxTokens := defaults.MaxTokens > 0
 	modelCfg, modelCfgErr := cfg.GetModelConfig(model)
 
-	// 模型已知能力优先于全局默认；未配置 context_window/max_tokens 时补真实值。
 	if modelCfg != nil {
 		if modelCfg.ContextWindow > 0 {
 			contextWindow = modelCfg.ContextWindow
@@ -307,10 +314,10 @@ func NewAgentInstance(
 		}
 	}
 	if cap, ok := config.LookupModelCapability(model); ok {
-		if modelCfg == nil || modelCfg.ContextWindow <= 0 {
+		if !explicitContextWindow && (modelCfg == nil || modelCfg.ContextWindow <= 0) {
 			contextWindow = cap.ContextWindow
 		}
-		if modelCfg == nil || modelCfg.MaxTokens <= 0 {
+		if !explicitMaxTokens && (modelCfg == nil || modelCfg.MaxTokens <= 0) {
 			maxTokens = cap.MaxTokens
 		}
 	}
@@ -322,6 +329,14 @@ func NewAgentInstance(
 			map[string]any{"context_window": contextWindow, "max_tokens": maxTokens})
 		contextWindow = maxTokens * 4
 	}
+
+	// T-MEM-04：记忆注入预算自适应 min(配置上限, 8%×有效窗口)；上限来自
+	// memory.inject_max_tokens（缺省 4096 token）。
+	injectMaxTokens := 0
+	if cfg != nil {
+		injectMaxTokens = cfg.Memory.InjectMaxTokens
+	}
+	contextBuilder.WithMemoryContextBudget(contextWindow, maxTokens, injectMaxTokens)
 
 	var thinkingLevelStr string
 	if modelCfgErr == nil && modelCfg != nil {
@@ -419,7 +434,6 @@ func NewAgentInstance(
 		SessionInitErr:            sessionInitErr,
 		ContextBuilder:            contextBuilder,
 		Tools:                     toolsRegistry,
-		DSHJobs:                   dshJobsManager,
 		WorkspaceContext:          workspaceContext,
 		RuntimeContextMode:        defaults.RuntimeContext.Mode,
 		RuntimeContextInterval:    time.Duration(defaults.RuntimeContext.RefreshIntervalSeconds) * time.Second,
@@ -434,6 +448,7 @@ func NewAgentInstance(
 		LightCandidates:           lightCandidates,
 		LightProvider:             lightProvider,
 		CandidateProviders:        candidateProviders,
+		MemoryStore:               memoryStore,
 	}
 }
 
@@ -588,6 +603,24 @@ func compilePatterns(patterns []string) []*regexp.Regexp {
 	return compiled
 }
 
+// withAskUserQuestionCompanion 在启用 ask_user_question 且存在显式工具
+// allowlist 时把该工具作为 companion 加入 allowlist，避免旧 AGENT.md
+// allowlist 把交互提问误挡。与 memory companion 一致：nil（未声明 tools）
+// 与显式空 allowlist（[]）都不追加，保持“全部允许/全部禁止”的原语义。
+func withAskUserQuestionCompanion(names []string, enabled bool) []string {
+	if !enabled || len(names) == 0 {
+		return names
+	}
+	target := integrationtools.AskUserQuestionToolName
+	out := append([]string(nil), names...)
+	for _, name := range out {
+		if strings.EqualFold(strings.TrimSpace(name), target) {
+			return out
+		}
+	}
+	return append(out, target)
+}
+
 func buildAllowReadPatterns(cfg *config.Config) []*regexp.Regexp {
 	var configured []string
 	if cfg != nil {
@@ -610,16 +643,11 @@ func mediaTempDirPattern() string {
 	return "^" + regexp.QuoteMeta(filepath.Clean(media.TempDir())) + "(?:" + sep + "|$)"
 }
 
-// Close 释放 agent 持有的资源：先释放后台 DSH 任务，
-// 再释放会话存储。
+// Close 释放 agent 持有的资源（会话存储等）。
+// 后台 exec 会话由 SessionManager 的进程级看护与 30 分钟清理策略管理，
+// 不再有独立的后台任务管理器。
 func (a *AgentInstance) Close() error {
 	var firstErr error
-	if a.DSHJobs != nil {
-		if err := a.DSHJobs.Close(); err != nil {
-			firstErr = err
-		}
-		a.DSHJobs = nil
-	}
 	if a.Sessions != nil {
 		if err := a.Sessions.Close(); err != nil && firstErr == nil {
 			firstErr = err

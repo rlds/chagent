@@ -9,8 +9,7 @@ import (
 )
 
 type toolDiscoveryPromptContributor struct {
-	useBM25  bool
-	useRegex bool
+	enabled bool
 }
 
 func (c toolDiscoveryPromptContributor) PromptSource() PromptSourceDescriptor {
@@ -30,12 +29,10 @@ func (c toolDiscoveryPromptContributor) ContributePrompt(
 	if req.SuppressToolUseRule {
 		return nil, nil
 	}
-	useBM25 := c.useBM25 && promptAllowsTool(req, tools.BM25SearchToolName)
-	useRegex := c.useRegex && promptAllowsTool(req, tools.RegexSearchToolName)
-	if !useBM25 && !useRegex {
+	if !c.enabled || !promptAllowsTool(req, tools.ToolSearchToolName) {
 		return nil, nil
 	}
-	content := formatToolDiscoveryRule(useBM25, useRegex)
+	content := formatToolDiscoveryRule()
 	if strings.TrimSpace(content) == "" {
 		return nil, nil
 	}
@@ -132,7 +129,7 @@ func (c agentDiscoveryPromptContributor) ContributePrompt(
 	if req.SuppressToolUseRule {
 		return nil, nil
 	}
-	if !promptAllowsTool(req, "spawn") {
+	if !promptAllowsTool(req, "subagent") {
 		return nil, nil
 	}
 	if c.discover == nil {

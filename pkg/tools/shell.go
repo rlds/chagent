@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -45,6 +46,10 @@ type ExecTool struct {
 	restrictToWorkspace bool
 	sessionManager      *SessionManager
 }
+
+// 编译期检查：ExecTool 实现 AsyncExecutor，使后台命令完成时能通过
+// agent 的异步回调路径投递一次完成通知（无回调时静默执行）。
+var _ AsyncExecutor = (*ExecTool)(nil)
 
 var (
 	defaultDenyPatterns = []*regexp.Regexp{
@@ -213,7 +218,7 @@ func (t *ExecTool) Name() string {
 }
 
 func (t *ExecTool) Description() string {
-	return `执行 shell 命令。读取工作区文件优先用 read_file/grep；exec 只执行必要命令。命令使用工作区相对路径，不要写 cd /绝对工作区路径，当前工作目录已经是工作区；不要用 awk/sed 的 /正则/ 形式，路径护栏可能把它误判为绝对路径。长时间运行的命令用 background=true（返回 sessionId）。交互式命令用 pty=true（可与 background=true 组合）。用 sessionId 配合 poll/read/write/send-keys/kill 管理后台会话。进程退出 30 分钟后会话自动清理；可提前用 kill 终止。输出缓冲上限 1MB。`
+	return `执行 shell 命令并管理后台会话。读文件优先 read_file/grep；用工作区相对路径（勿绝对路径、勿用 awk/sed 的 /正则/）。后台运行 background=true；交互用 pty=true。用 list(status?)/poll(wait_seconds)/read(tail_lines,max_bytes)/write/send-keys/kill 管理后台会话；完成会投递一次通知，无需轮询。同步 timeout 秒（0=不超时）。缓冲 1MB，会话 30 分钟后清理。`
 }
 
 //nolint:dupl // 工具参数 schema 有意使用相似的 JSON-schema map 字面量。
@@ -224,31 +229,31 @@ func (t *ExecTool) Parameters() map[string]any {
 			"action": map[string]any{
 				"type":        "string",
 				"enum":        []string{"run", "list", "poll", "read", "write", "kill", "send-keys"},
-				"description": "操作：run（执行命令）、list（列出会话）、poll（检查状态）、read（获取输出）、write（发送输入）、kill（终止）、send-keys（向 PTY 发送按键）",
+				"description": "run/list/poll/read/write/kill/send-keys；仅 command 时可省略，默认 run。",
 			},
 			"command": map[string]any{
 				"type":        "string",
-				"description": "要执行的 shell 命令（run 时必填）。使用工作区相对路径，不要 cd 到绝对工作区路径，不要用 awk/sed 的 /正则/ 读取文件。",
+				"description": "run 必填；用相对路径，勿绝对路径、勿用 awk/sed 的 /正则/ 读文件。",
 			},
 			"sessionId": map[string]any{
 				"type":        "string",
-				"description": "会话 ID（poll/read/write/kill/send-keys 时必填）",
+				"description": "会话 ID（poll/read/write/kill/send-keys 必填）",
 			},
 			"keys": map[string]any{
 				"type":        "string",
-				"description": "send-keys 的按键名：up、down、left、right、enter、tab、escape、backspace、ctrl-c、ctrl-d、home、end、pageup、pagedown、f1-f12",
+				"description": "按键名：up/down/left/right/enter/tab/escape/backspace/ctrl-c/ctrl-d/home/end/pageup/pagedown/f1-f12",
 			},
 			"data": map[string]any{
 				"type":        "string",
 				"description": "写入 stdin 的数据（write 时必填）",
 			},
 			"background": map[string]any{
-				"type":        "string",
-				"description": "立即在后台运行",
+				"type":        "boolean",
+				"description": "后台运行；true 时立即返回 sessionId。",
 			},
 			"pty": map[string]any{
-				"type":        "string",
-				"description": "可用时在伪终端（PTY）中运行",
+				"type":        "boolean",
+				"description": "PTY 运行（交互式命令），可与 background 组合。",
 			},
 			"cwd": map[string]any{
 				"type":        "string",
@@ -256,24 +261,78 @@ func (t *ExecTool) Parameters() map[string]any {
 			},
 			"timeout": map[string]any{
 				"type":        "integer",
-				"description": "超时秒数（0 表示不超时）",
+				"minimum":     0,
+				"description": "同步执行超时秒数；0=不超时；缺省用配置；background 忽略。",
+			},
+			"status": map[string]any{
+				"type":        "string",
+				"description": "list 过滤：running/done/finished/failed/error；缺省全部。",
+			},
+			"tail_lines": map[string]any{
+				"type":        "integer",
+				"minimum":     0,
+				"maximum":     maxExecTailLines,
+				"description": "read 只返回最后 N 行（≤5000），会消费缓冲。",
+			},
+			"max_bytes": map[string]any{
+				"type":        "integer",
+				"minimum":     1,
+				"maximum":     maxExecReadMaxBytes,
+				"description": "read 最多字节数（默认 64KiB，上限 1MiB）。",
+			},
+			"wait_seconds": map[string]any{
+				"type":        "integer",
+				"minimum":     0,
+				"description": "poll/read 等待完成或新输出；上限配置超时（默认 30s）。",
 			},
 		},
-		"required": []string{"action"},
+	}
+}
+
+// resolveExecAction 解析 action；未提供且带 command 时默认 run，兼容“只给 command”的常见调用。
+func resolveExecAction(args map[string]any) (string, error) {
+	raw, _ := args["action"].(string)
+	action := strings.ToLower(strings.TrimSpace(raw))
+	if action == "" {
+		command, _ := args["command"].(string)
+		if strings.TrimSpace(command) != "" {
+			return "run", nil
+		}
+		return "", fmt.Errorf("action 参数必填；仅执行命令时可省略 action 并默认 run")
+	}
+	switch action {
+	case "run", "list", "poll", "read", "write", "kill", "send-keys":
+		return action, nil
+	default:
+		return "", fmt.Errorf("action 参数无效：%s", action)
 	}
 }
 
 func (t *ExecTool) Execute(ctx context.Context, args map[string]any) *ToolResult {
-	action, _ := args["action"].(string)
-	if action == "" {
-		return ErrorResult("action 参数必填")
+	return t.execute(ctx, args, nil)
+}
+
+// ExecuteAsync 实现 AsyncExecutor：仅对 background run 注册完成通知回调，
+// 其余 action 与前台执行直接走 Execute（行为不变）。
+func (t *ExecTool) ExecuteAsync(ctx context.Context, args map[string]any, cb AsyncCallback) *ToolResult {
+	action, _ := resolveExecAction(args)
+	if cb == nil || action != "run" || !getBoolArg(args, "background") {
+		return t.Execute(ctx, args)
+	}
+	return t.execute(ctx, args, cb)
+}
+
+func (t *ExecTool) execute(ctx context.Context, args map[string]any, completion AsyncCallback) *ToolResult {
+	action, err := resolveExecAction(args)
+	if err != nil {
+		return ErrorResult(err.Error())
 	}
 
 	switch action {
 	case "run":
-		return t.executeRun(ctx, args)
+		return t.executeRun(ctx, args, completion)
 	case "list":
-		return t.executeList()
+		return t.executeList(args)
 	case "poll":
 		return t.executePoll(args)
 	case "read":
@@ -289,23 +348,49 @@ func (t *ExecTool) Execute(ctx context.Context, args map[string]any) *ToolResult
 	}
 }
 
-func (t *ExecTool) executeRun(ctx context.Context, args map[string]any) *ToolResult {
+// getBoolArg 解析布尔参数，兼容 schema 校验层容忍的 "true"/"false" 字符串。
+func getBoolArg(args map[string]any, key string) bool {
+	switch v := args[key].(type) {
+	case bool:
+		return v
+	case string:
+		return v == "true"
+	}
+	return false
+}
+
+// getIntArg 解析整数参数（JSON 数字解码为 float64；直接调用工具时可能是 int）。
+func getIntArg(args map[string]any, key string) (int, bool, error) {
+	raw, exists := args[key]
+	if !exists || raw == nil {
+		return 0, false, nil
+	}
+	switch v := raw.(type) {
+	case float64:
+		if math.Trunc(v) != v {
+			return 0, false, fmt.Errorf("%s 必须是整数，实际为 %v", key, v)
+		}
+		if v > math.MaxInt32 || v < math.MinInt32 {
+			return 0, false, fmt.Errorf("%s 超出范围：%v", key, v)
+		}
+		return int(v), true, nil
+	case int:
+		return v, true, nil
+	case int64:
+		return int(v), true, nil
+	default:
+		return 0, false, fmt.Errorf("%s 必须是整数，实际为 %T", key, raw)
+	}
+}
+
+func (t *ExecTool) executeRun(ctx context.Context, args map[string]any, completion AsyncCallback) *ToolResult {
 	command, ok := args["command"].(string)
 	if !ok {
 		return ErrorResult("command 参数必填")
 	}
 
-	getBoolArg := func(key string) bool {
-		switch v := args[key].(type) {
-		case bool:
-			return v
-		case string:
-			return v == "true"
-		}
-		return false
-	}
-	isPty := getBoolArg("pty")
-	isBackground := getBoolArg("background")
+	isPty := getBoolArg(args, "pty")
+	isBackground := getBoolArg(args, "background")
 
 	if isPty {
 		if runtime.GOOS == "windows" {
@@ -361,18 +446,52 @@ func (t *ExecTool) executeRun(ctx context.Context, args map[string]any) *ToolRes
 	}
 
 	if isBackground {
-		return t.runBackground(ctx, command, cwd, isPty)
+		return t.runBackground(ctx, command, cwd, isPty, completion)
 	}
 
-	return t.runSync(ctx, command, cwd)
+	timeout, err := t.resolveTimeout(args)
+	if err != nil {
+		return ErrorResult(err.Error())
+	}
+
+	return t.runSync(ctx, command, cwd, timeout)
 }
 
-func (t *ExecTool) runSync(ctx context.Context, command, cwd string) *ToolResult {
+// resolveTimeout 解析 args["timeout"]（秒）。缺省时沿用配置的 exec 超时；
+// 显式传 0 表示不超时。仅作用于前台同步执行路径。
+func (t *ExecTool) resolveTimeout(args map[string]any) (time.Duration, error) {
+	raw, exists := args["timeout"]
+	if !exists || raw == nil {
+		return t.timeout, nil
+	}
+
+	var seconds float64
+	switch v := raw.(type) {
+	case float64:
+		seconds = v
+	case int:
+		seconds = float64(v)
+	case int64:
+		seconds = float64(v)
+	default:
+		return 0, fmt.Errorf("timeout 参数必须是数字（秒），实际为 %T", raw)
+	}
+	if seconds < 0 {
+		return 0, fmt.Errorf("timeout 参数不能为负数：%v", seconds)
+	}
+	// 防止超大值在转换为 time.Duration 时溢出。
+	if seconds > float64(math.MaxInt64)/float64(time.Second) {
+		return 0, fmt.Errorf("timeout 参数过大：%v 秒", seconds)
+	}
+	return time.Duration(seconds * float64(time.Second)), nil
+}
+
+func (t *ExecTool) runSync(ctx context.Context, command, cwd string, timeout time.Duration) *ToolResult {
 	// timeout == 0 表示不超时
 	var cmdCtx context.Context
 	var cancel context.CancelFunc
-	if t.timeout > 0 {
-		cmdCtx, cancel = context.WithTimeout(ctx, t.timeout)
+	if timeout > 0 {
+		cmdCtx, cancel = context.WithTimeout(ctx, timeout)
 	} else {
 		cmdCtx, cancel = context.WithCancel(ctx)
 	}
@@ -446,7 +565,7 @@ func (t *ExecTool) runSync(ctx context.Context, command, cwd string) *ToolResult
 
 	if err != nil {
 		if errors.Is(cmdCtx.Err(), context.DeadlineExceeded) {
-			msg := fmt.Sprintf("命令超时（%v）", t.timeout)
+			msg := fmt.Sprintf("命令超时（%v）", timeout)
 			if output != "" {
 				msg += "\n\n超时前的部分输出：\n" + output
 			}
@@ -497,7 +616,12 @@ func (t *ExecTool) runSync(ctx context.Context, command, cwd string) *ToolResult
 	}
 }
 
-func (t *ExecTool) runBackground(ctx context.Context, command, cwd string, ptyEnabled bool) *ToolResult {
+func (t *ExecTool) runBackground(
+	ctx context.Context,
+	command, cwd string,
+	ptyEnabled bool,
+	completion AsyncCallback,
+) *ToolResult {
 	sessionID := generateSessionID()
 	session := &ProcessSession{
 		ID:         sessionID,
@@ -589,18 +713,15 @@ func (t *ExecTool) runBackground(ctx context.Context, command, cwd string, ptyEn
 							"panic": fmt.Sprintf("%v", r),
 							"stack": string(debug.Stack()),
 						})
-					session.mu.Lock()
-					session.Status = "error"
-					session.mu.Unlock()
+					session.finish("error", 0)
 				}
 			}()
 			cmd.Wait() // 等待进程退出
-			session.mu.Lock()
+			exitCode := 0
 			if cmd.ProcessState != nil {
-				session.ExitCode = cmd.ProcessState.ExitCode()
+				exitCode = cmd.ProcessState.ExitCode()
 			}
-			session.Status = "done"
-			session.mu.Unlock()
+			session.finish("done", exitCode)
 			session.stopOrphanGuard()
 		}()
 
@@ -623,16 +744,7 @@ func (t *ExecTool) runBackground(ctx context.Context, command, cwd string, ptyEn
 						session.SetPtyKeyMode(mode)
 					}
 
-					session.mu.Lock()
-					if session.outputBuffer.Len() >= maxOutputBufferSize {
-						if !session.outputTruncated {
-							session.outputBuffer.WriteString(outputTruncateMarker)
-							session.outputTruncated = true
-						}
-					} else {
-						session.outputBuffer.Write(buf[:n])
-					}
-					session.mu.Unlock()
+					session.appendOutput(buf[:n])
 				}
 				if err != nil {
 					break
@@ -659,16 +771,7 @@ func (t *ExecTool) runBackground(ctx context.Context, command, cwd string, ptyEn
 			for {
 				n, err := stdoutReader.Read(buf)
 				if n > 0 {
-					session.mu.Lock()
-					if session.outputBuffer.Len() >= maxOutputBufferSize {
-						if !session.outputTruncated {
-							session.outputBuffer.WriteString(outputTruncateMarker)
-							session.outputTruncated = true
-						}
-					} else {
-						session.outputBuffer.Write(buf[:n])
-					}
-					session.mu.Unlock()
+					session.appendOutput(buf[:n])
 				}
 				if err != nil {
 					break
@@ -679,16 +782,7 @@ func (t *ExecTool) runBackground(ctx context.Context, command, cwd string, ptyEn
 			for {
 				n, err := stderrReader.Read(buf)
 				if n > 0 {
-					session.mu.Lock()
-					if session.outputBuffer.Len() >= maxOutputBufferSize {
-						if !session.outputTruncated {
-							session.outputBuffer.WriteString(outputTruncateMarker)
-							session.outputTruncated = true
-						}
-					} else {
-						session.outputBuffer.Write(buf[:n])
-					}
-					session.mu.Unlock()
+					session.appendOutput(buf[:n])
 				}
 				if err != nil {
 					break
@@ -701,14 +795,17 @@ func (t *ExecTool) runBackground(ctx context.Context, command, cwd string, ptyEn
 			}
 			cmd.Wait()
 
-			session.mu.Lock()
+			exitCode := 0
 			if cmd.ProcessState != nil {
-				session.ExitCode = cmd.ProcessState.ExitCode()
+				exitCode = cmd.ProcessState.ExitCode()
 			}
-			session.Status = "done"
-			session.mu.Unlock()
+			session.finish("done", exitCode)
 			session.stopOrphanGuard()
 		}()
+	}
+
+	if completion != nil {
+		t.notifyBackgroundCompletion(session, completion)
 	}
 
 	resp := ExecResponse{
@@ -726,8 +823,88 @@ func (t *ExecTool) runBackground(ctx context.Context, command, cwd string, ptyEn
 	}
 }
 
-func (t *ExecTool) executeList() *ToolResult {
+// maxWaitDuration 返回 poll/read 单次 wait_seconds 的有界上限：配置了
+// exec 超时时以它为上限，否则使用默认 30 秒兜底。
+func (t *ExecTool) maxWaitDuration() time.Duration {
+	if t.timeout > 0 {
+		return t.timeout
+	}
+	return defaultExecWaitCap
+}
+
+// resolveWaitSeconds 解析 wait_seconds 并截断到有界上限。
+// 返回实际等待时长与（向上取整的）生效秒数。
+func (t *ExecTool) resolveWaitSeconds(args map[string]any) (time.Duration, int, error) {
+	seconds, hasWait, err := getIntArg(args, "wait_seconds")
+	if err != nil {
+		return 0, 0, err
+	}
+	if !hasWait {
+		return 0, 0, nil
+	}
+	if seconds < 0 {
+		return 0, 0, fmt.Errorf("wait_seconds 不能为负数：%d", seconds)
+	}
+	if seconds == 0 {
+		return 0, 0, nil
+	}
+	requested := time.Duration(seconds) * time.Second
+	bound := t.maxWaitDuration()
+	effective := requested
+	if effective > bound {
+		effective = bound
+	}
+	return effective, int(math.Ceil(effective.Seconds())), nil
+}
+
+// matchesSessionStatus 按 ProcessSession.Status 语义过滤会话，并兼容旧
+// job_* 的术语（finished/failed）。
+func matchesSessionStatus(info SessionInfo, filter string) bool {
+	switch filter {
+	case "", "all":
+		return true
+	case "running":
+		return info.Status == "running"
+	case "done", "completed":
+		return info.Status == "done"
+	case "finished":
+		return isDoneStatus(info.Status)
+	case "error":
+		return info.Status == "error"
+	case "failed":
+		return info.ExitCode != 0 && isDoneStatus(info.Status)
+	default:
+		return false
+	}
+}
+
+func validSessionStatusFilter(filter string) bool {
+	switch filter {
+	case "", "all", "running", "done", "completed", "finished", "error", "failed":
+		return true
+	}
+	return false
+}
+
+func (t *ExecTool) executeList(args map[string]any) *ToolResult {
+	statusFilter, _ := args["status"].(string)
+	statusFilter = strings.ToLower(strings.TrimSpace(statusFilter))
+	if !validSessionStatusFilter(statusFilter) {
+		return ErrorResult(fmt.Sprintf(
+			"无效的 status 过滤：%q（允许 running/done/completed/finished/error/failed）",
+			statusFilter))
+	}
+
 	sessions := t.sessionManager.List()
+	if statusFilter != "" && statusFilter != "all" {
+		filtered := make([]SessionInfo, 0, len(sessions))
+		for _, info := range sessions {
+			if matchesSessionStatus(info, statusFilter) {
+				filtered = append(filtered, info)
+			}
+		}
+		sessions = filtered
+	}
 	resp := ExecResponse{
 		Sessions: sessions,
 	}
@@ -748,6 +925,11 @@ func (t *ExecTool) executePoll(args map[string]any) *ToolResult {
 		return ErrorResult("sessionId 参数必填")
 	}
 
+	wait, waitSeconds, err := t.resolveWaitSeconds(args)
+	if err != nil {
+		return ErrorResult(err.Error())
+	}
+
 	session, err := t.sessionManager.Get(sessionID)
 	if err != nil {
 		if errors.Is(err, ErrSessionNotFound) {
@@ -756,10 +938,17 @@ func (t *ExecTool) executePoll(args map[string]any) *ToolResult {
 		return ErrorResult(err.Error())
 	}
 
+	waitTimedOut := false
+	if wait > 0 {
+		_, _, waitTimedOut = session.WaitForActivity(wait)
+	}
+
 	resp := ExecResponse{
-		SessionID: sessionID,
-		Status:    session.GetStatus(),
-		ExitCode:  session.GetExitCode(),
+		SessionID:    sessionID,
+		Status:       session.GetStatus(),
+		ExitCode:     session.GetExitCode(),
+		WaitSeconds:  waitSeconds,
+		WaitTimedOut: waitTimedOut,
 	}
 	data, err := json.Marshal(resp)
 	if err != nil {
@@ -777,6 +966,34 @@ func (t *ExecTool) executeRead(args map[string]any) *ToolResult {
 		return ErrorResult("sessionId 参数必填")
 	}
 
+	wait, waitSeconds, err := t.resolveWaitSeconds(args)
+	if err != nil {
+		return ErrorResult(err.Error())
+	}
+	tailLines, hasTail, err := getIntArg(args, "tail_lines")
+	if err != nil {
+		return ErrorResult(err.Error())
+	}
+	if hasTail && tailLines < 0 {
+		return ErrorResult(fmt.Sprintf("tail_lines 不能为负数：%d", tailLines))
+	}
+	if tailLines > maxExecTailLines {
+		return ErrorResult(fmt.Sprintf("tail_lines 最大 %d", maxExecTailLines))
+	}
+	maxBytes, hasMaxBytes, err := getIntArg(args, "max_bytes")
+	if err != nil {
+		return ErrorResult(err.Error())
+	}
+	if hasMaxBytes && maxBytes <= 0 {
+		return ErrorResult(fmt.Sprintf("max_bytes 必须为正整数：%d", maxBytes))
+	}
+	if maxBytes > maxExecReadMaxBytes {
+		return ErrorResult(fmt.Sprintf("max_bytes 最大 %d", maxExecReadMaxBytes))
+	}
+	if !hasMaxBytes {
+		maxBytes = defaultExecReadMaxBytes
+	}
+
 	session, err := t.sessionManager.Get(sessionID)
 	if err != nil {
 		if errors.Is(err, ErrSessionNotFound) {
@@ -785,12 +1002,22 @@ func (t *ExecTool) executeRead(args map[string]any) *ToolResult {
 		return ErrorResult(err.Error())
 	}
 
-	output := session.Read()
+	waitTimedOut := false
+	if wait > 0 {
+		_, _, waitTimedOut = session.WaitForActivity(wait)
+	}
+
+	output, totalBytes, truncated := session.ReadLimited(tailLines, maxBytes)
 
 	resp := ExecResponse{
-		SessionID: sessionID,
-		Output:    output,
-		Status:    session.GetStatus(),
+		SessionID:       sessionID,
+		Output:          output,
+		Status:          session.GetStatus(),
+		ExitCode:        session.GetExitCode(),
+		TotalBytes:      totalBytes,
+		OutputTruncated: truncated,
+		WaitSeconds:     waitSeconds,
+		WaitTimedOut:    waitTimedOut,
 	}
 	data, err := json.Marshal(resp)
 	if err != nil {
@@ -800,6 +1027,50 @@ func (t *ExecTool) executeRead(args map[string]any) *ToolResult {
 		ForLLM:  string(data),
 		IsError: false,
 	}
+}
+
+// notifyBackgroundCompletion 等待后台会话结束，并通过 AsyncCallback 投递
+// 恰好一次完成通知（sessionId、退出码、输出摘要）。
+func (t *ExecTool) notifyBackgroundCompletion(session *ProcessSession, cb AsyncCallback) {
+	go func() {
+		<-session.DoneChannel()
+		if session.completionNotifySuppressed() {
+			return
+		}
+		notified := false
+		session.notifyOnce.Do(func() { notified = true })
+		if !notified {
+			return
+		}
+
+		status := session.GetStatus()
+		exitCode := session.GetExitCode()
+		output, totalBytes, truncated := session.OutputSnapshot(completionSummaryMaxBytes)
+
+		var b strings.Builder
+		fmt.Fprintf(&b, "[后台命令完成] sessionId=%s status=%s exitCode=%d\n", session.ID, status, exitCode)
+		if totalBytes > 0 {
+			if truncated {
+				fmt.Fprintf(&b, "输出摘要（共 %d 字节，以下为最后 %d 字节）：\n", totalBytes, completionSummaryMaxBytes)
+			} else {
+				fmt.Fprintf(&b, "输出摘要（共 %d 字节）：\n", totalBytes)
+			}
+			b.WriteString(output)
+			if !strings.HasSuffix(output, "\n") {
+				b.WriteByte('\n')
+			}
+		} else {
+			b.WriteString("输出摘要：（无输出）\n")
+		}
+		fmt.Fprintf(&b, "输出摘要如上；poll 不消费输出，exec read 会消费缓冲，通常无需再读。")
+		message := b.String()
+
+		cb(context.Background(), &ToolResult{
+			ForLLM:  message,
+			ForUser: message,
+			Async:   true,
+		})
+	}()
 }
 
 func (t *ExecTool) executeWrite(args map[string]any) *ToolResult {
@@ -1152,7 +1423,7 @@ func (t *ExecTool) guardCommand(command, cwd string) string {
 	if !explicitlyAllowed {
 		for _, pattern := range t.denyPatterns {
 			if pattern.MatchString(lower) {
-				return "命令被安全护栏拦截（检测到危险模式）"
+				return "命令被安全护栏拦截（检测到危险模式；查环境变量用 printenv/command -v，读文件用 read_file/grep）"
 			}
 		}
 	}
@@ -1286,7 +1557,7 @@ func (t *ExecTool) guardCommand(command, cwd string) string {
 				if lexicalRel, lexicalErr := filepath.Rel(cwdPath, p); lexicalErr == nil && !strings.HasPrefix(lexicalRel, "..") {
 					continue
 				}
-				return "命令被安全护栏拦截（路径位于工作目录之外；若为 awk/sed 的 /正则/，请改用 grep/read_file）"
+				return "命令被安全护栏拦截（路径位于工作目录之外；若为 awk/sed 的 /正则/，请改用 grep/read_file；工作区外路径请改用 MCP/技能工具）"
 			}
 		}
 	}

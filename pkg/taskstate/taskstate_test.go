@@ -203,6 +203,24 @@ func TestTaskStateCompleteRequiresEvidence(t *testing.T) {
 	}
 }
 
+func TestTaskStateCompleteRejectsUnfinishedTodos(t *testing.T) {
+	state, err := New("目标", DefaultMaxRounds, testNow())
+	if err != nil {
+		t.Fatal(err)
+	}
+	state.Todos = []Todo{{Content: "未完成", Status: TodoInProgress}}
+	if err := state.Complete([]string{"evidence"}, testNow()); err == nil {
+		t.Fatal("Complete with unfinished todo should fail")
+	}
+	if state.Phase == PhaseComplete {
+		t.Fatal("rejected Complete must not transition phase")
+	}
+	state.Todos[0].Status = TodoCompleted
+	if err := state.Complete([]string{"evidence"}, testNow()); err != nil {
+		t.Fatalf("Complete after todos done: %v", err)
+	}
+}
+
 func TestTaskStateBlockedThreshold(t *testing.T) {
 	now := testNow()
 	state := newTestState(t)

@@ -31,12 +31,17 @@ type ContextBuilder struct {
 	agentDiscovery     func(agentID string) []AgentDescriptor
 	promptRegistry     *PromptRegistry
 	policyPrompts      policyPromptContributor
+	// askUserQuestionEnabled 控制 system prompt 是否提及 ask_user_question。
+	// 该工具默认关闭；只有显式启用时才允许在 prompt 中引用（避免模型调用不存在工具）。
+	askUserQuestionEnabled bool
 
 	// skillCatalogMode 选择技能目录投递方式（T4.3）："context"
 	// （默认；持久上下文消息 + `skill` 工具）或 "system"（遗留 system prompt 片段）。
 	// 空值规范化为 "context"。
 	skillCatalogMode   string
 	skillCatalogSource *SkillCatalogSource
+	// memoryContextSource 把记忆索引 + 今日日记作为持久上下文发布（T-MEM-04）。
+	memoryContextSource *MemoryContextSource
 
 	// system prompt 缓存，避免每次调用都重新构建。
 	// 修复 issue #607：整个上下文被反复重新处理的问题。
@@ -54,13 +59,19 @@ type ContextBuilder struct {
 	// 这样能捕捉到可能不会更新顶层技能根目录 mtime 的嵌套文件
 	// 创建/删除/mtime 变化。
 	skillFilesAtCache map[string]time.Time
+
+	// memoryFilesAtCache 在构建缓存时快照 memory/ 树的文件集合与 mtime（T-MEM-04）。
+	// 日记（memory/YYYYMM/YYYYMMDD.md）与事实文件（topics/experiences）的
+	// 内容变更不会更新 memory/ 顶层目录 mtime，因此需要递归 mtime 摘要。
+	memoryFilesAtCache map[string]time.Time
 }
 
-func (cb *ContextBuilder) WithToolDiscovery(useBM25, useRegex bool) *ContextBuilder {
-	if useBM25 || useRegex {
+// WithToolDiscovery 在 MCP discovery 启用（且存在可发现的延迟加载服务器）
+// 时注入工具发现提示；发现的工具统一通过 tool_search 解锁。
+func (cb *ContextBuilder) WithToolDiscovery(enabled bool) *ContextBuilder {
+	if enabled {
 		if err := cb.RegisterPromptContributor(toolDiscoveryPromptContributor{
-			useBM25:  useBM25,
-			useRegex: useRegex,
+			enabled: enabled,
 		}); err != nil {
 			logger.WarnCF(
 				"agent",
@@ -79,7 +90,7 @@ func (cb *ContextBuilder) WithSplitOnMarker(enabled bool) *ContextBuilder {
 	return cb
 }
 
-// WithPolicyPrompts 启用 system prompt 中 DSH 风格的策略片段：
+// WithPolicyPrompts 启用 system prompt 中 参考风格的策略片段：
 // autonomyEnabled 为真时输出 P-01/P-11（自主/完成契约），
 // workspaceContextEnabled 为真时输出 P-02（工作区指令策略）。
 // 两个开关默认 false；都关闭时不渲染任何策略片段，
@@ -96,6 +107,20 @@ func (cb *ContextBuilder) WithPolicyPrompts(autonomyEnabled, workspaceContextEna
 		return cb
 	}
 	cb.policyPrompts = next
+	cb.InvalidateCache()
+	return cb
+}
+
+// WithAskUserQuestionEnabled 告诉 prompt 构建器 ask_user_question 是否已启用；
+// 关闭（默认）时 system prompt 不提及该工具。
+func (cb *ContextBuilder) WithAskUserQuestionEnabled(enabled bool) *ContextBuilder {
+	if cb == nil {
+		return cb
+	}
+	if cb.askUserQuestionEnabled == enabled {
+		return cb
+	}
+	cb.askUserQuestionEnabled = enabled
 	cb.InvalidateCache()
 	return cb
 }
@@ -155,6 +180,14 @@ func NewContextBuilder(workspace string) *ContextBuilder {
 	cb.skillCatalogSource = NewSkillCatalogSource(cb.skillsLoader)
 	if err := cb.RegisterContextSource(cb.skillCatalogSource); err != nil {
 		logger.WarnCF("agent", "Failed to register external skill catalog context source", map[string]any{
+			"error": err.Error(),
+		})
+	}
+	// T-MEM-04：记忆索引 + 今日日记从静态 system prompt 移到持久上下文消息，
+	// 使记忆变更不再破坏静态前缀缓存；来源只在其摘要变化时发布新消息。
+	cb.memoryContextSource = NewMemoryContextSource(cb)
+	if err := cb.RegisterContextSource(cb.memoryContextSource); err != nil {
+		logger.WarnCF("agent", "Failed to register memory context source", map[string]any{
 			"error": err.Error(),
 		})
 	}
@@ -239,22 +272,10 @@ func (cb *ContextBuilder) getIdentity(includeToolUseRule bool, allowedTools []st
 	)
 }
 
-func formatToolDiscoveryRule(useBM25, useRegex bool) string {
-	if !useBM25 && !useRegex {
-		return ""
-	}
-
-	var toolNames []string
-	if useBM25 {
-		toolNames = append(toolNames, `"tool_search_tool_bm25"`)
-	}
-	if useRegex {
-		toolNames = append(toolNames, `"tool_search_tool_regex"`)
-	}
-
+func formatToolDiscoveryRule() string {
 	return fmt.Sprintf(
-		`**工具发现** - 当前只显示少量工具。在因缺少工具而放弃前，先用 %s 搜索；发现的工具会在下一轮解锁。只要搜索仍有结果，就不要拒绝。`,
-		strings.Join(toolNames, " 或 "),
+		`**工具发现** - 当前只显示少量工具。在因缺少工具而放弃前，先用 %s 搜索（mode=bm25 按自然语言描述搜索，默认；mode=regex 按正则表达式匹配工具名或描述）；发现的工具会在下一轮解锁。只要搜索仍有结果，就不要拒绝。`,
+		`"tool_search"`,
 	)
 }
 
@@ -310,7 +331,7 @@ func (cb *ContextBuilder) buildSystemPromptParts(opts systemPromptBuildOptions) 
 		Slot:    PromptSlotPolicy,
 		Source:  PromptSource{ID: PromptSourcePathToolPolicy, Name: string(PromptSourcePathToolPolicy)},
 		Title:   "path tool policy",
-		Content: pathToolPolicyPrompt(opts.AllowedTools, opts.IncludeToolUseRule),
+		Content: pathToolPolicyPrompt(opts.AllowedTools, opts.IncludeToolUseRule, cb.askUserQuestionEnabled),
 		Stable:  true,
 		Cache:   PromptCacheEphemeral,
 	})
@@ -341,7 +362,7 @@ func (cb *ContextBuilder) buildSystemPromptParts(opts systemPromptBuildOptions) 
 		})
 	}
 
-	// 策略片段（DSH P-01/P-02/P-11）。它们按特性开关启用，
+	// 策略片段（P-01/P-02/P-11）。它们按特性开关启用，
 	// 关闭时不贡献任何内容——保持默认聊天 prompt 稳定。
 	if cb != nil && cb.policyPrompts.enabled() {
 		if contributed, err := cb.policyPrompts.ContributePrompt(
@@ -404,21 +425,6 @@ func (cb *ContextBuilder) buildSystemPromptParts(opts systemPromptBuildOptions) 
 		})
 	}
 
-	// 记忆上下文
-	memoryContext := cb.memory.GetMemoryContext()
-	if memoryContext != "" {
-		add(PromptPart{
-			ID:      "context.memory",
-			Layer:   PromptLayerContext,
-			Slot:    PromptSlotMemory,
-			Source:  PromptSource{ID: PromptSourceMemory, Name: "memory:workspace"},
-			Title:   "memory",
-			Content: "# 记忆\n\n" + memoryContext,
-			Stable:  true,
-			Cache:   PromptCacheEphemeral,
-		})
-	}
-
 	// 多消息发送（若启用）
 	if cb.splitOnMarker {
 		add(PromptPart{
@@ -472,6 +478,7 @@ func (cb *ContextBuilder) BuildSystemPromptWithCache() string {
 	cb.cachedAt = baseline.maxMtime
 	cb.existedAtCache = baseline.existed
 	cb.skillFilesAtCache = baseline.skillFiles
+	cb.memoryFilesAtCache = baseline.memoryFiles
 
 	logger.DebugCF("agent", "System prompt cached",
 		map[string]any{
@@ -630,6 +637,7 @@ func (cb *ContextBuilder) InvalidateCache() {
 	cb.cachedAt = time.Time{}
 	cb.existedAtCache = nil
 	cb.skillFilesAtCache = nil
+	cb.memoryFilesAtCache = nil
 
 	logger.DebugCF("agent", "System prompt cache invalidated", nil)
 }
@@ -640,13 +648,19 @@ func (cb *ContextBuilder) InvalidateCache() {
 func (cb *ContextBuilder) sourcePaths() []string {
 	agentDefinition := cb.LoadAgentDefinition()
 	paths := agentDefinition.trackedPaths(cb.workspace)
+	memoryDir := cb.memoryDir()
 	paths = append(paths,
-		filepath.Join(cb.workspace, "memory"),
-		filepath.Join(cb.workspace, "memory", "MEMORY.md"),
-		filepath.Join(cb.workspace, "memory", memoryTopicsDir),
-		filepath.Join(cb.workspace, "memory", memoryExperiences),
+		memoryDir,
+		filepath.Join(memoryDir, memoryIndexFile),
+		filepath.Join(memoryDir, memoryTopicsDir),
+		filepath.Join(memoryDir, memoryExperiences),
 	)
 	return uniquePaths(paths)
+}
+
+// memoryDir 返回工作区记忆目录。
+func (cb *ContextBuilder) memoryDir() string {
+	return filepath.Join(cb.workspace, "memory")
 }
 
 // skillRoots 返回所有可能影响 BuildSkillsSummary 输出的技能根目录
@@ -666,9 +680,10 @@ func (cb *ContextBuilder) skillRoots() []string {
 // cacheBaseline 保存文件存在性快照以及所有被跟踪路径中观测到的
 // 最新 mtime，用作缓存的参照点。
 type cacheBaseline struct {
-	existed    map[string]bool
-	skillFiles map[string]time.Time
-	maxMtime   time.Time
+	existed     map[string]bool
+	skillFiles  map[string]time.Time
+	memoryFiles map[string]time.Time
+	maxMtime    time.Time
 }
 
 // buildCacheBaseline 记录当前存在哪些被跟踪路径，并计算所有被跟踪文件
@@ -682,6 +697,7 @@ func (cb *ContextBuilder) buildCacheBaseline() cacheBaseline {
 
 	existed := make(map[string]bool, len(allPaths))
 	skillFiles := make(map[string]time.Time)
+	memoryFiles := make(map[string]time.Time)
 	var maxMtime time.Time
 
 	for _, p := range allPaths {
@@ -708,6 +724,16 @@ func (cb *ContextBuilder) buildCacheBaseline() cacheBaseline {
 		})
 	}
 
+	// T-MEM-04：递归快照 memory/ 树（索引、事实、日记）。
+	// 日记按天写入 memory/YYYYMM/YYYYMMDD.md，修改既有文件不会更新父目录 mtime，
+	// 因此仅跟踪 memory/ 顶层目录不足以发现日记/事实变更。
+	for path, modTime := range memoryTreeSnapshot(cb.memoryDir()) {
+		memoryFiles[path] = modTime
+		if modTime.After(maxMtime) {
+			maxMtime = modTime
+		}
+	}
+
 	// 如果还没有任何被跟踪文件存在（空工作区），maxMtime 为零。
 	// 此时使用一个非常早的非零时间，以便：
 	// 1. cachedAt.IsZero() 不会触发无休止的重建。
@@ -718,7 +744,7 @@ func (cb *ContextBuilder) buildCacheBaseline() cacheBaseline {
 		maxMtime = time.Unix(1, 0)
 	}
 
-	return cacheBaseline{existed: existed, skillFiles: skillFiles, maxMtime: maxMtime}
+	return cacheBaseline{existed: existed, skillFiles: skillFiles, memoryFiles: memoryFiles, maxMtime: maxMtime}
 }
 
 // sourceFilesChangedLocked 检查自上次构建缓存以来是否有工作区源文件
@@ -752,7 +778,70 @@ func (cb *ContextBuilder) sourceFilesChangedLocked() bool {
 		return true
 	}
 
+	// --- memory/ 递归文件快照（T-MEM-04）---
+	// 日记/事实文件的内容变更不更新 memory/ 顶层目录 mtime，必须比对递归摘要。
+	if memoryFilesChangedSince(cb.memoryDir(), cb.memoryFilesAtCache) {
+		return true
+	}
+
 	return false
+}
+
+// memoryTreeSnapshot 递归返回 root 下所有普通文件的 mtime 快照。
+// 目录不存在时返回空快照（而不是 nil），使"空 memory 目录"成为稳定基线。
+func memoryTreeSnapshot(root string) map[string]time.Time {
+	snp := make(map[string]time.Time)
+	_ = filepath.WalkDir(root, func(path string, d fs.DirEntry, walkErr error) error {
+		if walkErr != nil {
+			return nil
+		}
+		if d.IsDir() {
+			return nil
+		}
+		info, err := os.Stat(path)
+		if err != nil {
+			return nil
+		}
+		snp[path] = info.ModTime()
+		return nil
+	})
+	return snp
+}
+
+// memoryFilesChangedSince 将当前 memory/ 树与缓存快照对比。
+// 任何文件创建/删除/mtime 变化都返回 true；快照为 nil（未初始化）时保守视为已变化。
+func memoryFilesChangedSince(root string, filesAtCache map[string]time.Time) bool {
+	if filesAtCache == nil {
+		return true
+	}
+	for path, cached := range filesAtCache {
+		info, err := os.Stat(path)
+		if err != nil {
+			return true
+		}
+		if !info.ModTime().Equal(cached) {
+			return true
+		}
+	}
+	changed := false
+	_ = filepath.WalkDir(root, func(path string, d fs.DirEntry, walkErr error) error {
+		if walkErr != nil {
+			if !os.IsNotExist(walkErr) {
+				changed = true
+				return errWalkStop
+			}
+			return nil
+		}
+		if d.IsDir() {
+			return nil
+		}
+		if _, ok := filesAtCache[path]; !ok {
+			changed = true
+			return errWalkStop
+		}
+		return nil
+	})
+	return changed
 }
 
 // fileChangedSince 在某个被跟踪的源文件自缓存构建以来被修改、

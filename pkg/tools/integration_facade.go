@@ -8,11 +8,9 @@ import (
 )
 
 type (
-	SendCallbackWithContext  = integrationtools.SendCallbackWithContext
 	ReactionCallback         = integrationtools.ReactionCallback
 	MCPManager               = integrationtools.MCPManager
 	MCPTool                  = integrationtools.MCPTool
-	MessageTool              = integrationtools.MessageTool
 	ReactionTool             = integrationtools.ReactionTool
 	APIKeyPool               = integrationtools.APIKeyPool
 	APIKeyIterator           = integrationtools.APIKeyIterator
@@ -34,10 +32,6 @@ type (
 
 func NewMCPTool(manager MCPManager, serverName string, tool *mcp.Tool) *MCPTool {
 	return integrationtools.NewMCPTool(manager, serverName, tool)
-}
-
-func NewMessageTool() *MessageTool {
-	return integrationtools.NewMessageTool()
 }
 
 func NewReactionTool() *ReactionTool {

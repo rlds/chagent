@@ -79,7 +79,7 @@ CHAGENT_WORKSPACE=/path/workspace \
       "allow_read_outside_workspace": false,
       "max_tool_iterations": 300,
       "steering_mode": "all",
-      "max_parallel_turns": 20,
+      "max_parallel_turns": 100,
       "workspace_context": {
         "enabled": true,
         "user_global": false,
@@ -99,22 +99,28 @@ CHAGENT_WORKSPACE=/path/workspace \
     }
   },
 
+  "memory": {
+    "inject_max_tokens": 4096,
+    "maintenance": { "enabled": true, "idle_seconds": 3, "job_timeout_seconds": 60,
+                     "capture_max_bytes": 65536, "consolidate_llm": false }
+  },
   "tools": {
     "allow_read_paths": [],
     "allow_write_paths": [],
-    "read_file": { "enabled": true, "max_read_file_size": 65536 },
+    "read_file": { "enabled": true, "mode": "bytes", "max_read_file_size": 65536 },
     "write_file": { "enabled": true },
     "edit_file": { "enabled": true },
     "append_file": { "enabled": true },
-    "list_dir": { "enabled": true },
     "exec": {
       "enabled": true,
       "enable_deny_patterns": true,
       "timeout_seconds": 60
     },
     "task": { "enabled": true },
-    "todo": { "enabled": true },
     "skill_load": { "enabled": true },
+    "tooling": { "goal": { "enabled": true } },
+    "result_limits": { "max_tokens": 4000 },
+    "execute_timeout_seconds": 300,
     "web": { "enabled": false },
     "web_fetch": { "enabled": false },
     "mcp": {

@@ -1,12 +1,21 @@
-# 🔄 异步任务与 Spawn
+# 🔄 异步任务与后台执行（Subagent / Exec）
 
 > 返回 [README](../README.md)
 
-Chagent 通过 `spawn` 工具支持**异步任务执行**。主要由 **Heartbeat（心跳）** 系统使用，在不阻塞主 Agent 循环的情况下运行耗时任务。
+Chagent 支持两类“不阻塞主回合”的异步执行：
 
-## Heartbeat
+1. `subagent{async:true}`：派生独立子 agent（独立上下文、独立工具集），立即返回 `task_id`，
+   用 `list_agents`/`wait_agent`/`interrupt_agent` 跟踪与中断。
+2. `exec{background:true}`：后台 shell / PTY 会话，立即返回 `sessionId`，
+   用 `exec{action:"list"/"poll"/"read"/"write"/"kill"/"send-keys"}` 管理。
 
-心跳系统会定期检查 `workspace/HEARTBEAT.md` 中的计划任务。首次运行时会自动生成默认模板，你可以自定义它来定义快速任务（内联处理）和长任务（通过 `spawn` 委派）。
+两者完成后都会投递一次系统通知，**无需轮询**。旧委派与后台命令工具已删除，
+分别由上述两个入口吸收。
+
+## Heartbeat（心跳）
+
+心跳系统会定期检查工作区 `HEARTBEAT.md` 中的计划任务。首次运行时会自动生成默认模板，
+可自定义快速任务（内联处理）和长任务（用 `subagent{async:true}` 或 `exec{background:true}` 委派）。
 
 **`HEARTBEAT.md` 示例：**
 
@@ -15,7 +24,7 @@ Chagent 通过 `spawn` 工具支持**异步任务执行**。主要由 **Heartbea
 
 - Report current time
 
-## Long Tasks (use spawn for async)
+## 长任务（委派，非阻塞）
 
 - Search the web for AI news and summarize
 - Check email and report important messages
@@ -23,30 +32,29 @@ Chagent 通过 `spawn` 工具支持**异步任务执行**。主要由 **Heartbea
 
 **关键行为：**
 
-| 特性             | 描述                                     |
-| ---------------- | ---------------------------------------- |
-| **spawn**        | 创建异步子 Agent，不阻塞主心跳进程       |
-| **独立上下文**   | 子 Agent 拥有独立上下文，无会话历史      |
-| **message tool** | 子 Agent 通过 message 工具直接与用户通信 |
-| **非阻塞**       | spawn 后，心跳继续处理下一个任务         |
+| 特性 | 描述 |
+|---|---|
+| 异步执行 | `subagent{async:true}` / `exec{background:true}` 立即返回，不阻塞后续心跳任务 |
+| 独立上下文 | 子 agent 拥有独立上下文，无父会话历史（`agent_id` 可指定目标 agent） |
+| 完成通知 | 后台任务完成会投递一次系统通知，模型无需空转轮询 |
+| 非阻塞 | 派发后心跳继续处理下一个任务 |
+| 结果回传 | 子 agent 结果通过工具结果/通知回到父回合；文件用 `send_file` 发送 |
 
-#### 子 Agent 通信原理
+#### 子 Agent 执行原理
 
-```
+```text
 心跳触发 (Heartbeat triggers)
     ↓
 Agent 读取 HEARTBEAT.md
     ↓
-对于长任务: spawn 子 Agent
+对于长任务: subagent{async:true} / exec{background:true}
     ↓                           ↓
-继续下一个任务               子 Agent 独立工作
+继续下一个任务               子 Agent / 后台命令独立工作
     ↓                           ↓
-所有任务完成                 子 Agent 使用 "message" 工具
+所有任务完成                 完成通知回到会话；文件用 send_file
     ↓                           ↓
-响应 HEARTBEAT_OK            用户直接收到结果
+响应 HEARTBEAT_OK            用户收到结果
 ```
-
-子 Agent 可以访问工具（message, web_search 等），并且无需通过主 Agent 即可独立与用户通信。
 
 **配置：**
 
@@ -59,12 +67,39 @@ Agent 读取 HEARTBEAT.md
 }
 ```
 
-| 选项       | 默认值 | 描述                         |
-| ---------- | ------ | ---------------------------- |
-| `enabled`  | `true` | 启用/禁用心跳                |
-| `interval` | `30`   | 检查间隔，单位分钟 (最小: 5) |
+心跳间隔单位是分钟（默认 30，最小 5）；`CHAGENT_HEARTBEAT_ENABLED=false` 可禁用。
 
-**环境变量:**
+## Subagent 异步执行
 
-- `CHAGENT_HEARTBEAT_ENABLED=false` 禁用
-- `CHAGENT_HEARTBEAT_INTERVAL=60` 更改间隔
+```json
+{"task": "检查服务器日志并总结异常", "async": true, "label": "log-check"}
+```
+
+- 返回 `task_id`（如 `subagent-1`）；同一次派发可带 `agent_id`（受 allowlist 限制、禁止委托自身）
+  与 `timeout_seconds`。
+- `list_agents`：列出本会话可见任务（可按 `status` 过滤）。
+- `wait_agent`：等待结束并返回结果摘要；超时明确报错。
+- `interrupt_agent`：请求中断；仅对支持取消的运行中任务生效。
+- 同步模式（`async:false`，默认）直接返回结果，不登记控制面。
+
+## Exec 后台会话
+
+```json
+{"action": "run", "command": "go test ./...", "background": true}
+```
+
+- 返回 `sessionId`；用 `list` 查看、`poll`（`wait_seconds`）等待新输出/完成、
+  `read`（`tail_lines`/`max_bytes`）读取、`write`/`send-keys` 输入、`kill` 终止。
+- `pty:true` 支持交互式命令。
+- 输出缓冲 1 MiB；会话 30 分钟后清理；后台完成会投递一次通知。
+
+## 选择建议
+
+| 场景 | 入口 |
+|---|---|
+| 需要独立 agent 上下文/模型/工具集的复杂子任务 | `subagent{async:true}` |
+| 单 agent 内部并行、需要跨回合跟踪的任务 | `subagent{async:true}` + `list_agents`/`wait_agent` |
+| 长命令、构建、测试、需要 PTY 的交互 | `exec{background:true}`（交互加 `pty:true`） |
+| 想同步拿结果、不值得独立上下文的短任务 | `subagent`（默认同步） |
+
+工具清单与开关见 [工具参考](../reference/tools.zh.md)。

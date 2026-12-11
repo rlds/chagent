@@ -149,6 +149,11 @@ type turnExecution struct {
 	gracefulTerminal    bool
 	useNativeSearch     bool
 
+	// requestBudgetCompacted 记录本回合是否已经为“请求预算”执行过强压。
+	// 每迭代最多强压一次，避免工具结果反复增长时重复丢弃完整回合；
+	// 后续迭代仍会执行幂等的工具结果裁剪。
+	requestBudgetCompacted bool
+
 	// 阶段跟踪
 	phase LLMPhase
 
@@ -196,6 +201,8 @@ type turnState struct {
 	skillContextTrace []SkillContextSnapshot
 	toolKinds         []string
 	toolExecutions    []ToolExecutionRecord
+	// memoryAuditBefore 是本回合首次 exec 前的 memory 文件指纹基线（T-MEM-02 回合末审计）。
+	memoryAuditBefore map[string]memoryFileFingerprint
 	turnCtx           *TurnContext
 
 	channel     string
@@ -257,7 +264,7 @@ type turnState struct {
 	contextTouches []string
 
 	// pendingStepContexts 保存由工具执行排队（例如 loop-guard 通知）的合成上下文消息，
-	// 由 pre-step 注入器在下一次 LLM 请求前刷新。它对应 DSH 的
+	// 由 pre-step 注入器在下一次 LLM 请求前刷新。它对应参考实现的
 	// “additionalContexts 被推入下一步收件箱”契约，因此工具绝不直接编辑 tool/assistant 消息。
 	pendingStepContexts []providers.Message
 
@@ -772,6 +779,11 @@ func normalizeMessageForComparison(msg providers.Message) providers.Message {
 	msg.PromptLayer = ""
 	msg.PromptSlot = ""
 	msg.PromptSource = ""
+	// CreatedAt 由会话存储在本条消息落库时补写；活动回合记录的是落库前的副本，
+	// 因此它属于纯运行时元数据，不参与“已持久化尾部”的语义比较。
+	// 不清理它会让 splitHistoryForActiveTurn 在真实链路中永远匹配失败，
+	// 从而失去对当前回合尾部的保护。
+	msg.CreatedAt = nil
 
 	if len(msg.Media) == 0 {
 		msg.Media = nil

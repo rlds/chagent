@@ -12,7 +12,7 @@
   - 合成回合文本（中断提示、任务续跑、图片占位、子代理结果）全部中文；
   - 默认回复（空响应 / 工具迭代上限 / 附件已发送）已中文（由 agent-loop owner 完成）。
   - 运行时 dump（overlay 探针）审计结果：**英文候选 0 条**（见 `build/functest-20261030/model-text/dump-audit.txt`）。
-- **翻译轮后全仓模型可见文本已全部中文化**：pipeline_execute/tool_batch/tool_result_prune/agent_command/agent_message/pipeline_llm/commands、pkg/tools 核心/integration/dsh、normalization/diff/MCP 标记等均已由 task-42..47 完成；最终扫描仅剩机器协议/技术标识/内部非模型例外，见 §8。
+- **翻译轮后全仓模型可见文本已全部中文化**：pipeline_execute/tool_batch/tool_result_prune/agent_command/agent_message/pipeline_llm/commands、pkg/tools 核心/integration、normalization/diff/MCP 标记等均已由 task-42..47 完成；最终扫描仅剩机器协议/技术标识/内部非模型例外，见 §8。
 
 ## 1. 判定标准
 
@@ -74,9 +74,9 @@
 ### 2.4 工具说明与参数（`pkg/tools/**`）
 
 - **参数 description**：全量扫描无英文（脚本对 `Parameters()` 中 `"description"` 值检查）。
-- **`Description()`**：**发现 1 处英文**：`pkg/tools/cron.go:84`（"Schedule, inspect, and update reminders…"）→ 待工具 owner 补译。
+- **`Description()`**：全量工具 Description 均为中文。
 - 其余工具 Description 均中文（脚本仅列出该 1 处）。
-- **工具结果/包装标记仍有英文**（72 条扫描候选，非本任务写域）：`pkg/tools/normalization.go:18-237`、`pkg/tools/integration/helpers.go:20-21`、`pkg/tools/shared/diff_result.go:14-17`、`pkg/tools/integration/mcp_tool.go:474`、`pkg/tools/integration/web.go:2285`、`pkg/tools/toolloop.go:177,193`、`pkg/tools/delegate.go:67-100`、`pkg/tools/dsh/goal/**`、`pkg/tools/dsh/mcpresources/tools.go:218` 等。
+- **工具结果/包装标记仍有英文**（72 条扫描候选，非本任务写域）：`pkg/tools/normalization.go:18-237`、`pkg/tools/integration/helpers.go:20-21`、`pkg/tools/shared/diff_result.go:14-17`、`pkg/tools/integration/mcp_tool.go:474`、`pkg/tools/integration/web.go:2285`、`pkg/tools/toolloop.go:177,193`、`pkg/tools/goal/**`、`pkg/tools/mcpresources/tools.go:218` 等。
 
 ## 3. 合理例外清单（允许英文）
 
@@ -116,8 +116,7 @@ scripts/check-model-visible-chinese.py --json pkg/tools
 | `pkg/agent/tool_batch.go` | 批调度合成工具结果英文：`:20,84,176,183` | task-42/43/44 |
 | `pkg/agent/tool_result_prune.go` | 裁剪标记英文：`:18,131`（会进入模型上下文） | task-43（context owner） |
 | `pkg/agent/agent_command.go` / `agent_message.go` / `pipeline_llm.go` | 命令回复/用户提示英文（面向用户，不进入模型上下文） | task-42/43/44 |
-| `pkg/tools/cron.go:84` | 工具 Description 英文 | 工具 owner |
-| `pkg/tools/**` 结果/包装标记 | 72 条扫描候选（normalization/diff/MCP/web/toolloop/delegate/dsh-goal 等） | 工具 owner |
+| `pkg/tools/**` 结果/包装标记 | 72 条扫描候选（normalization/diff/MCP/web/toolloop/委派/goal 等） | 工具 owner |
 
 ## 6. 本次修改与验证
 
@@ -142,7 +141,7 @@ scripts/check-model-visible-chinese.py pkg/agent # 仅剩内部元数据候选�
 
 - [工具参考](tools.zh.md)
 - [中文 Prompt 定稿](../design/agent-workspace-context-prompts.zh.md)
-- [DSH 迁移报告](../design/dsh-migration-report.zh.md)
+- [参考实现 迁移报告](../design/tool-migration-report.zh.md)
 
 
 ## 8. 最终审计（翻译轮后，2026-11-02）
@@ -174,6 +173,11 @@ scripts/check-model-visible-chinese.py pkg/agent # 仅剩内部元数据候选�
 
 ## 10. 任务与记忆策略（2026-11-11，按用户要求）
 
+> 2026-12-10 更新：工具合并轮后，P-21 任务判定与 `tasks/TASKS.md` 任务板已从默认 prompt 移除
+> （多步跟踪交给 `task_update{todos}` 与平台任务状态）；P-22 记忆策略改为“由独立维护任务
+> 合并/去重/删除，不在当前 turn 清理”，并推荐 `memory_edit{action:"add_fact"}`。本节保留
+> 为历史变更记录，现行文本见 `pkg/agent/prompt_policy.go` 与 [工具参考](tools.zh.md)。
+
 要求：默认 system prompt 增加“会话内容是否是需要执行的任务”的判定；需要执行的任务记录到专门文件；执行期间新增用户输入区分“原任务补充”与“新需求任务”；全部任务完成后标记完成并移入任务日志；遗留未完成任务按创建时间判定是否继续执行，并在输出中明确任务与判定；记忆只保留核心内容，清理历史堆积、临时状态与已恢复的异常，并在最终输出说明清理。
 
 | 区域 | 修改 |
@@ -181,7 +185,7 @@ scripts/check-model-visible-chinese.py pkg/agent # 仅剩内部元数据候选�
 | 任务策略 | 新增 `kernel.task_policy`（P-21）：任务判定、`tasks/TASKS.md` 记录格式、新增输入归类、完成标记与 `tasks/TASK_LOG.md` 归档、7 天遗留任务判定与输出要求 |
 | 记忆策略 | 新增 `kernel.memory_policy`（P-22）：`memory/MEMORY.md` 只保留跨会话核心内容；清理历史/一次性/临时/已恢复异常；清理结果在最终输出说明 |
 | identity | 文件工具可用时新增强调：`**任务判定**`；`**记忆**` 扩写为核心内容与清理要求 |
-| 门控 | 两条策略在 `read_file` 且 `write_file`/`edit_file` 可用时默认注入；`todo_write`/`task_update` 可用时追加协同句；工具规则禁用或缺少文件工具时整段省略 |
+| 门控 | 记忆策略在 `read_file` 且 `write_file`/`edit_file` 可用时默认注入；`task_update{todos}` 可用时追加协同句；工具规则禁用或缺少文件工具时整段省略 |
 | 任务文件 | 任务板由运行时按需创建，不依赖仓库模板 |
 | 测试 | 新增 `TestTaskAndMemoryPolicyPromptEnabledByDefault`、`TestTaskAndMemoryPolicyPromptRequiresFileTools`；i18n 断言补入两个中文标题；`pkg/agent` 全绿 |
 

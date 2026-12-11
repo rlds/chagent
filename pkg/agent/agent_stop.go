@@ -43,7 +43,6 @@ func (al *AgentLoop) tryHandleStopCommand(
 	if al.channelManager != nil {
 		al.channelManager.InvokeTypingStop(msg.Channel, msg.ChatID)
 	}
-	al.resetMessageToolRound(sessionKey)
 	al.PublishResponseIfNeeded(ctx, msg.Channel, msg.ChatID, sessionKey, reply, "", nil)
 	return true
 }
@@ -104,19 +103,4 @@ func (al *AgentLoop) takePendingStop(sessionKey string) bool {
 	}
 	_, ok := al.pendingStops.LoadAndDelete(sessionKey)
 	return ok
-}
-
-func (al *AgentLoop) resetMessageToolRound(sessionKey string) {
-	if strings.TrimSpace(sessionKey) == "" {
-		return
-	}
-	if registry := al.GetRegistry(); registry != nil {
-		if agent := registry.GetDefaultAgent(); agent != nil {
-			if tool, ok := agent.Tools.Get("message"); ok {
-				if resetter, ok := tool.(interface{ ResetSentInRound(sessionKey string) }); ok {
-					resetter.ResetSentInRound(sessionKey)
-				}
-			}
-		}
-	}
 }
