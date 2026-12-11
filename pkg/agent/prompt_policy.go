@@ -156,7 +156,7 @@ func pathToolPolicyPrompt(allowedTools []string, includeToolUse, askUserQuestion
 
 	b.WriteString("\n\n## 内部工具与代码\n\n")
 	b.WriteString("- 临时代码最小只读，禁写工作区根目录/密钥/破坏性操作；确需写代码按通用性实现并记录功能类别。\n")
-	b.WriteString("- 同类功能≥3次沉淀到 `tools/reusable/<category>/`（脚本+README+使用条件），后续直接调用；索引维护在 `tools/reusable/index.md`。\n")
+	b.WriteString("- 同类功能≥3次沉淀到 `tools/reusable/<category>/`（脚本+README+使用条件），后续直接调用；同时更新 `tools/reusable/index.md`，并用 memory_edit add_fact 写入工具条目（类别、路径、使用条件、Why/Evidence/tags），供后续 memory_search 命中。\n")
 
 	b.WriteString("\n\n## 任务与表达\n\n")
 	b.WriteString("- 先准确理解用户意图与约束；严格按用户提交的任务和验收条件执行，不擅自扩大或缩减范围。\n")

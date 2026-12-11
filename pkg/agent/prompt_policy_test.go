@@ -592,7 +592,9 @@ func TestInternalToolCodePolicyPromptRules(t *testing.T) {
 		"禁写工作区根目录/密钥/破坏性操作",
 		"按通用性实现并记录功能类别",
 		"同类功能≥3次沉淀到 `tools/reusable/<category>/`",
-		"索引维护在 `tools/reusable/index.md`",
+		"更新 `tools/reusable/index.md`",
+		"memory_edit add_fact 写入工具条目",
+		"供后续 memory_search 命中",
 	)
 }
 

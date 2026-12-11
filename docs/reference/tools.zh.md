@@ -92,6 +92,10 @@ chess 投影三条路径都恒注册**，并被子代理克隆继承。`ask_user
 - 确需写代码时按可复用方式实现，并记录功能类别；同类功能累计 3 次及以上时必须沉淀为通用工具。
 - 通用工具固定放在 `tools/reusable/<category>/`，必须包含脚本、README、使用条件与示例；
   在 `tools/reusable/index.md` 维护类别、使用次数、路径和适用条件，后续同类任务直接调用。
+- 工具沉淀时必须同时用 `memory_edit{action:"add_fact"}` 写入长期记忆条目：
+  标题包含类别与工具名，Why 说明重复场景，How to apply 写清调用入口/使用条件，
+  Evidence 记录 index 路径与 README/测试，tags 使用 `tool`、`reusable`、`<category>`；
+  `MEMORY.md` 索引由系统自动重建，禁止手写。
 
 ## 工具开关
 
