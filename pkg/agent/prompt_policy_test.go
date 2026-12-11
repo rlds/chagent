@@ -584,6 +584,15 @@ func TestAttachmentPromptRules(t *testing.T) {
 	}
 }
 
+func TestJsonQueryNoInlinePythonPromptRule(t *testing.T) {
+	prompt := pathToolPolicyPrompt([]string{"json_query", "exec", "read_file"}, true, false)
+	assertPromptContains(t, prompt,
+		"JSON 读取用 json_query",
+		"禁止用 exec 内联 Python/heredoc 解析 JSON",
+		"复杂计算才允许最小只读 Python",
+	)
+}
+
 func TestToolSkillPriorityPromptRules(t *testing.T) {
 	prompt := pathToolPolicyPrompt([]string{"exec", "read_file", "write_file", "skill"}, true, false)
 	assertPromptContains(t, prompt,

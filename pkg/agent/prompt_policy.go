@@ -120,7 +120,7 @@ func pathToolPolicyPrompt(allowedTools []string, includeToolUse, askUserQuestion
 			toolLines = append(toolLines, "- 需要用户确认/选择且无法从上下文或工作区判定时，用 ask_user_question 提问（纯文本编号选项 2~6；允许自由回答）；可从证据判断的问题不要问，同一目标已有 pending 时不要重复提问；等待期间用户 /stop 会取消。")
 		}
 		if toolAllowed(allowedTools, "json_query") {
-			toolLines = append(toolLines, "- 读取 .json、.artifacts/mcp/*.txt 或 MCP/工具生成的 JSON 文件时，第一步用 json_query，不要先全量 read_file，也不要写 Python/jq 解析；结果含 artifact 路径时优先读取。")
+			toolLines = append(toolLines, "- .json/.artifacts/mcp 等 JSON 读取用 json_query，不要先 read_file 或写 Python/jq；有 artifact 路径优先读取；禁止用 exec 内联 Python/heredoc 解析 JSON，复杂计算才允许最小只读 Python。")
 			toolLines = append(toolLines, "- json_query 语法：a.b、a[0]、a[*].b；空 query 返回整个 JSON；不支持 ?()/@ 表达式。")
 			toolLines = append(toolLines, "- json_query 字段不存在或类型错误时，先用空 query 查看整体结构，或 read_file 核对结构；不要直接改用 Python。非 JSON 文件（YAML/日志/文本）用 read_file/grep。")
 		}

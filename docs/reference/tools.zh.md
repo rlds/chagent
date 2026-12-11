@@ -82,6 +82,8 @@ chess 投影三条路径都恒注册**，并被子代理克隆继承。`ask_user
 - **执行超时**：每个工具默认执行超时 **300 秒**（`tools.execute_timeout_seconds` 可改，0=使用内核默认）；
   工具自身更短的超时（如 `exec.timeout`）仍然生效。超时返回明确错误，不静默成功。
 - `read_file` 分页、`exec` 的 `tail_lines`/`max_bytes`、`json_query` 的 `limit` 是主动控制结果体积的首选方式。
+- JSON/MCP artifact 读取优先 `json_query`；禁止用 `exec` 内联 Python/heredoc 解析 JSON，
+  只有 `json_query` 无法表达的复杂计算才允许最小只读 Python。
 
 ## 工具开关
 
