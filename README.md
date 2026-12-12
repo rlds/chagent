@@ -25,7 +25,7 @@ CHAGENT_CONFIG=/path/to/workspace/config.json \
 - `POST /reload`
 - `GET /pico/ws?session_id=...`（`Authorization: Bearer <pico token>`）
 
-收到 `SIGTERM` 后会在 5 秒内退出并清理 pid 文件。
+收到 `SIGTERM` 后按分级预算退出并清理 pid 文件：正常路径通常远快于 5 秒；dispatcher/溢流泵等待上限 5 秒，网关整体 graceful 预算 15 秒（超时后继续退出流程）。`/reload` 或 `hot_reload` 之后的进程同样适用。
 
 ## 最小配置
 
