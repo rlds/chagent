@@ -494,9 +494,10 @@ func (c StreamingConfig) WithDefaults(throttleSeconds, minGrowthChars int) Strea
 
 // PicoMediaDownloadConfig 控制 pico 入站 URL 媒体下载（图片/文件）。
 //
-// URL 是服务端下发的通用直链（可自带 expires/token），chagent 直接使用已有
-// utils.DownloadFile 下载，不再做自定义 SSRF/allowlist/多层转链。
-// allowed_hosts 为兼容旧配置保留，当前简单下载路径不使用。
+// URL 是服务端下发的通用直链（可自带 expires/token），chagent 使用
+// utils.DownloadFile 下载，并启用与 web_fetch 相同的私网阻断基线：
+// 回环/私网/链路本地/云元数据地址默认拒绝（含 DNS 解析与重定向目标）。
+// allowed_hosts 为显式放行的 IP/CIDR，与 tools.web.private_host_whitelist 叠加。
 // max_image_bytes / max_file_bytes 为 0 时使用 16MB / 50MB 默认值。
 type PicoMediaDownloadConfig struct {
 	AllowedHosts  []string `json:"allowed_hosts,omitempty"  yaml:"-"`

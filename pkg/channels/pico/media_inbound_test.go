@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -270,7 +271,10 @@ func TestPrepareInboundMedia_RejectsOversizedDownload(t *testing.T) {
 	bc := &config.Channel{Type: config.ChannelPico, Enabled: true}
 	cfg := &config.PicoSettings{}
 	cfg.SetToken("test-token")
-	cfg.MediaDownload = config.PicoMediaDownloadConfig{MaxFileBytes: 512}
+	cfg.MediaDownload = config.PicoMediaDownloadConfig{
+		MaxFileBytes: 512,
+		AllowedHosts: []string{"127.0.0.1"},
+	}
 	ch, err := NewPicoChannel(bc, cfg, msgBus, WithWorkspace(t.TempDir()))
 	if err != nil {
 		t.Fatalf("NewPicoChannel: %v", err)
@@ -293,7 +297,7 @@ func TestHandleMessageSend_TypelessDataURLImageCompatibility(t *testing.T) {
 	bc := &config.Channel{Type: config.ChannelPico, Enabled: true}
 	cfg := &config.PicoSettings{}
 	cfg.SetToken("test-token")
-	ch, err := NewPicoChannel(bc, cfg, msgBus, WithWorkspace(t.TempDir()))
+	ch, err := NewPicoChannel(bc, cfg, msgBus, WithWorkspace(t.TempDir()), WithPrivateHostWhitelist([]string{"127.0.0.1"}))
 	if err != nil {
 		t.Fatalf("NewPicoChannel: %v", err)
 	}
@@ -331,7 +335,7 @@ func TestHandleMessageSend_DownloadsTextLinkImage(t *testing.T) {
 	bc := &config.Channel{Type: config.ChannelPico, Enabled: true}
 	cfg := &config.PicoSettings{}
 	cfg.SetToken("test-token")
-	ch, err := NewPicoChannel(bc, cfg, msgBus, WithWorkspace(t.TempDir()))
+	ch, err := NewPicoChannel(bc, cfg, msgBus, WithWorkspace(t.TempDir()), WithPrivateHostWhitelist([]string{"127.0.0.1"}))
 	if err != nil {
 		t.Fatalf("NewPicoChannel: %v", err)
 	}
@@ -375,7 +379,7 @@ func TestHandleMessageSend_DownloadsTextLinkFile(t *testing.T) {
 	bc := &config.Channel{Type: config.ChannelPico, Enabled: true}
 	cfg := &config.PicoSettings{}
 	cfg.SetToken("test-token")
-	ch, err := NewPicoChannel(bc, cfg, msgBus, WithWorkspace(workspace))
+	ch, err := NewPicoChannel(bc, cfg, msgBus, WithWorkspace(workspace), WithPrivateHostWhitelist([]string{"127.0.0.1"}))
 	if err != nil {
 		t.Fatalf("NewPicoChannel: %v", err)
 	}
@@ -405,5 +409,114 @@ func TestHandleMessageSend_DownloadsTextLinkFile(t *testing.T) {
 		}
 	case <-time.After(2 * time.Second):
 		t.Fatal("timed out waiting for inbound text-link file")
+	}
+}
+
+// newMediaGuardTestChannel 构造用于 SSRF 测试的 pico 渠道。
+func newMediaGuardTestChannel(t *testing.T, mediaCfg config.PicoMediaDownloadConfig, whitelist []string) *PicoChannel {
+	t.Helper()
+	bc := &config.Channel{Type: config.ChannelPico, Enabled: true}
+	cfg := &config.PicoSettings{MediaDownload: mediaCfg}
+	cfg.SetToken("test-token")
+	ch, err := NewPicoChannel(
+		bc, cfg, bus.NewMessageBus(),
+		WithWorkspace(t.TempDir()),
+		WithPrivateHostWhitelist(whitelist),
+	)
+	if err != nil {
+		t.Fatalf("NewPicoChannel: %v", err)
+	}
+	ch.ctx = context.Background()
+	return ch
+}
+
+// TestPrepareInboundMedia_BlocksLoopbackByDefault 校验未配置白名单时，入站 URL
+// 下载默认阻断回环地址，且不会向目标发起请求。
+func TestPrepareInboundMedia_BlocksLoopbackByDefault(t *testing.T) {
+	var hits atomic.Int64
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits.Add(1)
+		w.Header().Set("Content-Type", "image/png")
+		_, _ = w.Write(testPNGBytes(t))
+	}))
+	defer srv.Close()
+
+	ch := newMediaGuardTestChannel(t, config.PicoMediaDownloadConfig{}, nil)
+	_, _, err := ch.prepareInboundMedia(context.Background(), map[string]any{
+		"media": []any{srv.URL + "/image.png"},
+	})
+	if err == nil {
+		t.Fatal("loopback URL must be blocked by default")
+	}
+	if got := inboundMediaErrorCode(err); got != "media_download_failed" {
+		t.Fatalf("error code = %q, want media_download_failed", got)
+	}
+	if hits.Load() != 0 {
+		t.Fatalf("blocked URL must not be requested, hits=%d", hits.Load())
+	}
+}
+
+// TestPrepareInboundMedia_BlocksLocalhostIPv6AndMetadata 覆盖 localhost、
+// IPv6 回环、私网与云元数据地址。
+func TestPrepareInboundMedia_BlocksLocalhostIPv6AndMetadata(t *testing.T) {
+	ch := newMediaGuardTestChannel(t, config.PicoMediaDownloadConfig{}, nil)
+	for _, rawURL := range []string{
+		"http://localhost:1/image.png",
+		"http://[::1]:1/image.png",
+		"http://10.0.0.1/image.png",
+		"http://169.254.169.254/latest/meta-data/iam/security-credentials/",
+	} {
+		_, _, err := ch.prepareInboundMedia(context.Background(), map[string]any{
+			"media": []any{rawURL},
+		})
+		if err == nil {
+			t.Fatalf("%s must be blocked", rawURL)
+		}
+		if got := inboundMediaErrorCode(err); got != "media_download_failed" {
+			t.Fatalf("%s error code = %q, want media_download_failed", rawURL, got)
+		}
+	}
+}
+
+// TestPrepareInboundMedia_BlocksRedirectToPrivateTarget 校验首跳被白名单放行时，
+// 重定向到云元数据地址仍会被阻断。
+func TestPrepareInboundMedia_BlocksRedirectToPrivateTarget(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, "http://169.254.169.254/latest/meta-data/", http.StatusFound)
+	}))
+	defer srv.Close()
+
+	ch := newMediaGuardTestChannel(t,
+		config.PicoMediaDownloadConfig{AllowedHosts: []string{"127.0.0.1"}}, nil)
+	_, _, err := ch.prepareInboundMedia(context.Background(), map[string]any{
+		"media": []any{srv.URL + "/image.png"},
+	})
+	if err == nil {
+		t.Fatal("redirect to metadata must be blocked")
+	}
+	if got := inboundMediaErrorCode(err); got != "media_download_failed" {
+		t.Fatalf("error code = %q, want media_download_failed", got)
+	}
+}
+
+// TestPrepareInboundMedia_AllowsWhitelistedLoopback 确认显式白名单仍可用于
+// 本机/内网合法下载（与 web_fetch 私网白名单语义一致）。
+func TestPrepareInboundMedia_AllowsWhitelistedLoopback(t *testing.T) {
+	png := testPNGBytes(t)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "image/png")
+		_, _ = w.Write(png)
+	}))
+	defer srv.Close()
+
+	ch := newMediaGuardTestChannel(t, config.PicoMediaDownloadConfig{}, []string{"127.0.0.1"})
+	media, _, err := ch.prepareInboundMedia(context.Background(), map[string]any{
+		"media": []any{srv.URL + "/image.png"},
+	})
+	if err != nil {
+		t.Fatalf("whitelisted loopback must succeed: %v", err)
+	}
+	if len(media) != 1 || !strings.HasPrefix(media[0], "data:image/png;base64,") {
+		t.Fatalf("media = %#v, want png data URL", media)
 	}
 }

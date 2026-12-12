@@ -20,7 +20,15 @@ func init() {
 				return nil, channels.ErrSendFailed
 			}
 			// 注入 workspace：URL 文件附件落盘到 <workspace>/.chagent/attachments。
-			ch, err := NewPicoChannel(bc, c, b, WithWorkspace(cfg.WorkspacePath()))
+			// 注入与 web_fetch 相同的私网白名单：入站 URL 下载默认阻断内网/元数据地址，
+			// 仅放行显式配置的 IP/CIDR（channels.pico.media_download.allowed_hosts 另行叠加）。
+			ch, err := NewPicoChannel(
+				bc,
+				c,
+				b,
+				WithWorkspace(cfg.WorkspacePath()),
+				WithPrivateHostWhitelist(cfg.Tools.Web.PrivateHostWhitelist),
+			)
 			if err != nil {
 				return nil, err
 			}

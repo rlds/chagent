@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/rlds/chagent/pkg/media"
@@ -56,6 +57,7 @@ func TestLoadImage_URLSuccess(t *testing.T) {
 
 	store := media.NewFileMediaStore()
 	tool := NewLoadImageTool(t.TempDir(), false, 0, store)
+	tool.SetPrivateHostWhitelist([]string{"127.0.0.1"})
 	ctx := WithToolContext(context.Background(), "pico", "chat-url")
 
 	result := tool.Execute(ctx, map[string]any{"url": srv.URL + "/photo.png"})
@@ -103,6 +105,7 @@ func TestLoadImage_URLDownloadFailure(t *testing.T) {
 
 	store := media.NewFileMediaStore()
 	tool := NewLoadImageTool(t.TempDir(), false, 0, store)
+	tool.SetPrivateHostWhitelist([]string{"127.0.0.1"})
 	ctx := WithToolContext(context.Background(), "pico", "chat-url")
 
 	result := tool.Execute(ctx, map[string]any{"url": srv.URL + "/a.png"})
@@ -120,6 +123,7 @@ func TestLoadImage_URLRejectsNonImage(t *testing.T) {
 
 	store := media.NewFileMediaStore()
 	tool := NewLoadImageTool(t.TempDir(), false, 0, store)
+	tool.SetPrivateHostWhitelist([]string{"127.0.0.1"})
 	ctx := WithToolContext(context.Background(), "pico", "chat-url")
 
 	result := tool.Execute(ctx, map[string]any{"url": srv.URL + "/a.pdf"})
@@ -142,6 +146,7 @@ func TestLoadImage_URLPassesThroughExpiresToken(t *testing.T) {
 
 	store := media.NewFileMediaStore()
 	tool := NewLoadImageTool(t.TempDir(), false, 0, store)
+	tool.SetPrivateHostWhitelist([]string{"127.0.0.1"})
 	ctx := WithToolContext(context.Background(), "pico", "chat-url")
 	result := tool.Execute(ctx, map[string]any{
 		"url": srv.URL + "/photo.png?expires=1893456000&token=abc123",
@@ -160,5 +165,67 @@ func TestLoadImage_MissingPathAndURL(t *testing.T) {
 	result := tool.Execute(ctx, map[string]any{})
 	if !result.IsError || !strings.Contains(result.ForLLM, "path 或 url") {
 		t.Fatalf("expected path/url required error, got %q", result.ForLLM)
+	}
+}
+
+// TestLoadImage_URLBlocksPrivateTargetWithoutWhitelist 校验 load_image 的 URL
+// 下载默认阻断回环地址（与 web_fetch 相同的 SSRF 基线），且不会发起请求。
+func TestLoadImage_URLBlocksPrivateTargetWithoutWhitelist(t *testing.T) {
+	var hits atomic.Int64
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits.Add(1)
+		w.Header().Set("Content-Type", "image/png")
+		_, _ = w.Write(loadImageTestPNG(t))
+	}))
+	defer srv.Close()
+
+	store := media.NewFileMediaStore()
+	tool := NewLoadImageTool(t.TempDir(), false, 0, store)
+	ctx := WithToolContext(context.Background(), "pico", "chat-url")
+
+	result := tool.Execute(ctx, map[string]any{"url": srv.URL + "/photo.png"})
+	if !result.IsError || !strings.Contains(result.ForLLM, "下载图片失败") {
+		t.Fatalf("private URL must be blocked, got %q", result.ForLLM)
+	}
+	if hits.Load() != 0 {
+		t.Fatalf("blocked URL must not be requested, hits=%d", hits.Load())
+	}
+}
+
+// TestLoadImage_URLBlocksLocalhostIPv6AndMetadata 覆盖 localhost/IPv6 回环/云元数据。
+func TestLoadImage_URLBlocksLocalhostIPv6AndMetadata(t *testing.T) {
+	store := media.NewFileMediaStore()
+	tool := NewLoadImageTool(t.TempDir(), false, 0, store)
+	ctx := WithToolContext(context.Background(), "pico", "chat-url")
+
+	for _, rawURL := range []string{
+		"http://localhost:1/photo.png",
+		"http://[::1]:1/photo.png",
+		"http://169.254.169.254/latest/meta-data/iam/security-credentials/",
+		"http://10.0.0.1/photo.png",
+	} {
+		result := tool.Execute(ctx, map[string]any{"url": rawURL})
+		if !result.IsError || !strings.Contains(result.ForLLM, "下载图片失败") {
+			t.Fatalf("%s must be blocked, got %q", rawURL, result.ForLLM)
+		}
+	}
+}
+
+// TestLoadImage_URLBlocksRedirectToPrivateTarget 校验重定向后的私网目标同样被阻断。
+func TestLoadImage_URLBlocksRedirectToPrivateTarget(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, "http://169.254.169.254/latest/meta-data/", http.StatusFound)
+	}))
+	defer srv.Close()
+
+	store := media.NewFileMediaStore()
+	tool := NewLoadImageTool(t.TempDir(), false, 0, store)
+	// 只放行首跳的 127.0.0.1，重定向目标 169.254.169.254 仍应被阻断。
+	tool.SetPrivateHostWhitelist([]string{"127.0.0.1"})
+	ctx := WithToolContext(context.Background(), "pico", "chat-url")
+
+	result := tool.Execute(ctx, map[string]any{"url": srv.URL + "/redirect.png"})
+	if !result.IsError || !strings.Contains(result.ForLLM, "下载图片失败") {
+		t.Fatalf("redirect to metadata must be blocked, got %q", result.ForLLM)
 	}
 }

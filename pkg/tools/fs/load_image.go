@@ -30,6 +30,9 @@ type LoadImageTool struct {
 	maxFileSize int
 	mediaStore  media.MediaStore
 	allowPaths  []*regexp.Regexp
+	// privateHostWhitelist 是 URL 下载允许的私网地址（IP/CIDR），
+	// 与 web_fetch 的 tools.web.private_host_whitelist 使用同一基线。
+	privateHostWhitelist []string
 
 	defaultChannel string
 	defaultChatID  string
@@ -91,6 +94,12 @@ func (t *LoadImageTool) SetContext(channel, chatID string) {
 
 func (t *LoadImageTool) SetMediaStore(store media.MediaStore) {
 	t.mediaStore = store
+}
+
+// SetPrivateHostWhitelist 设置 URL 下载允许的私网地址（IP/CIDR）。
+// 未设置时回环/私网/链路本地/云元数据地址全部拒绝。
+func (t *LoadImageTool) SetPrivateHostWhitelist(entries []string) {
+	t.privateHostWhitelist = append([]string(nil), entries...)
 }
 
 func (t *LoadImageTool) Execute(ctx context.Context, args map[string]any) *ToolResult {
@@ -157,12 +166,15 @@ func (t *LoadImageTool) Execute(ctx context.Context, args map[string]any) *ToolR
 		}
 		filename = filepath.Base(resolved)
 	} else {
-		// url 新行为：复用 chagent 已有 utils.DownloadFile 直接下载通用直链，
-		// 不实现额外鉴权/受众/多层转链；下载后仍走 MediaStore + Media 管线。
+		// url 新行为：复用 chagent 已有 utils.DownloadFile 下载通用直链，
+		// 启用与 web_fetch 相同的私网阻断基线（含 DNS 解析与重定向目标）；
+		// 下载后仍走 MediaStore + Media 管线。
 		filename = imageFilenameFromURL(rawURL, "")
 		downloaded := utils.DownloadFile(rawURL, filename, utils.DownloadOptions{
-			Timeout:      15 * time.Second,
-			LoggerPrefix: "load_image",
+			Timeout:              15 * time.Second,
+			LoggerPrefix:         "load_image",
+			BlockPrivateTargets:  true,
+			PrivateHostWhitelist: t.privateHostWhitelist,
 		})
 		if downloaded == "" {
 			return ErrorResult("下载图片失败：URL 不可访问或服务端返回非 200")

@@ -280,6 +280,9 @@ type PicoChannel struct {
 	deleteMessageFn func(context.Context, string, string) error
 	// workspace 是文件附件落盘根目录；为空时 URL 文件附件会返回明确错误。
 	workspace string
+	// privateHostWhitelist 是入站 URL 下载的私网白名单（IP/CIDR），
+	// 与 web_fetch 的 tools.web.private_host_whitelist 共用同一基线。
+	privateHostWhitelist []string
 
 	// 写泵与慢消费者统计（观测用，原子计数）。
 	writeQueueDrops    atomic.Uint64
@@ -293,6 +296,14 @@ type PicoChannelOption func(*PicoChannel)
 // WithWorkspace 注入文件附件落盘的 workspace 根目录。
 func WithWorkspace(path string) PicoChannelOption {
 	return func(c *PicoChannel) { c.workspace = strings.TrimSpace(path) }
+}
+
+// WithPrivateHostWhitelist 注入入站 URL 下载允许的私网地址（IP/CIDR）。
+// 未注入时默认阻断回环/私网/链路本地/元数据地址。
+func WithPrivateHostWhitelist(entries []string) PicoChannelOption {
+	return func(c *PicoChannel) {
+		c.privateHostWhitelist = append([]string(nil), entries...)
+	}
 }
 
 // NewPicoChannel 创建一个新的 Pico Protocol 渠道。

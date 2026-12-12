@@ -75,6 +75,33 @@ type inboundMediaPlan struct {
 	size int64
 }
 
+// inboundDownloadWhitelist 返回入站 URL 下载允许的私网地址（IP/CIDR）。
+//
+// 基线来自 tools.web.private_host_whitelist（与 web_fetch 一致），
+// 再叠加 channels.pico.media_download.allowed_hosts 兼容旧配置。
+// 两者均为空时，回环/私网/链路本地/元数据地址全部阻断。
+func (c *PicoChannel) inboundDownloadWhitelist() []string {
+	if c == nil {
+		return nil
+	}
+	entries := make([]string, 0, len(c.privateHostWhitelist))
+	entries = append(entries, c.privateHostWhitelist...)
+	if c.config != nil {
+		entries = append(entries, c.config.MediaDownload.AllowedHosts...)
+	}
+	return entries
+}
+
+// inboundDownloadOptions 构造启用 SSRF 基线的下载参数。
+func (c *PicoChannel) inboundDownloadOptions(loggerPrefix string) utils.DownloadOptions {
+	return utils.DownloadOptions{
+		Timeout:              inboundDownloadTimeout,
+		LoggerPrefix:         loggerPrefix,
+		BlockPrivateTargets:  true,
+		PrivateHostWhitelist: c.inboundDownloadWhitelist(),
+	}
+}
+
 // prepareInboundMedia 解析入站 payload 的 media/attachments：
 //   - data URL 图片保持原样进入 Media（兼容旧行为）；
 //   - http(s) URL 图片用 utils.DownloadFile 下载到本地，校验 MIME/魔数与大小后
@@ -82,8 +109,8 @@ type inboundMediaPlan struct {
 //   - http(s) URL 文件用 utils.DownloadFile 下载后移动到 workspace 的
 //     .chagent/attachments/<safe-name>，返回追加到 content 末尾的附件说明。
 //
-// 这里只做“直接下载通用链接”一层，不处理签名/受众/多层转链；
-// 真正的下载复用 chagent 已有文件下载能力。
+// 下载统一走 BlockPrivateTargets 基线：先校验 URL，再在 DNS 解析与每次重定向时
+// 阻断回环/私网/链路本地/云元数据地址；显式白名单（IP/CIDR）除外。
 func (c *PicoChannel) prepareInboundMedia(ctx context.Context, payload map[string]any) ([]string, string, error) {
 	if len(payload) == 0 {
 		return nil, "", nil
@@ -130,10 +157,7 @@ func (c *PicoChannel) prepareInboundMedia(ctx context.Context, payload map[strin
 		if name == "" {
 			name = attachmentNameFromURL(plan.url)
 		}
-		localPath := utils.DownloadFile(plan.url, name, utils.DownloadOptions{
-			Timeout:      inboundDownloadTimeout,
-			LoggerPrefix: "pico",
-		})
+		localPath := utils.DownloadFile(plan.url, name, c.inboundDownloadOptions("pico"))
 		if localPath == "" {
 			return nil, "", newInboundMediaError("media_download_failed",
 				"媒体下载失败(%s): %s", plan.kind, plan.url)
@@ -671,10 +695,7 @@ func (c *PicoChannel) prepareInboundTextLinks(ctx context.Context, content strin
 		if name == "" {
 			name = attachmentNameFromURL(link.url)
 		}
-		localPath := utils.DownloadFile(link.url, name, utils.DownloadOptions{
-			Timeout:      inboundDownloadTimeout,
-			LoggerPrefix: "pico-text-link",
-		})
+		localPath := utils.DownloadFile(link.url, name, c.inboundDownloadOptions("pico-text-link"))
 		if localPath == "" {
 			return content, nil, newInboundMediaError("media_download_failed",
 				"文本附件下载失败(%s): %s", link.kind, link.url)

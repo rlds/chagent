@@ -69,6 +69,9 @@ type DownloadOptions struct {
 	LoggerPrefix        string
 	ProxyURL            string
 	BlockPrivateTargets bool
+	// PrivateHostWhitelist 是 BlockPrivateTargets 模式下的私网白名单（IP/CIDR）。
+	// 与 web_fetch 的 tools.web.private_host_whitelist 使用同一语义。
+	PrivateHostWhitelist []string
 }
 
 // DownloadFile 从 URL 下载文件到本地临时目录。
@@ -97,7 +100,17 @@ func DownloadFile(urlStr, filename string, opts DownloadOptions) string {
 	var client *http.Client
 	var err error
 	if opts.BlockPrivateTargets {
-		validateErr := ValidateSafeHTTPURL(urlStr, nil, nil)
+		whitelist, whitelistErr := NewPrivateHostWhitelist(opts.PrivateHostWhitelist)
+		if whitelistErr != nil {
+			// 配置项非法时按“未配置白名单”处理：公网下载仍可用，
+			// 私网目标全部阻断（失败关闭），避免一条坏配置拖垮所有下载。
+			logger.ErrorCF(opts.LoggerPrefix, "Invalid private host whitelist for download, private targets will be blocked", map[string]any{
+				"error": whitelistErr.Error(),
+			})
+			whitelist = nil
+			opts.PrivateHostWhitelist = nil
+		}
+		validateErr := ValidateSafeHTTPURL(urlStr, whitelist, nil)
 		if validateErr != nil {
 			logger.ErrorCF(opts.LoggerPrefix, "Blocked unsafe download URL", map[string]any{
 				"error": validateErr.Error(),
@@ -106,9 +119,10 @@ func DownloadFile(urlStr, filename string, opts DownloadOptions) string {
 			return ""
 		}
 		client, err = CreateSafeHTTPClient(SafeHTTPClientOptions{
-			ProxyURL:     opts.ProxyURL,
-			Timeout:      opts.Timeout,
-			MaxRedirects: 10,
+			ProxyURL:             opts.ProxyURL,
+			Timeout:              opts.Timeout,
+			PrivateHostWhitelist: opts.PrivateHostWhitelist,
+			MaxRedirects:         10,
 		})
 		if err != nil {
 			logger.ErrorCF(opts.LoggerPrefix, "Failed to create safe download client", map[string]any{

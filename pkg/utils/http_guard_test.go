@@ -241,3 +241,33 @@ func TestDownloadFile_BlockPrivateTargetsBlocksRedirectToLoopback(t *testing.T) 
 		t.Fatalf("expected safe DownloadFile to block redirect to loopback, got %q", path)
 	}
 }
+
+// TestDownloadFile_BlockPrivateTargetsHonorsWhitelist 确认显式白名单（IP/CIDR）
+// 仍可放行合法内网下载，未在白名单中的回环/元数据地址继续阻断。
+func TestDownloadFile_BlockPrivateTargetsHonorsWhitelist(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte("whitelisted"))
+	}))
+	defer server.Close()
+
+	path := DownloadFile(server.URL, "file.txt", DownloadOptions{
+		LoggerPrefix:         "test",
+		Timeout:              5 * time.Second,
+		BlockPrivateTargets:  true,
+		PrivateHostWhitelist: []string{"127.0.0.1"},
+	})
+	if path == "" {
+		t.Fatal("whitelisted loopback URL should be allowed")
+	}
+	defer os.Remove(path)
+
+	if blocked := DownloadFile("http://169.254.169.254/latest/meta-data/", "meta.txt", DownloadOptions{
+		LoggerPrefix:        "test",
+		Timeout:             5 * time.Second,
+		BlockPrivateTargets: true,
+	}); blocked != "" {
+		_ = os.Remove(blocked)
+		t.Fatal("cloud metadata address must stay blocked")
+	}
+}

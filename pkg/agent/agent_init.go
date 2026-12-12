@@ -210,6 +210,9 @@ func registerSharedTools(
 				nil,
 				allowReadPaths,
 			)
+			// URL 图片下载启用与 web_fetch 相同的私网阻断基线；仅放行显式配置的
+			// tools.web.private_host_whitelist（IP/CIDR）。
+			loadImageTool.SetPrivateHostWhitelist(cfg.Tools.Web.PrivateHostWhitelist)
 			agent.Tools.Register(loadImageTool)
 		}
 
