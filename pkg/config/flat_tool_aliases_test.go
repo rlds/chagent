@@ -1,0 +1,129 @@
+package config
+
+import (
+	"os"
+	"path/filepath"
+	"testing"
+)
+
+func loadConfigForTest(t *testing.T, raw string) (*Config, error) {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "config.json")
+	if err := os.WriteFile(path, []byte(raw), 0o600); err != nil {
+		t.Fatalf("WriteFile() error: %v", err)
+	}
+	return LoadConfig(path)
+}
+
+// TestLoadConfigFlatToolAliases 锁定外部配置界面的扁平工具开关兼容：
+// 这些键不再触发 unknown field，并映射到对应的分组配置。
+func TestLoadConfigFlatToolAliases(t *testing.T) {
+	cfg, err := loadConfigForTest(t, `{
+  "version": 2,
+  "tools": {
+    "glob": {"enabled": false},
+    "grep": {"enabled": true},
+    "session_search": {"enabled": false},
+    "list_agents": {"enabled": false},
+    "read_mcp_resource": {"enabled": false},
+    "web_search": {"enabled": false},
+    "task_get": {"enabled": false},
+    "task_update": {"enabled": true},
+    "skill": {"enabled": false}
+  }
+}`)
+	if err != nil {
+		t.Fatalf("LoadConfig() error = %v", err)
+	}
+
+	if cfg.Tools.Glob.IsEnabled() {
+		t.Fatal("glob should be disabled by flat alias")
+	}
+	if !cfg.Tools.Grep.IsEnabled() {
+		t.Fatal("grep should stay enabled (flat alias true)")
+	}
+	if cfg.Tools.SessionQuery.IsEnabled() {
+		t.Fatal("session query group should be disabled when session_search is false")
+	}
+	if cfg.Tools.SubagentControl.IsEnabled() {
+		t.Fatal("subagent control group should be disabled when list_agents is false")
+	}
+	if cfg.Tools.MCPResources.IsEnabled() {
+		t.Fatal("MCP resources group should be disabled when read_mcp_resource is false")
+	}
+	if cfg.Tools.WebSearch.Enabled {
+		t.Fatal("web search should be disabled by tools.web_search.enabled=false")
+	}
+	if cfg.Tools.Task.Enabled {
+		t.Fatal("task tools should be disabled when task_get is false")
+	}
+	if cfg.Tools.SkillLoad.Enabled {
+		t.Fatal("skill tool should be disabled when skill is false")
+	}
+}
+
+// TestLoadConfigFlatToolAliasesAllTrue 确保扁平开关全为 true 时不会覆盖
+// 默认启用状态。
+func TestLoadConfigFlatToolAliasesAllTrue(t *testing.T) {
+	cfg, err := loadConfigForTest(t, `{
+  "version": 2,
+  "tools": {
+    "glob": {"enabled": true},
+    "grep": {"enabled": true},
+    "session_search": {"enabled": true},
+    "session_trace": {"enabled": true},
+    "list_agents": {"enabled": true},
+    "wait_agent": {"enabled": true},
+    "interrupt_agent": {"enabled": true},
+    "list_mcp_resources": {"enabled": true},
+    "list_mcp_resource_templates": {"enabled": true},
+    "read_mcp_resource": {"enabled": true},
+    "task_get": {"enabled": true},
+    "task_update": {"enabled": true},
+    "skill": {"enabled": true}
+  }
+}`)
+	if err != nil {
+		t.Fatalf("LoadConfig() error = %v", err)
+	}
+	if !cfg.Tools.Glob.IsEnabled() || !cfg.Tools.Grep.IsEnabled() ||
+		!cfg.Tools.Goal.IsEnabled() || !cfg.Tools.SessionQuery.IsEnabled() ||
+		!cfg.Tools.SubagentControl.IsEnabled() || !cfg.Tools.MCPResources.IsEnabled() {
+		t.Fatalf("functional tool groups should stay enabled: %+v", cfg.Tools)
+	}
+	if !cfg.Tools.Task.Enabled || !cfg.Tools.SkillLoad.Enabled {
+		t.Fatalf("task/skill should stay enabled: %+v", cfg.Tools)
+	}
+}
+
+// TestLoadConfigUnknownFlatToolIgnored 确保兼容映射忽略未知扁平工具字段。
+func TestLoadConfigUnknownFlatToolIgnored(t *testing.T) {
+	if _, err := loadConfigForTest(t, `{
+  "version": 2,
+  "tools": {
+    "not_a_real_tool": {"enabled": true}
+  }
+}`); err != nil {
+		t.Fatalf("unknown flat tool field must be ignored, got %v", err)
+	}
+}
+
+func TestLoadConfigGenericWebSearch(t *testing.T) {
+	cfg, err := loadConfigForTest(t, `{
+  "version": 2,
+  "tools": {
+    "web_search": {
+      "enabled": true,
+        "api_base": "https://search.example.com/api",
+      "api_key": "sk-test",
+      "max_results": 3
+    }
+  }
+}`)
+	if err != nil {
+		t.Fatalf("LoadConfig() error = %v", err)
+	}
+	if !cfg.Tools.WebSearch.Enabled || cfg.Tools.WebSearch.APIBase != "https://search.example.com/api" || cfg.Tools.WebSearch.APIKey.String() != "sk-test" || cfg.Tools.WebSearch.MaxResults != 3 {
+		t.Fatalf("unexpected web_search config: %+v", cfg.Tools.WebSearch)
+	}
+}

@@ -1,0 +1,83 @@
+package tools
+
+import (
+	"github.com/modelcontextprotocol/go-sdk/mcp"
+
+	"github.com/rlds/chagent/pkg/config"
+	integrationtools "github.com/rlds/chagent/pkg/tools/integration"
+)
+
+type (
+	ReactionCallback         = integrationtools.ReactionCallback
+	MCPManager               = integrationtools.MCPManager
+	MCPTool                  = integrationtools.MCPTool
+	ReactionTool             = integrationtools.ReactionTool
+	APIKeyPool               = integrationtools.APIKeyPool
+	APIKeyIterator           = integrationtools.APIKeyIterator
+	SearchProvider           = integrationtools.SearchProvider
+	SearchResultItem         = integrationtools.SearchResultItem
+	BraveSearchProvider      = integrationtools.BraveSearchProvider
+	TavilySearchProvider     = integrationtools.TavilySearchProvider
+	SogouSearchProvider      = integrationtools.SogouSearchProvider
+	DuckDuckGoSearchProvider = integrationtools.DuckDuckGoSearchProvider
+	GeminiSearchProvider     = integrationtools.GeminiSearchProvider
+	PerplexitySearchProvider = integrationtools.PerplexitySearchProvider
+	SearXNGSearchProvider    = integrationtools.SearXNGSearchProvider
+	GLMSearchProvider        = integrationtools.GLMSearchProvider
+	BaiduSearchProvider      = integrationtools.BaiduSearchProvider
+	WebSearchTool            = integrationtools.WebSearchTool
+	WebSearchToolOptions     = integrationtools.WebSearchToolOptions
+	WebFetchTool             = integrationtools.WebFetchTool
+)
+
+func NewMCPTool(manager MCPManager, serverName string, tool *mcp.Tool) *MCPTool {
+	return integrationtools.NewMCPTool(manager, serverName, tool)
+}
+
+func NewReactionTool() *ReactionTool {
+	return integrationtools.NewReactionTool()
+}
+
+func NewAPIKeyPool(keys []string) *APIKeyPool {
+	return integrationtools.NewAPIKeyPool(keys)
+}
+
+func WebSearchToolOptionsFromConfig(cfg *config.Config) WebSearchToolOptions {
+	return integrationtools.WebSearchToolOptionsFromConfig(cfg)
+}
+
+func WebSearchProviderReady(opts WebSearchToolOptions, name string) bool {
+	return integrationtools.WebSearchProviderReady(opts, name)
+}
+
+func ResolveWebSearchProviderName(opts WebSearchToolOptions, query string) (string, error) {
+	return integrationtools.ResolveWebSearchProviderName(opts, query)
+}
+
+func NewWebSearchTool(opts WebSearchToolOptions) (*WebSearchTool, error) {
+	return integrationtools.NewWebSearchTool(opts)
+}
+
+func NewWebFetchTool(maxChars int, format string, fetchLimitBytes int64) (*WebFetchTool, error) {
+	return integrationtools.NewWebFetchTool(maxChars, format, fetchLimitBytes)
+}
+
+func NewWebFetchToolWithProxy(
+	maxChars int,
+	proxy string,
+	format string,
+	fetchLimitBytes int64,
+	privateHostWhitelist []string,
+) (*WebFetchTool, error) {
+	return integrationtools.NewWebFetchToolWithProxy(maxChars, proxy, format, fetchLimitBytes, privateHostWhitelist)
+}
+
+func NewWebFetchToolWithConfig(
+	maxChars int,
+	proxy string,
+	format string,
+	fetchLimitBytes int64,
+	privateHostWhitelist []string,
+) (*WebFetchTool, error) {
+	return integrationtools.NewWebFetchToolWithConfig(maxChars, proxy, format, fetchLimitBytes, privateHostWhitelist)
+}

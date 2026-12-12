@@ -1,0 +1,199 @@
+package agent
+
+import (
+	"context"
+	"testing"
+
+	"github.com/rlds/chagent/pkg/config"
+	agenttools "github.com/rlds/chagent/pkg/tools"
+)
+
+type allowlistTestTool struct {
+	name string
+}
+
+func (t *allowlistTestTool) Name() string { return t.name }
+
+func (t *allowlistTestTool) Description() string { return "test tool" }
+
+func (t *allowlistTestTool) Parameters() map[string]any {
+	return map[string]any{"type": "object"}
+}
+
+func (t *allowlistTestTool) Execute(
+	_ context.Context,
+	_ map[string]any,
+) *agenttools.ToolResult {
+	return agenttools.NewToolResult("ok")
+}
+
+func TestUnknownAgentToolNames(t *testing.T) {
+	workspace := setupWorkspace(t, map[string]string{
+		"AGENT.md": `---
+tools: [read_file, web_serach, mcp_github_search]
+---
+# Agent
+`,
+	})
+	defer cleanupWorkspace(t, workspace)
+
+	registry := agenttools.NewToolRegistry()
+	registry.Register(&allowlistTestTool{name: "read_file"})
+	registry.Register(&allowlistTestTool{name: "web_search"})
+
+	unknown := unknownAgentToolNames(registry, loadAgentDefinition(workspace))
+	if len(unknown) != 1 || unknown[0] != "web_serach" {
+		t.Fatalf("unknownAgentToolNames() = %v, want [web_serach]", unknown)
+	}
+}
+
+func TestUnknownAgentToolNamesUsesRegisteredRuntimeTools(t *testing.T) {
+	workspace := setupWorkspace(t, map[string]string{
+		"AGENT.md": `---
+tools: [serial, reaction, send_tts, load_image, delegate, made_up]
+---
+# Agent
+`,
+	})
+	defer cleanupWorkspace(t, workspace)
+
+	registry := agenttools.NewToolRegistry()
+	for _, name := range []string{"serial", "reaction", "send_tts", "load_image", "delegate"} {
+		registry.Register(&allowlistTestTool{name: name})
+	}
+
+	unknown := unknownAgentToolNames(registry, loadAgentDefinition(workspace))
+	if len(unknown) != 1 || unknown[0] != "made_up" {
+		t.Fatalf("unknownAgentToolNames() = %v, want [made_up]", unknown)
+	}
+}
+
+// 显式空 tools 列表（tools: [] / tools:）按“不限制”处理，避免 Agent
+// 静默失去全部工具；缺失字段同样为 nil（全部允许）。
+func TestResolveAgentToolAllowlistEmptyToolsFieldAllowsAll(t *testing.T) {
+	tests := []struct {
+		name    string
+		agentMD string
+	}{
+		{
+			name: "missing tools field allows all tools",
+			agentMD: `---
+name: pico
+---
+# Agent
+`,
+		},
+		{
+			name: "explicit empty tools list allows all tools",
+			agentMD: `---
+tools: []
+---
+# Agent
+`,
+		},
+		{
+			name: "blank tools field allows all tools",
+			agentMD: `---
+tools:
+---
+# Agent
+`,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			workspace := setupWorkspace(t, map[string]string{
+				"AGENT.md": tt.agentMD,
+			})
+			defer cleanupWorkspace(t, workspace)
+
+			allowlist := resolveAgentToolAllowlist(loadAgentDefinition(workspace))
+
+			if allowlist == nil {
+				return
+			}
+			t.Fatalf("resolveAgentToolAllowlist() = %v, want nil（不限制）", allowlist)
+		})
+	}
+}
+
+func TestUnknownAgentMCPServerNames(t *testing.T) {
+	workspace := setupWorkspace(t, map[string]string{
+		"AGENT.md": `---
+mcpServers: [github, githb]
+---
+# Agent
+`,
+	})
+	defer cleanupWorkspace(t, workspace)
+
+	cfg := &config.Config{
+		Tools: config.ToolsConfig{
+			MCP: config.MCPConfig{
+				Servers: map[string]config.MCPServerConfig{
+					"github": {Enabled: true},
+				},
+			},
+		},
+	}
+
+	unknown := unknownAgentMCPServerNames(cfg, loadAgentDefinition(workspace))
+	if len(unknown) != 1 || unknown[0] != "githb" {
+		t.Fatalf("unknownAgentMCPServerNames() = %v, want [githb]", unknown)
+	}
+}
+
+func TestUnknownAgentMCPServerNamesMatchesConfigCaseInsensitively(t *testing.T) {
+	workspace := setupWorkspace(t, map[string]string{
+		"AGENT.md": `---
+mcpServers: [github, FileSystem, slak]
+---
+# Agent
+`,
+	})
+	defer cleanupWorkspace(t, workspace)
+
+	cfg := &config.Config{
+		Tools: config.ToolsConfig{
+			MCP: config.MCPConfig{
+				Servers: map[string]config.MCPServerConfig{
+					"GitHub":     {Enabled: true},
+					"filesystem": {Enabled: true},
+				},
+			},
+		},
+	}
+
+	unknown := unknownAgentMCPServerNames(cfg, loadAgentDefinition(workspace))
+	if len(unknown) != 1 || unknown[0] != "slak" {
+		t.Fatalf("unknownAgentMCPServerNames() = %v, want [slak]", unknown)
+	}
+}
+
+func TestWithMemoryCompanionTools(t *testing.T) {
+	tests := []struct {
+		name string
+		in   []string
+		want []string
+	}{
+		{name: "nil stays nil", in: nil, want: nil},
+		{name: "read_file gains companions", in: []string{"read_file", "exec"}, want: []string{"read_file", "exec", "json_query", "memory_search", "memory_edit"}},
+		{name: "existing companions not duplicated", in: []string{"read_file", "json_query", "memory_search"}, want: []string{"read_file", "json_query", "memory_search", "memory_edit"}},
+		{name: "write adds memory edit", in: []string{"read_file", "write_file"}, want: []string{"read_file", "write_file", "json_query", "memory_search", "memory_edit"}},
+		{name: "default tools always enabled", in: []string{"exec", "write_file"}, want: []string{"exec", "write_file", "json_query", "memory_search", "memory_edit"}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got := withMemoryCompanionTools(tt.in)
+			if len(got) != len(tt.want) {
+				t.Fatalf("withMemoryCompanionTools(%v) = %v, want %v", tt.in, got, tt.want)
+			}
+			for i := range got {
+				if got[i] != tt.want[i] {
+					t.Fatalf("withMemoryCompanionTools(%v) = %v, want %v", tt.in, got, tt.want)
+				}
+			}
+		})
+	}
+}
