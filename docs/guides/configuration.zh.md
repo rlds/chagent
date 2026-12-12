@@ -1,7 +1,7 @@
 # ⚙️ 配置指南
 
 > 适用范围：Chagent（chess 基础 agent）的运行时配置。
-> 核对日期：2026-10-30
+> 核对日期：2026-12-12
 > 完整的最小配置与标准样例见 [Chess 配置指南](chess-config.zh.md)；本页补充环境变量、
 > 默认值、工作区布局与校验规则。
 
@@ -69,9 +69,14 @@ pico 通道内置：`config.json` 不需要 `channels` 与 token。网关与外�
 | `agents.defaults.max_tokens` | 32768 | 输出预留 |
 | `agents.defaults.context_window` | `max_tokens * 4` | 未显式配置时按输出预留 4 倍估算 |
 | `agents.defaults.steering_mode` | `all` | 运行中插入用户消息的策略 |
-| `agents.defaults.max_parallel_turns` | 100 | 并发 turn 上限 |
+| `agents.defaults.max_parallel_turns` | 100 | 并发 turn 上限：显式 `1..800` 严格生效（含 1 的串行语义）；`>800` 收敛到硬上限 800 并 WARN；`0` 回落默认 100，负数回落默认并 WARN |
+| `agents.defaults.turn_timeout_secs` | 0 | 单个用户回合的 wall-clock 上限（秒）；`0` 表示不限制，负值加载期报错。超时硬中止在途回合、回滚会话并返回明确错误 |
 | `agents.defaults.max_llm_retries` | 8 | 同路由瞬时错误重试次数（总请求次数为 1+8） |
 | `agents.defaults.llm_retry_backoff_secs` | 2 | 重试退避基数（秒，线性） |
+
+心跳配置在顶层 `heartbeat`（不是 `agents.defaults`）：`heartbeat.enabled` 默认
+`false`，未显式设为 `true` 时不启动心跳、也不自动创建 `HEARTBEAT.md`；
+`heartbeat.interval` 默认 30 分钟，仅开启后生效。
 
 ### 3.2 上下文（workspace / runtime / autonomy）
 
@@ -98,6 +103,10 @@ pico 通道内置：`config.json` 不需要 `channels` 与 token。网关与外�
 子目录（如 `packages/app/AGENTS.md`）中的指令仍按持久上下文注入，并在文件
 被工具触碰修改后按 delta 更新。
 
+> `AGENT.md` frontmatter 的 `tools`（或 `tools: []`）语义：显式空数组/空值表示
+> **不限制工具（全部允许）**并输出 WARN，而非“禁用全部工具”；需要限制工具时
+> 显式列出 allowlist。该规则避免 Agent 因空列表静默失去全部工具。
+
 上下文压缩：先按 Turn 边界裁剪，裁剪前先对超大工具输出做确定性裁剪
 （8192 字符阈值，保留头 4096 + 尾 1024）；被裁剪的中间内容会落盘到
 `<workspace>/.chagent/spill/`（目录 0700、文件 0600、默认保留 30 天），
@@ -111,6 +120,12 @@ pico 通道内置：`config.json` 不需要 `channels` 与 token。网关与外�
 | `tools.allow_read_paths` | [] | 工作区外读取的必要显式授权（glob） |
 | `tools.allow_write_paths` | [] | 工作区外写入的必要显式授权（glob） |
 | `tools.exec.enable_deny_patterns` | true | 危险命令模式拦截 |
+
+网络访问安全基线（S-04）：
+
+- `web_fetch`、`load_image` 远程 URL、pico 入站图片/文件下载与正文链接下载统一启用 `BlockPrivateTargets`：回环、私网、链路本地、云元数据地址默认阻断，DNS 解析与每次重定向都校验。
+- 私网白名单只接受显式 IP/CIDR：`tools.web.private_host_whitelist`；pico 入站还会叠加 `channels.pico.media_download.allowed_hosts`（既有配置，现作为显式放行）。白名单配置非法时降级为“无白名单”（公网可下载、私网全阻断）。
+- pico 入站 WebSocket 单帧读取上限为 16MiB（`PicoMaxInboundFrameBytes`）；超过上限的帧由连接层直接拒绝。
 
 MCP 工具不需要 `tools.mcp.enabled=true`：只要配置 `tools.mcp.servers` 就自动激活；
 显式 `"tools.mcp.enabled": false` 可关闭 MCP；server 地址/鉴权仍是必要的外部配置。
@@ -197,6 +212,7 @@ workspace/
 - `runtime_context.mode` 只允许 `system` / `snapshot`；
 - `tools.skills.catalog_mode` 只允许 `context` / `system`；
 - 候选指令文件名不能含 `/`、`\`、`..`。
+- 未知配置字段保持“忽略”的向后兼容语义，但启动/重载时会输出一次聚合 WARN（仅告警，不阻断启动）；已知字段类型错误仍直接报错。
 
 非法值不会被静默降级为危险行为：加载阶段直接返回错误。
 

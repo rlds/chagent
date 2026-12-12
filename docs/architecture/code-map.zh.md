@@ -2,7 +2,7 @@
 
 > 适用范围：Chagent chess 基础 agent 仓库；面向开发者快速定位模块与关键文件。
 > 关键代码路径：`cmd/chagent/`、`pkg/` 下各子包。
-> 核对日期：2026-12-10（基线 `feat/integration` 9a2e160）。
+> 核对日期：2026-12-12（基线 `feat/integration` 9a2e160）。
 
 本仓库是 [chess](https://github.com/sipeed/chess) 项目的命令行基础 agent：只保留
 `gateway` 进程、`pico` 通道、模型 provider、工作区上下文与自主任务执行所需的最小子集。
@@ -106,6 +106,7 @@ docs/                    本文档集（只保留有效中文文档）
 - `config.go`：`tools.*` 工具组配置（glob/grep/goal/session_query 等）。
 - `flat_tool_aliases.go`：兼容外部界面的扁平工具开关归一化。
 - `deprecated_tool_keys.go`：已删除/合并工具键 → 替代映射；加载时输出 WARN、不阻断启动。
+- `unknown_fields.go`：按 `Config` 反射扫描未知键；保持“忽略”语义，但启动/重载输出一次聚合 WARN，避免拼错键静默失效。
 - `gateway.go` / `config_channel.go` / `security.go`：gateway 配置、通道设置、敏感值安全存储。
 - 工作区回退：`CHAGENT_WORKSPACE` 未设置时，默认 `$CHAGENT_HOME/workspace`
   （`pkg.WorkspaceName`）。加载配置**不写回**原文件；pico token 只在内存中由 `--name` 派生。
@@ -114,7 +115,8 @@ docs/                    本文档集（只保留有效中文文档）
 
 - `pkg/gateway/gateway.go`：`gateway.Run` 组装 services（heartbeat、media、channel manager、
   health server），注册 `GET /health`、`GET /ready`、`POST /reload`；监听 `SIGTERM` 后
-  超时（`serviceShutdownTimeout=30s`、`gracefulShutdownTimeout=15s`）内退出并清理 pid。
+  在分级预算内退出并清理 pid：dispatcher/溢流泵等待上限 `5s`，网关整体 graceful 预算
+  `15s`，service 关闭预算 `30s`。正常路径通常远快于 5s。
   本地 cron 已移除，定时任务由 Server 负责。
 - `pkg/gateway/listen.go`：监听地址解析与端口分配（port=0 场景）。
 - `pkg/gateway/events.go`：gateway 事件绑定。

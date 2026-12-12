@@ -3,7 +3,7 @@
 > 适用范围：Chagent chess 基础 agent 的 MCP 客户端能力、协议版本、传输与最新协议特性支持。
 > 关键代码路径：`pkg/mcp/manager.go`、`pkg/tools/integration/mcp_tool.go`、`pkg/config/config.go`（`MCPConfig`）。
 > SDK：`github.com/modelcontextprotocol/go-sdk v1.6.1` 的本地最小 fork（`third_party/mcp-go-sdk`，见其 `PATCH.md`），启用 2026-06-30 原生支持。
-> 核对日期：2026-11-02（协议版本常量见 `pkg/mcp/manager.go`；独立探针证据见
+> 核对日期：2026-12-12（协议版本常量见 `pkg/mcp/manager.go`；独立探针证据见
 > `build/functest-20261030/verify/mcp-probe/`，gitignored）。
 
 ## 1. 协议版本
@@ -114,6 +114,8 @@
    现改为 session 绑定：`context.WithoutCancel` + transport.Close 显式 cancel/回收；
    回归测试 `pkg/mcp/stdio_lifecycle_test.go`（connect ctx 取消后仍可 tools/call、Close 后子进程退出），
    live E2E P11 亦覆盖 reload 后持续调用。
+6. **MCP 工具重名冲突**：不同 server/内核注册同名工具时保留既有注册并输出 WARN，后注册者
+   不静默覆盖；同一 server 通过 `tools/list_changed` 更新自身工具时允许原位更新。
 
 ## 7. 测试与校验
 

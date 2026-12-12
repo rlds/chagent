@@ -80,6 +80,7 @@ CHAGENT_WORKSPACE=/path/workspace \
       "max_tool_iterations": 300,
       "steering_mode": "all",
       "max_parallel_turns": 100,
+      "turn_timeout_secs": 0,
       "workspace_context": {
         "enabled": true,
         "user_global": false,
@@ -165,6 +166,13 @@ CHAGENT_WORKSPACE=/path/workspace \
 - 工具默认已启用；`tools.<tool>.enabled` 只用于显式关闭/开启非默认工具；
 - 配置了 `tools.mcp.servers` 即自动启用 MCP，无需 `tools.mcp.enabled`；
 - 默认工具清单与依赖见 [工具参考](../reference/tools.zh.md)。
+
+### 并发、心跳与关闭
+
+- `agents.defaults.max_parallel_turns`：默认 100；显式 `1..800` 严格生效，`>800` 收敛到 800 并 WARN，`0`/负数回落默认；
+- `agents.defaults.turn_timeout_secs`：单回合 wall-clock 上限，`0`（默认）表示不限制，负值加载期报错；
+- `heartbeat.enabled`：默认 `false`；开启后按 `heartbeat.interval`（分钟，最小 5）检查 `HEARTBEAT.md`，缺失文件不再自动创建；
+- 关闭采用分级预算：dispatcher/溢流泵等待上限 5s，网关整体 graceful 预算 15s，正常路径通常远快于 5s。
 
 ### Hook
 

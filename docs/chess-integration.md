@@ -3,7 +3,7 @@
 > 适用范围：Chagent 作为 **chess 基础 agent** 的部署与运维集成。
 > 关键代码路径：`cmd/chagent`、`pkg/gateway/`、`pkg/channels/pico/`、
 > `pkg/config/`、`pkg/pid/`。
-> 核对日期：2026-10-30（HEAD 为 chess 专用裁剪后实现）。
+> 核对日期：2026-12-12（HEAD 为 chess 专用裁剪后实现）。
 
 ## 1. 这份文档解决什么
 
@@ -119,9 +119,8 @@ CHAGENT_CONFIG=/path/to/workspace/config.json \
 
 ## 5. 关闭与重启
 
-- 正常关闭：向 gateway 进程发送 `SIGTERM`。契约是 **5 秒内退出、删除 pid
-  文件**；该契约对 `/reload` 或 `hot_reload` 之后的进程同样成立（回归测试
-  `pkg/channels/manager_test.go` 覆盖 reload 后 shutdown）。
+- 正常关闭：向 gateway 进程发送 `SIGTERM`。关闭采用分级预算：正常路径通常 **<5 秒**退出并删除 pid
+  文件；dispatcher/溢流泵的等待上限为 **5 秒**，网关整体 graceful 预算为 **15 秒**（超时后继续退出流程，不会无限挂住）。该契约对 `/reload` 或 `hot_reload` 之后的进程同样成立（回归测试 `pkg/channels/manager_test.go`、`pkg/gateway/gateway_integration_test.go` 覆盖 reload 后在途流量 shutdown）。
 - 不要用 `SIGKILL` 做常规关闭：pid 文件会残留，下次启动前需确认记录 PID 已死。
 - 重启：同一 workspace 下先确认上一实例已退出（pid 文件已删除），再以相同
   `--name`、config、workspace 启动即可。活跃实例存在时第二实例会被单例检查拒绝，
@@ -145,9 +144,10 @@ CHAGENT_CONFIG=/path/to/workspace/config.json \
 | `/health` 长时间不返回 200 | gateway 日志、端口占用、provider 初始化 | 看 `<home>/logs/gateway.log`；`port=0` 时从 pid 文件取实际端口；检查模型配置是否可创建 provider |
 | pico 客户端 401/拒绝 | Bearer token 是否等于 `md5(--name)` | 用同一 `--name` 重新计算 md5；配置里的显式 token 不生效 |
 | pico 连接成功但没有回复 | workspace/模型/provider 配置 | 检查 workspace 可写、`api_key` 有效；看 gateway 日志中的 LLM/tool 错误 |
-| `SIGTERM` 后进程不退出 / pid 残留 | 是否在 `/reload`、`hot_reload` 之后 | 正常路径应 ≤5s 退出；若挂住，收集 `gateway_panic.log` 的 goroutine dump 与复现步骤并上报（reload 后 shutdown 已有回归测试覆盖） |
+| `SIGTERM` 后进程不退出 / pid 残留 | 是否在 `/reload`、`hot_reload` 之后，是否有忽略 ctx 的在途工具 | 正常路径通常 <5s 退出（dispatcher 预算 5s、整体 graceful 预算 15s）；若超过 15s 仍挂住，收集 `gateway_panic.log` 的 goroutine dump 与复现步骤并上报（reload 后 shutdown 已有回归测试覆盖） |
 | 配置文件被写回/出现额外字段 | 版本与来源 | 当前加载**不会**重写配置文件；若被改写，检查是否有外部进程在写同一路径 |
-| 工具/MCP/Hook 不生效 | `tools.*`、`tools.mcp.servers`、`hooks.*` | 见 [工具参考](reference/tools.zh.md)、[配置](guides/configuration.zh.md) §3；MCP 只要配置 `servers` 即自动启用 |
+| 工具/MCP/Hook 不生效 | `tools.*`、`tools.mcp.servers`、`hooks.*` | 见 [工具参考](reference/tools.zh.md)、[配置](guides/configuration.zh.md) §3；MCP 只要配置 `servers` 即自动启用。未知配置键会被忽略但启动时输出 WARN，拼错键会在日志中暴露 |
+| 心跳不运行 / 没有 `HEARTBEAT.md` | `heartbeat.enabled` | 心跳默认关闭；需显式 `"heartbeat": {"enabled": true}`。缺失 `HEARTBEAT.md` 时不再自动创建模板，仅跳过本轮 |
 
 排错入口汇总：[疑难解答](operations/troubleshooting.zh.md)、
 [调试](operations/debug.zh.md)。日志关键字：`Gateway started on`、

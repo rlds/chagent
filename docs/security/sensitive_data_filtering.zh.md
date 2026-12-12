@@ -101,6 +101,14 @@ The model is using API key [FILTERED] and Telegram bot [FILTERED]
 
 ---
 
+## 工具参数日志脱敏
+
+除工具结果过滤外，工具参数在日志预览中还会叠加 `MaskSensitiveJSONArguments`：对
+`api_key`/`token`/`secret`/`password`/`authorization`/`credential` 等键值做掩码，
+再经 `FilterSensitiveData` 处理。该逻辑只影响日志预览，不改变传给模型的工具参数。
+
+---
+
 ## 相关文档
 
 - [凭据加密](./credential_encryption.zh.md) — 配置中 API 密钥的加密

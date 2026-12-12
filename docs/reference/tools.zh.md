@@ -189,7 +189,7 @@ MCP 工具名为 `mcp_<server>_<tool>`；连接成功后还会注册 MCP resourc
 - 默认内置工具清单为 **23 个**；`reaction`、`web_search`、`ask_user_question` 默认关闭。
 - `exec` 默认启用，保留工作区路径限制、deny patterns 与可配置超时（配置缺省 60s，工具层默认执行超时 300s）。
 - 工作区外的文件读取/写入必须通过 `allow_read_paths` / `allow_write_paths` 显式允许。
-- 未知 `config.json` 字段会被忽略；已知字段类型错误仍会报错。
+- 未知 `config.json` 字段保持“忽略”的向后兼容语义，但启动/重载时输出一次聚合 WARN；已知字段类型错误仍会报错。
 - 本地 cron 已移除；定时任务由 Server 的 `cron_jobs` / `cron_runs` 负责。
 - MCP 工具仅在配置 `tools.mcp.servers` 后动态注册。
 
@@ -199,6 +199,19 @@ Hook 是可选能力：不配置 hooks 时无需任何外部配置，也不会�
 需要扩展时再在 `config.json` 写 `hooks.builtins` / `hooks.processes`；
 `hooks.defaults` 的超时时间有默认值（observer 500ms / interceptor 5000ms /
 approval 60000ms）。`hooks.enabled` 默认 true，但没有定义 hook 时无副作用。
+
+## 网络访问安全（SSRF）
+
+`web_fetch`、`load_image` 远程 URL、pico 入站 `media`/`attachments` 与正文链接下载统一使用
+`BlockPrivateTargets` 基线：回环、私网、链路本地与云元数据地址默认阻断，DNS 解析与每次
+重定向都校验。私网访问只允许显式白名单：
+
+| 配置 | 作用 |
+|---|---|
+| `tools.web.private_host_whitelist` | `web_fetch`/`load_image`/pico 入站共用，元素为 IP 或 CIDR |
+| `channels.pico.media_download.allowed_hosts` | pico 入站额外放行清单（与上者叠加） |
+
+白名单配置非法时降级为“无白名单”：公网仍可下载、私网全部阻断（失败关闭）。
 
 ## 注册位置
 

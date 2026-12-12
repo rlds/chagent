@@ -2,7 +2,7 @@
 
 > 面向：第一次接触本仓库的开发者与集成方。
 > 性质：介绍性文档；当前实现状态、测试结论与残余问题见 [项目状态](status.zh.md) 与 [问题库](../issues/README.md)。
-> 核对日期：2026-11-02（HEAD `5da70e0b` + 未提交修复工作树）。
+> 核对日期：2026-12-12（HEAD `e51dcc5` + 未提交修复工作树）。
 
 ## 1. 项目是什么
 
@@ -145,7 +145,7 @@ CHAGENT_CONFIG=/path/to/workspace/config.json \
 
 ### 5.5 关闭与重载
 
-- `SIGTERM`：契约是 **5 秒内退出并删除 pid 文件**（`/reload` 或 `hot_reload` 之后同样成立）；
+- `SIGTERM`：分级预算退出并删除 pid 文件——正常路径通常 <5 秒，dispatcher/溢流泵等待上限 5 秒，网关整体 graceful 预算 15 秒（`/reload` 或 `hot_reload` 之后同样成立）；
 - `POST /reload`：带 pid 文件中的 token 请求头重新加载配置；
 - 单例：已有存活 gateway 时第二实例会被拒绝。
 
@@ -185,7 +185,7 @@ go vet ./...                      # 静态检查
 | 进程发现 | `<workspace>/.chagent.pid`：`{pid, token, version, port, host}`，权限 `0600` |
 | HTTP | `GET /health`、`GET /ready`、`POST /reload`（token 鉴权） |
 | 通道 | `GET /pico/ws?session_id=...`，`Authorization: Bearer md5(--name)` |
-| 信号 | `SIGTERM` ≤5 秒退出、pid 文件删除；`SIGKILL` 仅作为异常兜底 |
+| 信号 | `SIGTERM` 正常路径通常 <5 秒退出（dispatcher 预算 5 秒、整体 graceful 预算 15 秒）、pid 文件删除；`SIGKILL` 仅作为异常兜底 |
 | 生命周期 | 单例保护；`hot_reload`/`POST /reload` 后仍满足 SIGTERM 契约 |
 | 启动参数 | 仅 `--name`（只影响 pico token 派生，不改变其他行为） |
 

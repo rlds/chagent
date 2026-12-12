@@ -98,6 +98,12 @@ CHAGENT_EVENTS_LOGGING_INCLUDE_PAYLOAD=false
 | `agent.tool.exec_end` | 工具调用完成后，包括成功、工具错误和 async 结果 | `tool`, `duration_ms`, `for_llm_len`, `for_user_len`, `is_error`, `async` |
 | `agent.tool.exec_skipped` | 工具调用被跳过时，例如工具不可用、参数无效或 turn 控制逻辑要求跳过 | `tool`, `reason` |
 | `agent.steering.injected` | queued steering message 被注入下一轮 LLM 上下文时 | `count`, `total_content_len` |
+
+> 回合 final/finalize 上报的 `usage` 是**本回合累计**（每次成功 LLM 调用后累加，负值钳制为 0），
+> 不是最后一次 LLM 调用的用量；包含工具迭代产生的多轮调用。Server 侧 token 统计因此更完整。
+>
+> 同一回合只发布**一条 final**：流式首帧前失败并回退 Chat 成功时由 `runTurnWithSteering`
+> 统一发布，`Finalize` 不再重复；`streamingFallback` 状态消费一次即清除。
 | `agent.follow_up.queued` | async 工具结果被重新排入 inbound/follow-up 流程时 | `source_tool`, `content_len` |
 | `agent.interrupt.received` | turn 接受 steering、graceful interrupt 或 hard abort 指令时 | `interrupt_kind`, `role`, `content_len`, `queue_depth`, `hint_len` |
 | `agent.subturn.spawn` | 父 turn 创建子 turn/subagent 时 | `child_agent_id`, `label`, `parent_turn_id` |

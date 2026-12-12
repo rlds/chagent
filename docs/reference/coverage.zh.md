@@ -51,7 +51,7 @@
 |---|---|---:|---|
 | `pkg/agent` | `coverage_helpers_test.go`、`coverage_runtime_test.go`、`coverage_loop_core_test.go`、`coverage_execute_plane_test.go`、`coverage_tiny_helpers_test.go` | 55 个 `TestCover*` | 控制面错误/取消/边界、事件 payload、tools 注册矩阵、streaming、hook、autonomy 守卫、summarize 回退等 |
 | `pkg/gateway` | `gateway_coverage_more_test.go` | 25 | 启动失败/端口冲突/日志降级/ reload 错误/热重载/心跳/openGatewayListeners |
-| `pkg/config` | `coverage_*.go` 4 文件 | 34 表驱动 | Validate/ApplyDefaults/LoadConfig 严格未知字段/解码错误/MCP/显式 0/各校验分支 |
+| `pkg/config` | `coverage_*.go` 4 文件 | 34 表驱动 | Validate/ApplyDefaults/LoadConfig 未知字段聚合 WARN/解码错误/MCP/显式 0/各校验分支 |
 | `pkg/channels/pico` | `pico_ws_extra_test.go`、`pico_edge_extra_test.go` | 70 | HTTP/WS 鉴权与协议、断开/重连、消息 ack/error/媒体、streamer、client、工厂 |
 
 ## 4. 复跑命令

@@ -14,8 +14,9 @@ Chagent 支持两类“不阻塞主回合”的异步执行：
 
 ## Heartbeat（心跳）
 
-心跳系统会定期检查工作区 `HEARTBEAT.md` 中的计划任务。首次运行时会自动生成默认模板，
-可自定义快速任务（内联处理）和长任务（用 `subagent{async:true}` 或 `exec{background:true}` 委派）。
+心跳系统会定期检查工作区 `HEARTBEAT.md` 中的计划任务。**心跳默认关闭**：未显式配置
+`heartbeat.enabled=true` 时不启动心跳，也不会自动创建 `HEARTBEAT.md`（缺失时仅跳过本轮）。
+启用后可自定义快速任务（内联处理）和长任务（用 `subagent{async:true}` 或 `exec{background:true}` 委派）。
 
 **`HEARTBEAT.md` 示例：**
 
@@ -67,7 +68,8 @@ Agent 读取 HEARTBEAT.md
 }
 ```
 
-心跳间隔单位是分钟（默认 30，最小 5）；`CHAGENT_HEARTBEAT_ENABLED=false` 可禁用。
+心跳间隔单位是分钟（默认 30，最小 5）。配置文件是唯一来源：开启用
+`"heartbeat": {"enabled": true}`；不写或写 `false` 即关闭。不存在逐字段环境变量覆盖。
 
 ## Subagent 异步执行
 
