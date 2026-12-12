@@ -24,6 +24,10 @@ const (
 	PicoWriteQueue = 4096
 	// PicoRecvBuffer 是 WebSocket 升级与读帧使用的缓冲区大小。
 	PicoRecvBuffer = 16384
+	// PicoMaxInboundFrameBytes 是单条入站 WebSocket 帧的最大字节数。
+	// gorilla/websocket 默认不限制读帧大小，持有 token 的客户端可发送超大帧
+	// 造成内存放大；这里统一设置 16 MiB 上限。
+	PicoMaxInboundFrameBytes = 16 << 20
 )
 
 // OutboundRateLimit 把 pico 内部固化的出站限流参数暴露给 channels.Manager。

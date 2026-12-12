@@ -1461,3 +1461,32 @@ func headTailPreview(content string) string {
 	}
 	return content[:edge] + "…" + content[len(content)-edge:]
 }
+
+// TestAddMessageMetaDeferredStillVisible AddMessage 批量推迟 meta fsync，
+// 但原子 rename 后内容必须立即可读（持久性由回合结束的 Compact/Save 保证）。
+func TestAddMessageMetaDeferredStillVisible(t *testing.T) {
+	dir := t.TempDir()
+	store, err := NewJSONLStore(dir)
+	if err != nil {
+		t.Fatalf("NewJSONLStore: %v", err)
+	}
+	key := "deferred-meta"
+	if err := store.AddMessage(context.Background(), key, "user", "hello"); err != nil {
+		t.Fatalf("AddMessage: %v", err)
+	}
+	data, err := os.ReadFile(filepath.Join(dir, sanitizeKey(key)+".meta.json"))
+	if err != nil {
+		t.Fatalf("read meta: %v", err)
+	}
+	var meta SessionMeta
+	if err := json.Unmarshal(data, &meta); err != nil {
+		t.Fatalf("decode meta: %v", err)
+	}
+	if meta.Count != 1 {
+		t.Fatalf("meta count = %d, want 1", meta.Count)
+	}
+	// 回合结束 Save/Compact 把同一份 meta 以持久化方式再写一次。
+	if err := store.Compact(context.Background(), key); err != nil {
+		t.Fatalf("Compact: %v", err)
+	}
+}

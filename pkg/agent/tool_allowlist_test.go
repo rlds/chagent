@@ -68,12 +68,12 @@ tools: [serial, reaction, send_tts, load_image, delegate, made_up]
 	}
 }
 
-func TestResolveAgentToolAllowlistDistinguishesMissingAndEmptyToolsField(t *testing.T) {
+// 显式空 tools 列表（tools: [] / tools:）按“不限制”处理，避免 Agent
+// 静默失去全部工具；缺失字段同样为 nil（全部允许）。
+func TestResolveAgentToolAllowlistEmptyToolsFieldAllowsAll(t *testing.T) {
 	tests := []struct {
-		name      string
-		agentMD   string
-		wantNil   bool
-		wantEmpty bool
+		name    string
+		agentMD string
 	}{
 		{
 			name: "missing tools field allows all tools",
@@ -82,25 +82,22 @@ name: pico
 ---
 # Agent
 `,
-			wantNil: true,
 		},
 		{
-			name: "explicit empty tools list blocks all tools",
+			name: "explicit empty tools list allows all tools",
 			agentMD: `---
 tools: []
 ---
 # Agent
 `,
-			wantEmpty: true,
 		},
 		{
-			name: "blank tools field blocks all tools",
+			name: "blank tools field allows all tools",
 			agentMD: `---
 tools:
 ---
 # Agent
 `,
-			wantEmpty: true,
 		},
 	}
 
@@ -113,19 +110,10 @@ tools:
 
 			allowlist := resolveAgentToolAllowlist(loadAgentDefinition(workspace))
 
-			if tt.wantNil {
-				if allowlist != nil {
-					t.Fatalf("resolveAgentToolAllowlist() = %v, want nil", allowlist)
-				}
+			if allowlist == nil {
 				return
 			}
-
-			if allowlist == nil {
-				t.Fatal("resolveAgentToolAllowlist() = nil, want explicit empty allowlist")
-			}
-			if len(allowlist) != 0 {
-				t.Fatalf("resolveAgentToolAllowlist() = %v, want empty allowlist", allowlist)
-			}
+			t.Fatalf("resolveAgentToolAllowlist() = %v, want nil（不限制）", allowlist)
 		})
 	}
 }

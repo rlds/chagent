@@ -524,6 +524,8 @@ func (p *Pipeline) CallLLM(
 		innerTS.SetLastFinishReason(exec.response.FinishReason)
 		if exec.response.Usage != nil {
 			innerTS.SetLastUsage(exec.response.Usage)
+			// 累计整个回合（含工具迭代）的用量，final 上报使用累计值。
+			innerTS.accumulateUsage(exec.response.Usage)
 			// 用量锚定的上下文计量器：把 provider 报告的 prompt 大小与产生该请求的启发式估算配对，
 			// 使后续接近上限通知能按真实计费校准。
 			innerTS.recordUsageAnchor(exec.response.Usage, exec.callMessages, exec.providerToolDefs)

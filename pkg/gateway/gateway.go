@@ -242,6 +242,16 @@ func runGateway(
 	defer cancel()
 
 	go func() {
+		defer func() {
+			if r := recover(); r != nil {
+				logger.RecoverPanicNoExit(r)
+				logger.ErrorCF("gateway", "Agent loop goroutine panicked; shutting down inbound processing",
+					map[string]any{"panic": fmt.Sprintf("%v", r)})
+				// 取消 loop ctx，让依赖该上下文的句柄一并退出；主循环随后
+				// 仍可按 SIGTERM 正常关闭，不会因 panic 直接 os.Exit。
+				cancel()
+			}
+		}()
 		if err := agentLoop.Run(ctx); err != nil && ctx.Err() == nil {
 			logger.ErrorCF("gateway", "Agent loop exited unexpectedly; inbound messages will not be processed",
 				map[string]any{"error": err.Error()})

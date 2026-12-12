@@ -154,13 +154,17 @@ func (pc *picoConn) enqueue(msg PicoMessage, onSent func()) error {
 
 // takeQueuedItem 从队列取出帧，并清除该帧的合并登记。
 func (pc *picoConn) takeQueuedItem(item *picoSendItem) (PicoMessage, func()) {
+	// 必须在同一把 pendingMu 下完成“取帧 + 清登记”：
+	// 若先取帧再清登记，新 update 可能在两步之间命中 pendingUpdates[messageID]
+	// 并 set() 到已取走的队列项上，导致写泵写出旧内容、最新一帧被静默丢弃。
+	pc.pendingMu.Lock()
+	defer pc.pendingMu.Unlock()
+
 	msg, onSent := item.take()
 	if messageID := picoPayloadMessageID(msg); messageID != "" && msg.Type == TypeMessageUpdate {
-		pc.pendingMu.Lock()
 		if pc.pendingUpdates[messageID] == item {
 			delete(pc.pendingUpdates, messageID)
 		}
-		pc.pendingMu.Unlock()
 	}
 	return msg, onSent
 }
@@ -367,6 +371,11 @@ func (c *PicoChannel) createAndAddConnection(conn *websocket.Conn, sessionID str
 		conn:         conn,
 		sessionID:    sessionID,
 		writeTimeout: writeTimeout,
+	}
+	// 限制单帧大小，避免持有 token 的客户端用超大帧放大内存。
+	// 测试会传入 nil conn 验证连接数上限，这里保持空值安全。
+	if conn != nil {
+		conn.SetReadLimit(PicoMaxInboundFrameBytes)
 	}
 
 	c.connections[pc.id] = pc

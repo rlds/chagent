@@ -13,6 +13,8 @@ import (
 	"syscall"
 	"testing"
 	"time"
+
+	"github.com/gorilla/websocket"
 )
 
 // 这些测试在进程内驱动 runGateway 的完整生命周期（启动 → 健康 → reload/热重载 → SIGTERM 关闭），
@@ -408,4 +410,82 @@ func TestGatewayAllowEmptyStartupLimitedMode(t *testing.T) {
 	case <-time.After(5 * time.Second):
 		t.Fatal("limited-mode gateway did not exit within 5s")
 	}
+}
+
+// TestGatewaySIGTERMWithInFlightPicoOutbound 回归 F-22：
+// 有在途 pico 入站/出站流量时发送 SIGTERM，网关必须在预算内退出、
+// 清理 pid 文件且不出现进程级 panic。
+func TestGatewaySIGTERMWithInFlightPicoOutbound(t *testing.T) {
+	proc := newGatewayTestProc(t, func(cfg map[string]any) {
+		cfg["channels"] = map[string]any{
+			"pico": map[string]any{
+				"type":    "pico",
+				"enabled": true,
+				"token":   "pico-inflight-token",
+			},
+		}
+	})
+	host, port := proc.waitReady(t)
+
+	header := http.Header{}
+	header.Set("Authorization", "Bearer pico-inflight-token")
+	conn, resp, err := websocket.DefaultDialer.Dial(
+		fmt.Sprintf("ws://%s:%d/pico/ws?session_id=inflight", host, port), header)
+	if err != nil {
+		t.Fatalf("pico dial: %v", err)
+	}
+	defer conn.Close()
+	if resp != nil && resp.Body != nil {
+		defer resp.Body.Close()
+	}
+
+	for i := 0; i < 40; i++ {
+		msg := map[string]any{
+			"type":       "message.send",
+			"id":         fmt.Sprintf("inflight-%d", i),
+			"session_id": "inflight",
+			"payload": map[string]any{
+				"content":    fmt.Sprintf("在途消息 %d", i),
+				"message_id": fmt.Sprintf("mid-%d", i),
+				"ack":        false,
+			},
+		}
+		if err := conn.WriteJSON(msg); err != nil {
+			break
+		}
+	}
+
+	elapsed := proc.stopAndWait(t, 5*time.Second)
+	if elapsed > 5*time.Second {
+		t.Fatalf("SIGTERM 关闭耗时 %s，超出 5s 预算", elapsed)
+	}
+	if _, err := os.Stat(proc.pidPath()); !os.IsNotExist(err) {
+		t.Fatalf("SIGTERM 后 pid 文件残留（err=%v）", err)
+	}
+	logData, err := os.ReadFile(filepath.Join(proc.home, "logs", "gateway.log"))
+	if err != nil {
+		t.Fatalf("read gateway.log: %v", err)
+	}
+	if strings.Contains(string(logData), "PANIC OCCURRED") {
+		t.Fatalf("SIGTERM 关闭出现进程级 panic:\n%s", tailString(string(logData), 2000))
+	}
+}
+
+// TestGatewayRepeatedStartStopNoStalePID 验收 F-22：重复起停 20 次均无 pid 残留。
+func TestGatewayRepeatedStartStopNoStalePID(t *testing.T) {
+	for i := 0; i < 20; i++ {
+		proc := newGatewayTestProc(t, nil)
+		proc.waitReady(t)
+		proc.stopAndWait(t, 5*time.Second)
+		if _, err := os.Stat(proc.pidPath()); !os.IsNotExist(err) {
+			t.Fatalf("第 %d 次起停后 pid 文件残留（err=%v）", i+1, err)
+		}
+	}
+}
+
+func tailString(text string, limit int) string {
+	if len(text) <= limit {
+		return text
+	}
+	return text[len(text)-limit:]
 }

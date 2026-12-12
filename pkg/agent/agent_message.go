@@ -194,6 +194,9 @@ func (al *AgentLoop) processMessage(ctx context.Context, msg bus.InboundMessage)
 		EnableSummary:           true,
 		SendResponse:            false,
 		AllowInterimPicoPublish: true,
+		// processMessage 的调用方（runTurnWithSteering / processMessageSync）
+		// 会用返回的 finalContent 统一发布最终回复；Finalize 不得再发一次。
+		FinalPublishOwnedByCaller: true,
 	}
 	var err error
 	opts, err = resolveTurnProfileOptions(al.GetConfig(), opts)

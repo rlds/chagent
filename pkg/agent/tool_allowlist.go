@@ -158,7 +158,17 @@ func resolveAgentToolAllowlist(definition AgentContextDefinition) []string {
 	}
 
 	if len(allowlist) == 0 {
-		return []string{}
+		// 显式 `tools: []` 容易被误解为“清空限制”，但按旧语义会变成“全部禁用”。
+		// 这里改为“不限制（全部允许）”，并输出一次 WARN，避免 Agent 静默失去全部工具。
+		path := ""
+		if definition.Agent != nil {
+			path = definition.Agent.Path
+		}
+		logger.WarnCF("agent", "AGENT.md 的 tools: [] 视为不限制（全部允许），如需禁用全部工具请改为显式列出",
+			map[string]any{
+				"path": path,
+			})
+		return nil
 	}
 
 	return sortedKeys(allowlist)

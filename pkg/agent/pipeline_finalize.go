@@ -38,7 +38,7 @@ func (p *Pipeline) Finalize(
 		return turnResult{
 			finalContent: finalContent,
 			modelName:    exec.llmModelName,
-			usage:        execResponseUsage(exec.response),
+			usage:        ts.turnUsage(exec.response),
 			status:       turnStatus,
 			followUps:    append([]bus.InboundMessage(nil), ts.followUps...),
 		}, nil
@@ -102,17 +102,25 @@ func (p *Pipeline) Finalize(
 	contextUsage := computeContextUsage(ts.agent, ts.sessionKey)
 	// 将 LLM 用量传给流式发布器，用于最终投递
 	if exec.streamingPublisher != nil {
-		exec.streamingPublisher.usage = execResponseUsage(exec.response)
+		exec.streamingPublisher.usage = ts.turnUsage(exec.response)
 	}
 	streamErr := finalizeConfiguredStreamingLLM(turnCtx, ts, exec, finalContent, contextUsage)
+	// 流式回退标记只消费一次：无论本次由哪一层负责发布，收尾后立即清除，
+	// 避免后续代码/测试误判为仍需临时发布。
+	streamingFallback := exec.streamingFallback
+	exec.streamingFallback = false
 	// 如果流式输出从未变得可见，则沿用旧版 Pico 临时发布路径，
 	// 以便最终答案仍能在常规 SendResponse 之外投递。
-	if ((streamErr != nil && !isConfiguredStreamingVisibleError(streamErr)) || exec.streamingFallback) &&
-		!ts.opts.SendResponse && ts.opts.AllowInterimPicoPublish && finalContent != "" {
+	// 但若调用方已声明由它统一发布 final（FinalPublishOwnedByCaller），
+	// 这里必须跳过，否则 fallback 成功时会与 runTurnWithSteering 各发一次。
+	if ((streamErr != nil && !isConfiguredStreamingVisibleError(streamErr)) || streamingFallback) &&
+		!ts.opts.SendResponse && ts.opts.AllowInterimPicoPublish &&
+		!ts.opts.FinalPublishOwnedByCaller && finalContent != "" {
 		msg := outboundMessageForTurnWithOptions(ts, finalContent, outboundTurnMessageOptions{
 			modelName: exec.llmModelName,
 		})
 		msg.ContextUsage = contextUsage
+		msg.Usage = ts.turnUsage(exec.response)
 		markFinalOutbound(&msg)
 		_ = al.bus.PublishOutbound(turnCtx, msg)
 	}
@@ -128,7 +136,7 @@ func (p *Pipeline) Finalize(
 	return turnResult{
 		finalContent: finalContent,
 		modelName:    exec.llmModelName,
-		usage:        execResponseUsage(exec.response),
+		usage:        ts.turnUsage(exec.response),
 		status:       turnStatus,
 		followUps:    append([]bus.InboundMessage(nil), ts.followUps...),
 	}, nil

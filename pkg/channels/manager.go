@@ -50,6 +50,10 @@ const (
 	placeholderTTL  = 10 * time.Minute
 
 	streamAuxiliaryTombstoneTTL = 30 * time.Second
+
+	// dispatcherShutdownTimeout 是 StopAll 等待 dispatcher/溢流泵退出的预算。
+	// 正常路径在其上几乎瞬时返回；该上限只用于兜底，避免关闭流程永久挂住。
+	dispatcherShutdownTimeout = 5 * time.Second
 )
 
 // picoOutboundPolicy 由 pico 渠道实现，把内部固化的出站参数（见
@@ -1341,34 +1345,59 @@ func (m *Manager) StartAll(ctx context.Context) error {
 }
 
 func (m *Manager) StopAll(ctx context.Context) error {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+
+	// 第一阶段：在锁内取消 dispatcher 并摘除共享 HTTP 服务器，随后立刻释放锁。
+	//
+	// 关键：dispatchWG.Wait() 绝不能在持有 m.mu 时执行。dispatcher 收到出站
+	// 消息后需要 m.mu.RLock 读取 channels/workers；若 StopAll 持写锁等待它退出，
+	// 两者会互相等待（SIGTERM 永久挂住）。这里只做 O(1) 的状态摘除，等待放到锁外。
 	m.mu.Lock()
-	defer m.mu.Unlock()
 
 	logger.InfoC("channels", "Stopping all channels")
 
-	// 先关闭共享 HTTP 服务器
-	if m.httpServer != nil {
+	httpServer := m.httpServer
+	m.httpServer = nil
+	m.httpListeners = nil
+
+	// 取消 dispatcher：dispatchCtx 必须是 StartAll 创建、dispatcher 实际使用的那个。
+	dispatchTask := m.dispatchTask
+	m.dispatchTask = nil
+	m.dispatchCtx = nil
+
+	m.mu.Unlock()
+
+	if dispatchTask != nil {
+		dispatchTask.cancel()
+	}
+
+	// 先关闭共享 HTTP 服务器（不持锁，避免阻塞 dispatcher 读锁）。
+	if httpServer != nil {
 		shutdownCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
-		defer cancel()
-		if err := m.httpServer.Shutdown(shutdownCtx); err != nil {
+		err := httpServer.Shutdown(shutdownCtx)
+		cancel()
+		if err != nil {
 			logger.ErrorCF("channels", "Shared HTTP server shutdown error", map[string]any{
 				"error": err.Error(),
 			})
 		}
-		m.httpServer = nil
-		m.httpListeners = nil
 	}
 
-	// Cancel dispatcher：dispatchCtx 必须是 StartAll 创建、dispatcher 实际使用的那个。
-	if m.dispatchTask != nil {
-		m.dispatchTask.cancel()
-		m.dispatchTask = nil
+	// 在锁外等待 dispatcher/溢流泵退出：它们需要 m.mu.RLock 才能处理消息。
+	// 关闭 worker 队列前必须先 Join 这些 goroutine，否则 close() 会与 send 竞争。
+	if err := m.waitDispatchGoroutines(ctx); err != nil {
+		// 等待超时说明 dispatcher 仍可能向 worker 队列写入；此时绝不能 close，
+		// 否则会触发 send on closed channel。直接返回错误，由进程退出兜底。
+		logger.ErrorCF("channels", "Dispatcher did not exit within shutdown budget; skipping queue close",
+			map[string]any{"error": err.Error()})
+		return err
 	}
-	m.dispatchCtx = nil
 
-	// 关闭 worker 队列前先 Join dispatcher goroutine：dispatcher 可能仍阻塞在
-	// `w.queue <- msg`，对该队列的 close() 绝不能与 send 竞争。
-	m.dispatchWG.Wait()
+	// 第二阶段：dispatcher 已退出，再持锁停止 worker 与 channel。
+	m.mu.Lock()
+	defer m.mu.Unlock()
 
 	// 关闭所有 worker（含 pico 分片）队列并等待其排空
 	for _, workers := range m.workers {
@@ -1398,6 +1427,30 @@ func (m *Manager) StopAll(ctx context.Context) error {
 
 	logger.InfoC("channels", "All channels stopped")
 	return nil
+}
+
+// waitDispatchGoroutines 在锁外等待 dispatcher/溢流泵退出，并受关闭预算约束。
+//
+// 优先响应调用方 ctx；同时叠加内部 dispatcherShutdownTimeout，使无 deadline
+// 的调用也不会无限等待。超时返回错误，调用方必须放弃 close 队列。
+func (m *Manager) waitDispatchGoroutines(ctx context.Context) error {
+	done := make(chan struct{})
+	go func() {
+		m.dispatchWG.Wait()
+		close(done)
+	}()
+
+	timer := time.NewTimer(dispatcherShutdownTimeout)
+	defer timer.Stop()
+
+	select {
+	case <-done:
+		return nil
+	case <-ctx.Done():
+		return fmt.Errorf("wait dispatcher goroutines: %w", ctx.Err())
+	case <-timer.C:
+		return fmt.Errorf("wait dispatcher goroutines: exceeded %s shutdown budget", dispatcherShutdownTimeout)
+	}
 }
 
 // newChannelWorker 创建一个带速率限制器的 channelWorker，
@@ -1866,6 +1919,13 @@ func dispatchLoop[M any](
 
 		case msg, ok := <-ch:
 			if !ok {
+				logger.InfoC("channels", stopMsg)
+				return
+			}
+
+			// 取锁前先检查 ctx：StopAll 取消后 dispatcher 必须尽快退出，
+			// 不能先阻塞在 m.mu.RLock 上（否则会与 StopAll 的写锁互相等待）。
+			if ctx.Err() != nil {
 				logger.InfoC("channels", stopMsg)
 				return
 			}

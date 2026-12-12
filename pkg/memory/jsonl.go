@@ -250,6 +250,20 @@ func (s *JSONLStore) writeMeta(key string, meta SessionMeta) error {
 	return fileutil.WriteFileAtomic(s.metaPath(key), data, 0o644)
 }
 
+// writeMetaDeferred 与 writeMeta 内容一致，但跳过 fsync（仍原子 rename）。
+// 高频消息追加路径使用它批量推迟元数据持久化：JSONL 消息本身已 fsync，
+// meta 只承载 count/skip 等可重建信息，回合结束的 Compact/Save 会再落盘一次。
+func (s *JSONLStore) writeMetaDeferred(key string, meta SessionMeta) error {
+	if strings.TrimSpace(meta.Key) == "" {
+		meta.Key = key
+	}
+	data, err := json.MarshalIndent(meta, "", "  ")
+	if err != nil {
+		return fmt.Errorf("memory: encode meta: %w", err)
+	}
+	return fileutil.WriteFileAtomicDeferred(s.metaPath(key), data, 0o644)
+}
+
 func cloneRawJSON(data json.RawMessage) json.RawMessage {
 	if len(data) == 0 {
 		return nil
@@ -842,7 +856,9 @@ func (s *JSONLStore) addMsg(sessionKey string, msg providers.Message) error {
 	meta.Count++
 	meta.UpdatedAt = now
 
-	return s.writeMeta(sessionKey, meta)
+	// 批量推迟 meta 的 fsync（消息行已经 fsync）。回合结束时的 Compact/Save
+	// 会把 meta 再以持久化方式落盘。
+	return s.writeMetaDeferred(sessionKey, meta)
 }
 
 // marshalBoundedJSONLLine 把消息序列化为一行 JSON（不含行尾换行），并保证
@@ -1126,6 +1142,11 @@ func (s *JSONLStore) Compact(
 
 	meta, err := s.readMeta(sessionKey)
 	if err != nil {
+		return err
+	}
+	// 先以持久化方式落盘一次 meta：AddMessage 路径使用 deferred 写入，
+	// 这里（回合结束 Save/Compact）统一保证持久性。
+	if err := s.writeMeta(sessionKey, meta); err != nil {
 		return err
 	}
 	if meta.Skip == 0 {

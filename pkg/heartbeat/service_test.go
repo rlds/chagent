@@ -185,8 +185,9 @@ func TestLogPath(t *testing.T) {
 	}
 }
 
-// TestHeartbeatFilePath verifies HEARTBEAT.md is at workspace root
-func TestHeartbeatFilePath(t *testing.T) {
+// TestHeartbeatMissingFileDoesNotCreateTemplate 心跳默认不创建 HEARTBEAT.md：
+// 缺失文件视为未配置任务，只跳过，不产生工作区副作用。
+func TestHeartbeatMissingFileDoesNotCreateTemplate(t *testing.T) {
 	tmpDir, err := os.MkdirTemp("", "heartbeat-test-*")
 	if err != nil {
 		t.Fatalf("Failed to create temp dir: %v", err)
@@ -195,13 +196,13 @@ func TestHeartbeatFilePath(t *testing.T) {
 
 	hs := NewHeartbeatService(tmpDir, 30, true)
 
-	// Trigger default template creation
-	hs.buildPrompt()
+	if prompt := hs.buildPrompt(); prompt != "" {
+		t.Fatalf("buildPrompt() = %q, want empty prompt for missing HEARTBEAT.md", prompt)
+	}
 
-	// Verify HEARTBEAT.md exists at workspace root
 	expectedPath := filepath.Join(tmpDir, "HEARTBEAT.md")
-	if _, err := os.Stat(expectedPath); os.IsNotExist(err) {
-		t.Errorf("Expected HEARTBEAT.md at %s, but it doesn't exist", expectedPath)
+	if _, err := os.Stat(expectedPath); !os.IsNotExist(err) {
+		t.Errorf("HEARTBEAT.md should not be auto-created (err=%v)", err)
 	}
 }
 
@@ -247,4 +248,25 @@ func TestBuildPrompt_UserTasksAfterMarkerProducePrompt(t *testing.T) {
 	if !strings.Contains(prompt, "Check unread Feishu messages") {
 		t.Fatalf("prompt = %q, want user task content", prompt)
 	}
+}
+
+// TestExecuteHeartbeatRecoversHandlerPanic 心跳 handler panic 必须被恢复，
+// 不能升级为进程级 panic/os.Exit。
+func TestExecuteHeartbeatRecoversHandlerPanic(t *testing.T) {
+	tmpDir := t.TempDir()
+	hs := NewHeartbeatService(tmpDir, 30, true)
+	hs.stopChan = make(chan struct{})
+	if err := os.WriteFile(filepath.Join(tmpDir, "HEARTBEAT.md"), []byte("Test task"), 0o644); err != nil {
+		t.Fatalf("write HEARTBEAT.md: %v", err)
+	}
+	hs.SetHandler(func(prompt, channel, chatID string) *tools.ToolResult {
+		panic("heartbeat handler boom")
+	})
+
+	defer func() {
+		if r := recover(); r != nil {
+			t.Fatalf("executeHeartbeat 未恢复 handler panic: %v", r)
+		}
+	}()
+	hs.executeHeartbeat()
 }

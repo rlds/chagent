@@ -21,19 +21,27 @@ type SensitiveDataCache struct {
 // SensitiveDataReplacer 返回用于过滤敏感数据的 strings.Replacer。
 // 它通过 sync.Once 在首次访问时计算一次。
 func (sec *Config) SensitiveDataReplacer() *strings.Replacer {
-	sec.initSensitiveCache()
-	return sec.sensitiveCache.replacer
+	return sec.initSensitiveCache().replacer
 }
 
-// initSensitiveCache 初始化敏感数据缓存（若尚未初始化）。
-func (sec *Config) initSensitiveCache() {
+// sensitiveCacheInitMu 保护 Config.sensitiveCache 指针的懒初始化。
+// sync.Once 只保证 Do 体执行一次，无法保护“指针字段本身”的并发首次赋值；
+// 工具参数日志脱敏会在并发工具批里同时读取同一 Config，需要这把锁。
+var sensitiveCacheInitMu sync.Mutex
+
+// initSensitiveCache 初始化敏感数据缓存（若尚未初始化）并返回缓存对象。
+func (sec *Config) initSensitiveCache() *SensitiveDataCache {
+	sensitiveCacheInitMu.Lock()
 	if sec.sensitiveCache == nil {
 		sec.sensitiveCache = &SensitiveDataCache{}
 	}
-	sec.sensitiveCache.once.Do(func() {
+	cache := sec.sensitiveCache
+	sensitiveCacheInitMu.Unlock()
+
+	cache.once.Do(func() {
 		values := sec.collectSensitiveValues()
 		if len(values) == 0 {
-			sec.sensitiveCache.replacer = strings.NewReplacer()
+			cache.replacer = strings.NewReplacer()
 			return
 		}
 
@@ -45,11 +53,12 @@ func (sec *Config) initSensitiveCache() {
 			}
 		}
 		if len(pairs) == 0 {
-			sec.sensitiveCache.replacer = strings.NewReplacer()
+			cache.replacer = strings.NewReplacer()
 			return
 		}
-		sec.sensitiveCache.replacer = strings.NewReplacer(pairs...)
+		cache.replacer = strings.NewReplacer(pairs...)
 	})
+	return cache
 }
 
 // collectSensitiveValues 使用反射从 SecurityConfig 中收集所有敏感字符串。

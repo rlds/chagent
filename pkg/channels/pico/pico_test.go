@@ -1196,3 +1196,53 @@ func TestBroadcastToSessionUpdateFallbackCreatesVisibleMessage(t *testing.T) {
 		t.Fatal("timed out waiting for downgraded create")
 	}
 }
+
+// TestPicoConnectionSetsInboundReadLimit 回归 P2-14：
+// 升级后的连接必须设置单帧读上限，超大帧应被 gorilla 直接拒绝。
+func TestPicoConnectionSetsInboundReadLimit(t *testing.T) {
+	ch := newTestPicoChannel(t)
+	upgrader := websocket.Upgrader{}
+	readErr := make(chan error, 1)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		conn, err := upgrader.Upgrade(w, r, nil)
+		if err != nil {
+			readErr <- err
+			return
+		}
+		defer conn.Close()
+		if _, err := ch.createAndAddConnection(conn, "sess-limit", 10); err != nil {
+			readErr <- err
+			return
+		}
+		_, _, err = conn.ReadMessage()
+		readErr <- err
+	}))
+	defer server.Close()
+
+	wsURL := "ws" + strings.TrimPrefix(server.URL, "http")
+	clientConn, resp, err := websocket.DefaultDialer.Dial(wsURL, nil)
+	if err != nil {
+		t.Fatalf("Dial() error = %v", err)
+	}
+	defer clientConn.Close()
+	if resp != nil && resp.Body != nil {
+		defer resp.Body.Close()
+	}
+
+	oversized := make([]byte, PicoMaxInboundFrameBytes+1024)
+	if err := clientConn.WriteMessage(websocket.BinaryMessage, oversized); err != nil {
+		t.Fatalf("WriteMessage() error = %v", err)
+	}
+
+	select {
+	case err := <-readErr:
+		if err == nil {
+			t.Fatal("超大帧应被读上限拒绝")
+		}
+		if !strings.Contains(err.Error(), "read limit") {
+			t.Fatalf("读错误 = %v, want read limit exceeded", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("等待超大帧读错误超时")
+	}
+}

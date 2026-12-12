@@ -131,3 +131,18 @@ func cleanStringList(values []string) []string {
 	}
 	return out
 }
+
+// ValidateTurnTimeout 校验 agents.defaults.turn_timeout_secs。
+// 0 表示不限制；显式负值视为配置错误，避免被静默当成“不限制”。
+func (c *Config) ValidateTurnTimeout() error {
+	if c == nil {
+		return nil
+	}
+	if v := c.Agents.Defaults.TurnTimeoutSecs; v < 0 {
+		return fmt.Errorf(
+			"agents.defaults.turn_timeout_secs must be >= 0, got %d: use 0 to disable the wall-clock limit",
+			v,
+		)
+	}
+	return nil
+}

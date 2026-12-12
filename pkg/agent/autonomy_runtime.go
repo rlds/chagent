@@ -764,6 +764,20 @@ func (al *AgentLoop) scheduleAutonomyRound(
 	delay := nextAutonomyDelay(autonomyCfg, state, time.Now())
 	go func() {
 		defer cancel()
+		defer func() {
+			if r := recover(); r != nil {
+				logger.RecoverPanicNoExit(r)
+				logger.ErrorCF("agent", "Autonomy round goroutine panicked",
+					map[string]any{
+						"session_key": sessionKey,
+						"agent_id":    agent.ID,
+						"panic":       fmt.Sprintf("%v", r),
+					})
+				// 防御性释放槽位：若 panic 发生在 claim 之前，避免会话永久
+				// 停留在“自主轮次待运行”的占位状态。
+				al.claimPendingAutonomyRound(sessionKey, slot)
+			}
+		}()
 		if delay > 0 {
 			timer := time.NewTimer(delay)
 			defer timer.Stop()

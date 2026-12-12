@@ -4,6 +4,7 @@ package agent
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 	"time"
@@ -17,6 +18,13 @@ import (
 func (al *AgentLoop) runTurn(ctx context.Context, ts *turnState, pipeline *Pipeline) (turnResult, error) {
 	turnCtx, turnCancel := context.WithCancel(ctx)
 	defer turnCancel()
+	// 可选的整回合 wall-clock 上限（turn_timeout_secs>0）。未配置时为 0，
+	// 保持既有“仅受单次 LLM/工具超时约束”的行为。
+	if timeoutSecs := al.turnTimeoutSeconds(); timeoutSecs > 0 {
+		timeoutCtx, timeoutCancel := context.WithTimeout(turnCtx, time.Duration(timeoutSecs)*time.Second)
+		defer timeoutCancel()
+		turnCtx = timeoutCtx
+	}
 	ts.setTurnCancel(turnCancel)
 
 	// 将 turnState 与 AgentLoop 注入 Context，以便工具（如 spawn）能够取到它们。
@@ -98,6 +106,10 @@ func (al *AgentLoop) runTurn(ctx context.Context, ts *turnState, pipeline *Pipel
 		graceful, _ := ts.gracefulInterruptRequested()
 		return graceful
 	}() {
+		if errors.Is(turnCtx.Err(), context.DeadlineExceeded) {
+			turnStatus = TurnEndStatusAborted
+			return al.abortTurnOnWallClockTimeout(ts)
+		}
 		if ts.hardAbortRequested() {
 			turnStatus = TurnEndStatusAborted
 			return al.abortTurn(ts)
@@ -220,6 +232,10 @@ func (al *AgentLoop) runTurn(ctx context.Context, ts *turnState, pipeline *Pipel
 		// 与用量锚点；传原始 ctx 会让主回合整条路径恒为 nil（只有 SubTurn 生效）。
 		ctrl, callErr := pipeline.CallLLM(turnCtx, turnCtx, ts, exec, iteration)
 		if callErr != nil {
+			if errors.Is(turnCtx.Err(), context.DeadlineExceeded) {
+				turnStatus = TurnEndStatusAborted
+				return al.abortTurnOnWallClockTimeout(ts)
+			}
 			turnStatus = TurnEndStatusError
 			return turnResult{}, callErr
 		}
@@ -361,6 +377,44 @@ func (al *AgentLoop) abortTurn(ts *turnState) (turnResult, error) {
 		}
 	}
 	return turnResult{status: TurnEndStatusAborted}, nil
+}
+
+// turnTimeoutSeconds 返回当前生效的整回合 wall-clock 上限（秒）；0 表示不限制。
+func (al *AgentLoop) turnTimeoutSeconds() int {
+	if al == nil {
+		return 0
+	}
+	cfg := al.GetConfig()
+	if cfg == nil {
+		return 0
+	}
+	return cfg.Agents.Defaults.TurnTimeoutSecs
+}
+
+// abortTurnOnWallClockTimeout 处理整回合超时：回滚未完成的会话写入（避免
+// 悬空 tool_calls），并向上返回明确错误，由外层发布超时提示。
+func (al *AgentLoop) abortTurnOnWallClockTimeout(ts *turnState) (turnResult, error) {
+	timeoutSecs := al.turnTimeoutSeconds()
+	logger.WarnCF("agent", "Turn exceeded wall-clock timeout; aborting",
+		map[string]any{
+			"session_key":  ts.sessionKey,
+			"agent_id":     ts.agent.ID,
+			"timeout_secs": timeoutSecs,
+			"iteration":    ts.currentIteration(),
+		})
+	al.emitEvent(
+		runtimeevents.KindAgentError,
+		ts.eventMeta("runTurn", "turn.timeout"),
+		ErrorPayload{
+			Stage:   "turn_timeout",
+			Message: fmt.Sprintf("回合超过 wall-clock 上限 %d 秒", timeoutSecs),
+		},
+	)
+	result, err := al.abortTurn(ts)
+	if err != nil {
+		return result, err
+	}
+	return result, fmt.Errorf("回合超过 wall-clock 上限 %d 秒，已中止并回滚未完成会话", timeoutSecs)
 }
 
 // restoreHookAbortedTurn 丢弃被 HookActionAbortTurn 中止回合的半成品持久化状态，

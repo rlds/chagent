@@ -49,6 +49,20 @@ import (
 //	// 公开可读文件
 //	err := utils.WriteFileAtomic("public.txt", data, 0o644)
 func WriteFileAtomic(path string, data []byte, perm os.FileMode) error {
+	return writeFileAtomic(path, data, perm, true)
+}
+
+// WriteFileAtomicDeferred 与 WriteFileAtomic 一样使用临时文件 + 原子 rename，
+// 但跳过临时文件 fsync 与目录 fsync：内容立即可见且不会出现半写文件，
+// 只是崩溃/断电后的持久性延迟到调用方显式落盘时再保证。
+//
+// 适用于高频、可重建的元数据（例如会话 .meta.json 的 count/updated_at）：
+// 数据源（JSONL 消息）已 fsync，元数据丢失后可自愈/重建。
+func WriteFileAtomicDeferred(path string, data []byte, perm os.FileMode) error {
+	return writeFileAtomic(path, data, perm, false)
+}
+
+func writeFileAtomic(path string, data []byte, perm os.FileMode, durable bool) error {
 	dir := filepath.Dir(path)
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return fmt.Errorf("failed to create directory: %w", err)
@@ -86,8 +100,10 @@ func WriteFileAtomic(path string, data []byte, perm os.FileMode) error {
 	// 关键：在任何其他操作之前强制同步到存储介质。
 	// 这确保数据被物理写入磁盘，而不只是停留在缓存中。
 	// 对 SD 卡、eMMC 以及边缘设备上的其他闪存存储至关重要。
-	if err := tmpFile.Sync(); err != nil {
-		return fmt.Errorf("failed to sync temp file: %w", err)
+	if durable {
+		if err := tmpFile.Sync(); err != nil {
+			return fmt.Errorf("failed to sync temp file: %w", err)
+		}
 	}
 
 	// 在关闭前设置文件权限
@@ -107,11 +123,13 @@ func WriteFileAtomic(path string, data []byte, perm os.FileMode) error {
 		return fmt.Errorf("failed to rename temp file: %w", err)
 	}
 
-	// 同步目录以确保重命名持久化
-	// 这可防止重命名后的文件在崩溃后消失
-	if dirFile, err := os.Open(dir); err == nil {
-		_ = dirFile.Sync()
-		_ = dirFile.Close()
+	if durable {
+		// 同步目录以确保重命名持久化
+		// 这可防止重命名后的文件在崩溃后消失
+		if dirFile, err := os.Open(dir); err == nil {
+			_ = dirFile.Sync()
+			_ = dirFile.Close()
+		}
 	}
 
 	// 成功：跳过清理（文件已被重命名，没有临时文件需要删除）

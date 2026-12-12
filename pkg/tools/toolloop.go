@@ -176,7 +176,7 @@ func RunToolLoop(
 			}()
 
 			argsJSON, _ := json.Marshal(tc.Arguments)
-			argsPreview := utils.Truncate(string(argsJSON), 200)
+			argsPreview := utils.Truncate(utils.MaskSensitiveJSONArguments(string(argsJSON)), 200)
 			logger.InfoCF("toolloop", fmt.Sprintf("Tool call: %s(%s)", tc.Name, argsPreview),
 				map[string]any{
 					"tool":      tc.Name,

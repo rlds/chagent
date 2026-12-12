@@ -147,6 +147,14 @@ func (hs *HeartbeatService) runLoop(stopChan chan struct{}) {
 
 // executeHeartbeat 执行一次心跳检查
 func (hs *HeartbeatService) executeHeartbeat() {
+	// 心跳在独立定时器/回调 goroutine 中运行，panic 不能扩散为进程级退出。
+	defer func() {
+		if r := recover(); r != nil {
+			logger.RecoverPanicNoExit(r)
+			hs.logErrorf("Heartbeat panic recovered: %v", r)
+		}
+	}()
+
 	hs.mu.RLock()
 	enabled := hs.enabled
 	handler := hs.handler
@@ -225,7 +233,9 @@ func (hs *HeartbeatService) buildPrompt() string {
 	data, err := os.ReadFile(heartbeatPath)
 	if err != nil {
 		if os.IsNotExist(err) {
-			hs.createDefaultHeartbeatTemplate()
+			// 不自动创建工作区文件：缺失 HEARTBEAT.md 即视为未配置心跳任务。
+			// 自动写模板会污染 chess 工作区（WebDAV 同步/用户目录）。
+			hs.logInfof("HEARTBEAT.md missing; heartbeat skipped")
 			return ""
 		}
 		hs.logErrorf("Error reading HEARTBEAT.md: %v", err)

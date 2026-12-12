@@ -4,6 +4,7 @@ package agent
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"maps"
 	"path/filepath"
@@ -566,6 +567,20 @@ func execResponseUsage(response *providers.LLMResponse) *providers.UsageInfo {
 		return nil
 	}
 	return response.Usage
+}
+
+// toolArgsLogPreview 生成写入日志的工具参数预览：
+// 先按常见密钥键做结构化掩码，再用配置中的敏感值过滤，最后截断。
+func toolArgsLogPreview(cfg *config.Config, args map[string]any) string {
+	argsJSON, err := json.Marshal(args)
+	if err != nil {
+		return "<参数序列化失败>"
+	}
+	preview := utils.MaskSensitiveJSONArguments(string(argsJSON))
+	if cfg != nil {
+		preview = cfg.FilterSensitiveData(preview)
+	}
+	return utils.Truncate(preview, 200)
 }
 
 func shallowCloneLLMOptions(opts map[string]any) map[string]any {

@@ -865,7 +865,9 @@ mcpServers: [github]
 	}
 }
 
-func TestNewAgentInstance_ExplicitEmptyToolsFieldBlocksAllTools(t *testing.T) {
+// 显式空 tools 字段不再等于“全部禁用”：按“不限制”处理并在加载时 WARN，
+// 避免用户/投影脚本写入 tools: [] 后 Agent 静默失去所有工具。
+func TestNewAgentInstance_ExplicitEmptyToolsFieldAllowsTools(t *testing.T) {
 	tests := []struct {
 		name         string
 		toolsSnippet string
@@ -908,11 +910,8 @@ func TestNewAgentInstance_ExplicitEmptyToolsFieldBlocksAllTools(t *testing.T) {
 				Workspace: workspace,
 			}, &cfg.Agents.Defaults, cfg, &mockProvider{})
 
-			if got := agent.Tools.List(); len(got) != 0 {
-				t.Fatalf("agent tools = %v, want no registered tools", got)
-			}
-			if _, ok := agent.Tools.Get("read_file"); ok {
-				t.Fatal("expected read_file to be blocked by explicit empty tools field")
+			if _, ok := agent.Tools.Get("read_file"); !ok {
+				t.Fatal("expected read_file to remain allowed by empty tools field")
 			}
 		})
 	}

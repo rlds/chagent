@@ -371,12 +371,12 @@ func TestAgentConfig_ParsesDispatchRules(t *testing.T) {
 	}
 }
 
-// TestDefaultConfig_HeartbeatEnabled verifies heartbeat is enabled by default
-func TestDefaultConfig_HeartbeatEnabled(t *testing.T) {
+// TestDefaultConfig_HeartbeatDisabled 心跳默认关闭，避免工作区副作用与意外模型回合。
+func TestDefaultConfig_HeartbeatDisabled(t *testing.T) {
 	cfg := DefaultConfig()
 
-	if !cfg.Heartbeat.Enabled {
-		t.Error("Heartbeat should be enabled by default")
+	if cfg.Heartbeat.Enabled {
+		t.Error("Heartbeat should be disabled by default")
 	}
 }
 
@@ -723,8 +723,8 @@ func TestConfig_Complete(t *testing.T) {
 	if cfg.Gateway.Port != 0 {
 		t.Errorf("Gateway.Port = %d, want 0", cfg.Gateway.Port)
 	}
-	if !cfg.Heartbeat.Enabled {
-		t.Error("Heartbeat should be enabled by default")
+	if cfg.Heartbeat.Enabled {
+		t.Error("Heartbeat should be disabled by default")
 	}
 }
 

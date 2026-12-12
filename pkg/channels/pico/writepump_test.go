@@ -180,3 +180,48 @@ func TestDedupTableTTLExpiry(t *testing.T) {
 		t.Fatal("过期后应重新接受")
 	}
 }
+
+// TestPicoConnTakeAndEnqueueKeepsLatestUpdate 回归 P2-2（最后一帧丢失）：
+// takeQueuedItem 必须在同一把 pendingMu 下完成“取帧 + 清登记”。否则新 update
+// 可能合并进已取走的队列项，写泵写出旧内容、最新帧被静默丢弃。
+func TestPicoConnTakeAndEnqueueKeepsLatestUpdate(t *testing.T) {
+	pc := &picoConn{id: "conn-race", conn: &websocket.Conn{}}
+	pc.initQueue()
+	if err := pc.enqueue(newUpdateMessage("msg-race", "v1"), nil); err != nil {
+		t.Fatalf("enqueue v1: %v", err)
+	}
+	item := <-pc.sendq
+
+	// 先占住 pendingMu，再让 enqueue(v2) 与 takeQueuedItem 竞争：
+	// 两者都阻塞在 pendingMu 上，释放后按到达顺序唤醒。
+	pc.pendingMu.Lock()
+	enqueued := make(chan struct{})
+	go func() {
+		_ = pc.enqueue(newUpdateMessage("msg-race", "v2"), nil)
+		close(enqueued)
+	}()
+	time.Sleep(10 * time.Millisecond)
+	taken := make(chan PicoMessage, 1)
+	go func() {
+		msg, _ := pc.takeQueuedItem(item)
+		taken <- msg
+	}()
+	time.Sleep(10 * time.Millisecond)
+	pc.pendingMu.Unlock()
+
+	<-enqueued
+	written := <-taken
+	if got := written.Payload[PayloadKeyContent]; got == "v2" {
+		return
+	}
+	// 若写出的仍是旧值，queue 中必须重新排队了最新帧（不能被永久吞掉）。
+	select {
+	case queued := <-pc.sendq:
+		if got := queued.msg.Payload[PayloadKeyContent]; got == "v2" {
+			return
+		}
+		t.Fatalf("最新帧被丢弃：写泵写出 %v，队列中为 %v", written.Payload[PayloadKeyContent], queued.msg.Payload[PayloadKeyContent])
+	default:
+		t.Fatalf("最新帧被丢弃：写泵写出 %v 且队列为空", written.Payload[PayloadKeyContent])
+	}
+}

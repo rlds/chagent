@@ -115,6 +115,13 @@ type AgentLoop struct {
 	// reloading CAS 已做单飞，这里再在 AgentLoop 层兜底，使直接调用
 	// （测试/嵌入式用法）同样安全。
 	reloadMu sync.Mutex
+
+	// turnWG 跟踪 Run 启动的用户回合 worker。Stop 时先硬中止在途回合，
+	// 再在预算内等待 worker 退出，避免关闭后仍有 goroutine 写日志/访问
+	// 已释放资源（例如测试里的 logger teardown）。
+	turnMu        sync.Mutex
+	turnsStopping bool
+	turnWG        sync.WaitGroup
 }
 
 // processOptions 配置消息的处理方式
@@ -131,20 +138,24 @@ type processOptions struct {
 	UserMessage             string          // 用户消息内容（可能包含前缀）
 	ForcedSkills            []string        // 本消息显式请求的技能
 	TurnProfile             config.EffectiveTurnProfile
-	SystemPromptOverride    string                 // 覆盖默认 system prompt（供子轮次使用）
-	Media                   []string               // 来自入站消息的 media:// 引用
-	InitialSteeringMessages []providers.Message    // 来自 refactor/agent 的引导消息
-	DefaultResponse         string                 // LLM 返回空响应时使用的回复
-	EnableSummary           bool                   // 是否触发摘要
-	SendResponse            bool                   // 是否通过 bus 发送回复
-	AllowInterimPicoPublish bool                   // 当 SendResponse 为 false 时，是否允许发布 pico 工具调用的中间文本
-	SuppressToolFeedback    bool                   // 是否抑制内联工具反馈消息
-	NoHistory               bool                   // 为 true 时不加载会话历史（用于心跳）
-	SkipInitialSteeringPoll bool                   // 为 true 时跳过循环开始时的引导轮询（供 Continue 使用）
-	InboundContext          *bus.InboundContext    // 供事件/钩子使用的规范化入站事实
-	RouteResult             *routing.ResolvedRoute // 供事件/钩子使用的路由决策快照
-	SessionScope            *session.SessionScope  // 供事件/钩子使用的会话范围快照
-	TurnSource              string                 // human|scheduler|autonomy|subagent|system
+	SystemPromptOverride    string              // 覆盖默认 system prompt（供子轮次使用）
+	Media                   []string            // 来自入站消息的 media:// 引用
+	InitialSteeringMessages []providers.Message // 来自 refactor/agent 的引导消息
+	DefaultResponse         string              // LLM 返回空响应时使用的回复
+	EnableSummary           bool                // 是否触发摘要
+	SendResponse            bool                // 是否通过 bus 发送回复
+	AllowInterimPicoPublish bool                // 当 SendResponse 为 false 时，是否允许发布 pico 工具调用的中间文本
+	// FinalPublishOwnedByCaller 表示最终回复由外层调用方统一发布
+	// （例如 runTurnWithSteering / processMessageSync 会把返回的 finalContent
+	// 再发布一次）。置位后 Finalize 不再自行发布 fallback final，避免重复。
+	FinalPublishOwnedByCaller bool
+	SuppressToolFeedback      bool                   // 是否抑制内联工具反馈消息
+	NoHistory                 bool                   // 为 true 时不加载会话历史（用于心跳）
+	SkipInitialSteeringPoll   bool                   // 为 true 时跳过循环开始时的引导轮询（供 Continue 使用）
+	InboundContext            *bus.InboundContext    // 供事件/钩子使用的规范化入站事实
+	RouteResult               *routing.ResolvedRoute // 供事件/钩子使用的路由决策快照
+	SessionScope              *session.SessionScope  // 供事件/钩子使用的会话范围快照
+	TurnSource                string                 // human|scheduler|autonomy|subagent|system
 }
 
 type continuationTarget struct {
@@ -180,6 +191,9 @@ const (
 func (al *AgentLoop) Run(ctx context.Context) error {
 	al.running.Store(true)
 	defer al.running.Store(false)
+	al.turnMu.Lock()
+	al.turnsStopping = false
+	al.turnMu.Unlock()
 
 	// T-FLOW-02：按当前 workspace 初始化非阻断维护调度器（不启动 goroutine；
 	// 首次置脏时懒启动）。workspace 为空时为空操作。
@@ -281,7 +295,12 @@ func (al *AgentLoop) Run(ctx context.Context) error {
 			// 会话已占用——启动一个 worker goroutine 获取信号量槽位。
 			// 该 goroutine 会立即启动，使主循环能持续排空入站 channel。
 			// 该 goroutine 会在信号量上阻塞。
+			if !al.beginTurnWorker() {
+				al.releaseSessionTurnState(sessionKey, nil)
+				continue
+			}
 			go func(m bus.InboundMessage, ph *turnState) {
+				defer al.turnWG.Done()
 				var releaseSession bool
 				// 先获取入口并行槽位（会话并行度），再获取活跃 LLM 预算。
 				// 全进程统一按"turnSlots → activeTurns"顺序加锁、按相反顺序释放，
@@ -301,6 +320,12 @@ func (al *AgentLoop) Run(ctx context.Context) error {
 					return
 				}
 				defer releaseActive()
+
+				// 关闭流程已开始：槽位可能在 Stop 之后才拿到，此时不再启动新回合。
+				if al.isTurnsStopping() {
+					al.releaseSessionTurnState(sessionKey, nil)
+					return
+				}
 
 				// 兜底清理：如果占位符从未被真正的 turnState 替换
 				// （例如在 runTurn 之前出错），就在此删除它。当 runTurn 正常完成时，
@@ -393,6 +418,11 @@ func (al *AgentLoop) Run(ctx context.Context) error {
 
 func (al *AgentLoop) Stop() {
 	al.running.Store(false)
+	// 阻止新 worker 注册，再硬中止并等待既有 worker；否则关闭后仍可能有
+	// goroutine 写会话/日志，造成关闭不干净（-race 下可见）。
+	al.turnMu.Lock()
+	al.turnsStopping = true
+	al.turnMu.Unlock()
 	// 关闭/停止时停止通知 worker 并清空队列；不等待慢回合（Run 的 defer 负责回收）。
 	al.stopNotificationWorker()
 	// T-FLOW-02：取消并等待维护 goroutine 退出；不阻塞（受 job deadline 约束）。
@@ -402,6 +432,73 @@ func (al *AgentLoop) Stop() {
 	al.cancelAllPendingQuestions()
 	// 排队的自主轮次不得在关闭/停止请求后存活。
 	al.cancelAllAutonomyRounds(AutonomyRoundReasonUserStop)
+	// 硬中止在途回合，并在预算内等待 worker 退出。
+	if aborted := al.cancelActiveTurnsForShutdown(); aborted > 0 {
+		logger.InfoCF("agent", "Hard-aborted in-flight turns for shutdown",
+			map[string]any{"turns": aborted})
+	}
+	al.waitTurnWorkers(agentShutdownTurnWait)
+}
+
+// agentShutdownTurnWait 是 Stop 等待在途回合 worker 退出的预算。
+// 超过预算只记录 WARN，不阻塞进程退出（工具可能忽略 ctx）。
+const agentShutdownTurnWait = 3 * time.Second
+
+// isTurnsStopping 报告是否已进入关闭流程。
+func (al *AgentLoop) isTurnsStopping() bool {
+	al.turnMu.Lock()
+	defer al.turnMu.Unlock()
+	return al.turnsStopping
+}
+
+// beginTurnWorker 在未进入关闭流程时登记一个回合 worker；关闭开始后返回 false。
+func (al *AgentLoop) beginTurnWorker() bool {
+	al.turnMu.Lock()
+	defer al.turnMu.Unlock()
+	if al.turnsStopping {
+		return false
+	}
+	al.turnWG.Add(1)
+	return true
+}
+
+// cancelActiveTurnsForShutdown 请求所有活动/占位回合硬中止，返回请求数。
+func (al *AgentLoop) cancelActiveTurnsForShutdown() int {
+	if al == nil {
+		return 0
+	}
+	aborted := 0
+	al.activeTurnStates.Range(func(_, value any) bool {
+		ts, ok := value.(*turnState)
+		if !ok || ts == nil {
+			return true
+		}
+		if ts.requestHardAbort() {
+			aborted++
+		}
+		return true
+	})
+	return aborted
+}
+
+// waitTurnWorkers 在预算内等待 Run 启动的回合 worker 退出。
+func (al *AgentLoop) waitTurnWorkers(timeout time.Duration) {
+	if al == nil || timeout <= 0 {
+		return
+	}
+	done := make(chan struct{})
+	go func() {
+		al.turnWG.Wait()
+		close(done)
+	}()
+	timer := time.NewTimer(timeout)
+	defer timer.Stop()
+	select {
+	case <-done:
+	case <-timer.C:
+		logger.WarnCF("agent", "Timed out waiting for in-flight turn workers during shutdown",
+			map[string]any{"timeout": timeout.String()})
+	}
 }
 
 // Close 释放 agent 会话存储持有的资源。应在 Stop 之后调用。
@@ -542,7 +639,7 @@ func (al *AgentLoop) ReloadProviderAndConfig(
 	al.mu.Unlock()
 
 	// 配置重载可能改变并发轮次上限；动态替换槽位容量（在途轮次继续完成）。
-	// 规则与启动一致：只放宽不收紧（显式 1 除外）。
+	// 规则与启动一致：显式配置 1..硬上限生效，超出收敛并告警。
 	al.turnSlots.SetLimit(effectiveParallelTurns(cfg.Agents.Defaults.MaxParallelTurns))
 
 	// T-FLOW-02：配置重载可能切换 workspace；按新 registry 重建维护调度器
@@ -559,10 +656,16 @@ func (al *AgentLoop) ReloadProviderAndConfig(
 			map[string]any{"error": err.Error()})
 	}
 	if oldMCPManager != nil {
-		if err := oldMCPManager.Close(); err != nil {
-			logger.WarnCF("agent", "Failed to close previous MCP manager during reload",
-				map[string]any{"error": err.Error()})
-		}
+		// 旧 MCP manager 绑定旧 registry 中已注册的工具；在途回合可能仍在
+		// 调用这些 MCP 工具（跨多次工具迭代）。与 registry 租约一致地延迟关闭：
+		// 等旧 registry 真正退役（最后一个在途回合结束）后再 Close，避免在途
+		// 回合的 MCP 工具报 “manager is closed”。无在途回合时 retire 会立即执行。
+		oldRegistry.addRetireCleanup(func() {
+			if err := oldMCPManager.Close(); err != nil {
+				logger.WarnCF("agent", "Failed to close previous MCP manager during reload",
+					map[string]any{"error": err.Error()})
+			}
+		})
 	}
 	if err := al.ensureMCPInitialized(ctx); err != nil {
 		logger.WarnCF("agent", "MCP failed to reinitialize after reload",

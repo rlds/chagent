@@ -37,6 +37,9 @@ type AgentRegistry struct {
 	retired     bool
 	closed      atomic.Bool
 	closeOnce   sync.Once
+	// retireCleanups 在 registry 真正关闭（最后一个在途回合释放租约）后执行。
+	// 用于延迟关闭与旧 registry 绑定的运行时资源（例如旧 MCP manager）。
+	retireCleanups []func()
 }
 
 // NewAgentRegistry 根据配置创建注册表，并实例化所有 agent。
@@ -280,6 +283,36 @@ func (r *AgentRegistry) Close() {
 	r.closeOnce.Do(r.closeAgentsLocked)
 }
 
+// addRetireCleanup 注册一个在 registry 关闭时执行的清理函数。
+// registry 已关闭时立即执行，避免资源泄漏。
+func (r *AgentRegistry) addRetireCleanup(cleanup func()) {
+	if r == nil || cleanup == nil {
+		return
+	}
+	r.lifecycleMu.Lock()
+	if r.closed.Load() {
+		r.lifecycleMu.Unlock()
+		cleanup()
+		return
+	}
+	r.retireCleanups = append(r.retireCleanups, cleanup)
+	r.lifecycleMu.Unlock()
+}
+
+// runRetireCleanups 执行并清空延迟清理函数（幂等：closeOnce 保证只调用一次）。
+func (r *AgentRegistry) runRetireCleanups() {
+	if r == nil {
+		return
+	}
+	r.lifecycleMu.Lock()
+	cleanups := r.retireCleanups
+	r.retireCleanups = nil
+	r.lifecycleMu.Unlock()
+	for _, cleanup := range cleanups {
+		cleanup()
+	}
+}
+
 // closeAgentsLocked 执行实际的关闭；调用方负责保证只执行一次（closeOnce）。
 func (r *AgentRegistry) closeAgentsLocked() {
 	r.closed.Store(true)
@@ -298,6 +331,7 @@ func (r *AgentRegistry) closeAgentsLocked() {
 				map[string]any{"agent_id": agent.ID, "error": err.Error()})
 		}
 	}
+	r.runRetireCleanups()
 }
 
 // GetDefaultAgent 返回默认 agent 实例。

@@ -238,3 +238,34 @@ func TestReloadConcurrentWithHookInitialization(t *testing.T) {
 
 // concRegistryNoopHook 是只用于注册/卸载生命周期的最小 hook。
 type concRegistryNoopHook struct{}
+
+// TestAgentRegistryRetireCleanupWaitsForLastLease 旧 MCP manager 等资源必须
+// 延迟到最后一次租约释放后关闭，避免在途回合的 MCP 工具报 manager is closed。
+func TestAgentRegistryRetireCleanupWaitsForLastLease(t *testing.T) {
+	cfg := config.DefaultConfig()
+	cfg.Agents.Defaults.Workspace = t.TempDir()
+	registry := NewAgentRegistry(cfg, &mockProvider{})
+
+	var cleanupCalls atomic.Int32
+	registry.addRetireCleanup(func() { cleanupCalls.Add(1) })
+
+	registry.acquireTurnLease()
+	registry.retire()
+	if got := cleanupCalls.Load(); got != 0 {
+		t.Fatalf("在途回合未结束时 cleanup 已执行 %d 次", got)
+	}
+
+	registry.releaseTurnLease()
+	if got := cleanupCalls.Load(); got != 1 {
+		t.Fatalf("最后一个租约释放后 cleanup 次数 = %d, want 1", got)
+	}
+	if !registry.isClosed() {
+		t.Fatal("registry 应在最后一个租约释放后关闭")
+	}
+
+	// 已关闭 registry 上追加的清理函数立即执行，避免泄漏。
+	registry.addRetireCleanup(func() { cleanupCalls.Add(1) })
+	if got := cleanupCalls.Load(); got != 2 {
+		t.Fatalf("已关闭 registry 的新增 cleanup 应立即执行，次数 = %d, want 2", got)
+	}
+}

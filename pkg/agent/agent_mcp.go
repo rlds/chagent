@@ -221,12 +221,9 @@ func (al *AgentLoop) ensureMCPInitialized(ctx context.Context) error {
 					mcpTool.SetMaxInlineTextRunes(cfg.Tools.MCP.GetMaxInlineTextChars())
 					mcpTool.SetEventPublisher(al.runtimeEvents)
 
-					if registerAsHidden {
-						agent.Tools.RegisterHidden(mcpTool)
-					} else {
-						agent.Tools.Register(mcpTool)
-					}
-					if !toolRegistryIncludes(agent.Tools, toolName) {
+					// 初始加载时该 server 尚无已注册工具：任何同名既有工具都
+					// 视为跨 server/内核工具冲突，保留既有注册。
+					if !registerMCPToolGuarded(agent, mcpTool, registerAsHidden, nil, serverName, tool.Name) {
 						continue
 					}
 
@@ -291,10 +288,10 @@ func (al *AgentLoop) ensureMCPInitialized(ctx context.Context) error {
 					mcpTool.SetWorkspace(agent.Workspace)
 					mcpTool.SetMaxInlineTextRunes(cfg.Tools.MCP.GetMaxInlineTextChars())
 					mcpTool.SetEventPublisher(al.runtimeEvents)
-					if registerAsHidden {
-						agent.Tools.RegisterHidden(mcpTool)
-					} else {
-						agent.Tools.Register(mcpTool)
+					// previous 中的同名工具是本 server 自己注册的，允许原位更新；
+					// 其余同名工具属于冲突（其他 server/内核），保留既有注册。
+					if !registerMCPToolGuarded(agent, mcpTool, registerAsHidden, previous[agentID], serverName, tool.Name) {
+						continue
 					}
 					current[name] = struct{}{}
 				}
@@ -441,6 +438,41 @@ func recordRegisteredMCPTool(
 		registeredToolsByAgent[agentID] = make(map[string]struct{})
 	}
 	registeredToolsByAgent[agentID][toolName] = struct{}{}
+}
+
+// registerMCPToolGuarded 注册 MCP 工具并处理同名冲突。
+//
+// owned 是本 server 之前已注册的工具名集合：命中时可原位覆盖（例如
+// tools/list_changed 后的 schema 更新）；未命中且注册表中已有同名工具时，
+// 说明另一个 server/内核工具规范化后撞名，此时保留既有注册并输出 WARN，
+// 避免后者静默覆盖前者导致模型调用语义变化。
+func registerMCPToolGuarded(
+	agent *AgentInstance,
+	mcpTool *tools.MCPTool,
+	registerAsHidden bool,
+	owned map[string]struct{},
+	serverName, rawToolName string,
+) bool {
+	if agent == nil || agent.Tools == nil || mcpTool == nil {
+		return false
+	}
+	name := mcpTool.Name()
+	if _, isOwned := owned[name]; !isOwned && agent.Tools.HasRegistered(name) {
+		logger.WarnCF("agent", "MCP 工具名冲突，保留已注册工具并跳过",
+			map[string]any{
+				"agent_id": agent.ID,
+				"server":   serverName,
+				"tool":     rawToolName,
+				"name":     name,
+			})
+		return false
+	}
+	if registerAsHidden {
+		agent.Tools.RegisterHidden(mcpTool)
+	} else {
+		agent.Tools.Register(mcpTool)
+	}
+	return agent.Tools.HasRegistered(name)
 }
 
 func toolRegistryIncludes(registry *tools.ToolRegistry, name string) bool {

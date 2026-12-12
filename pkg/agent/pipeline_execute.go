@@ -4,7 +4,6 @@ package agent
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"path/filepath"
 	"sort"
@@ -190,8 +189,7 @@ toolLoop:
 					// 循环卫生：该调用已到达执行阶段，因此计入重复工具守卫链。
 					ts.observeToolCallForLoopGuard(toolName, toolArgs)
 
-					argsJSON, _ := json.Marshal(toolArgs)
-					argsPreview := utils.Truncate(string(argsJSON), 200)
+					argsPreview := toolArgsLogPreview(al.GetConfig(), toolArgs)
 					logger.InfoCF("agent", fmt.Sprintf("Tool call (hook respond): %s(%s)", toolName, argsPreview),
 						map[string]any{
 							"agent_id":  ts.agent.ID,
@@ -487,8 +485,7 @@ toolLoop:
 		// 被拒绝/跳过的调用刻意不计数。
 		ts.observeToolCallForLoopGuard(toolName, toolArgs)
 
-		argsJSON, _ := json.Marshal(toolArgs)
-		argsPreview := utils.Truncate(string(argsJSON), 200)
+		argsPreview := toolArgsLogPreview(al.GetConfig(), toolArgs)
 		logger.InfoCF("agent", fmt.Sprintf("Tool call: %s(%s)", toolName, argsPreview),
 			map[string]any{
 				"agent_id":  ts.agent.ID,
@@ -1378,8 +1375,7 @@ func (p *Pipeline) executeToolCallForBatch(
 	al := p.al
 	toolName := call.Name
 
-	argsJSON, _ := json.Marshal(toolArgs)
-	argsPreview := utils.Truncate(string(argsJSON), 200)
+	argsPreview := toolArgsLogPreview(al.GetConfig(), toolArgs)
 	logger.InfoCF("agent", fmt.Sprintf("Tool call (batch): %s(%s)", toolName, argsPreview),
 		map[string]any{
 			"agent_id":  ts.agent.ID,

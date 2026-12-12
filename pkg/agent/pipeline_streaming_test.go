@@ -1136,3 +1136,77 @@ func runConfiguredStreamingTurn(t *testing.T, al *AgentLoop, channel string) str
 	}
 	return got
 }
+
+// TestConfiguredStreamingSteeringPublishesSingleFinal 回归 F-23：
+// 流首帧前失败→回退 Chat 成功时，Finalize 与 runTurnWithSteering 不得各发一次
+// final；流式成功路径同样只能有一条 final。同时断言 usage 只记录一次（累计值）。
+func TestConfiguredStreamingSteeringPublishesSingleFinal(t *testing.T) {
+	usage := &providers.UsageInfo{PromptTokens: 11, CompletionTokens: 7, TotalTokens: 18}
+
+	tests := []struct {
+		name       string
+		streamPlan []configuredStreamingCall
+		chatResp   *providers.LLMResponse
+		wantText   string
+	}{
+		{
+			name:       "流首帧前失败回退 Chat",
+			streamPlan: []configuredStreamingCall{{err: errors.New("stream setup failed")}},
+			chatResp:   &providers.LLMResponse{Content: "chat fallback final", Usage: usage},
+			wantText:   "chat fallback final",
+		},
+		{
+			name: "流式成功",
+			streamPlan: []configuredStreamingCall{{
+				chunks:   []string{"stream final"},
+				response: &providers.LLMResponse{Content: "stream final", Usage: usage},
+			}},
+			wantText: "stream final",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			cfg := newConfiguredStreamingTestConfig(t, true, true, nil)
+			msgBus := bus.NewMessageBus()
+			msgBus.SetStreamDelegate(configuredStreamingDelegate{streamer: &recordingStreamer{}})
+			provider := &configuredStreamingProvider{
+				streamPlan:   tt.streamPlan,
+				chatResponse: tt.chatResp,
+			}
+			al := NewAgentLoop(cfg, msgBus, provider)
+
+			al.runTurnWithSteering(context.Background(), testInboundMessage(bus.InboundMessage{
+				Channel:  "pico",
+				ChatID:   "session-1",
+				SenderID: "user-1",
+				Content:  "hello",
+			}))
+
+			var finals []bus.OutboundMessage
+			deadline := time.After(500 * time.Millisecond)
+			for {
+				select {
+				case outbound := <-msgBus.OutboundChan():
+					if outbound.Content != "" {
+						finals = append(finals, outbound)
+					}
+					continue
+				case <-deadline:
+				}
+				break
+			}
+			if len(finals) != 1 {
+				t.Fatalf("final 数量 = %d, want 1: %+v", len(finals), finals)
+			}
+			if finals[0].Content != tt.wantText {
+				t.Fatalf("final 内容 = %q, want %q", finals[0].Content, tt.wantText)
+			}
+			if finals[0].Usage == nil {
+				t.Fatal("final 缺少 usage")
+			}
+			if got := finals[0].Usage.TotalTokens; got != usage.TotalTokens {
+				t.Fatalf("final usage.total_tokens = %d, want %d（不得重复累计）", got, usage.TotalTokens)
+			}
+		})
+	}
+}

@@ -174,3 +174,25 @@ func TestWriteFileAtomic_InvalidPath(t *testing.T) {
 		t.Error("expected error for invalid path, got nil")
 	}
 }
+
+func TestWriteFileAtomicDeferredWritesVisibleFile(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "meta.json")
+	if err := WriteFileAtomicDeferred(path, []byte(`{"count":1}`), 0o644); err != nil {
+		t.Fatalf("WriteFileAtomicDeferred failed: %v", err)
+	}
+	got, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("ReadFile failed: %v", err)
+	}
+	if string(got) != `{"count":1}` {
+		t.Fatalf("content = %q", got)
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatalf("ReadDir: %v", err)
+	}
+	if len(entries) != 1 || entries[0].Name() != "meta.json" {
+		t.Fatalf("unexpected temp files: %v", entries)
+	}
+}

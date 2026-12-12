@@ -376,32 +376,37 @@ type ToolFeedbackConfig struct {
 }
 
 type AgentDefaults struct {
-	Workspace                 string             `json:"workspace"`
-	RestrictToWorkspace       bool               `json:"restrict_to_workspace"`
-	AllowReadOutsideWorkspace bool               `json:"allow_read_outside_workspace"`
-	Provider                  string             `json:"provider"`
-	ModelName                 string             `json:"model_name"`
-	ModelFallbacks            []string           `json:"model_fallbacks,omitempty"`
-	ImageModel                string             `json:"image_model,omitempty"`
-	ImageModelFallbacks       []string           `json:"image_model_fallbacks,omitempty"`
-	MaxTokens                 int                `json:"max_tokens"`
-	ContextWindow             int                `json:"context_window,omitempty"`
-	Temperature               *float64           `json:"temperature,omitempty"`
-	MaxToolIterations         int                `json:"max_tool_iterations"`
-	SummarizeMessageThreshold int                `json:"summarize_message_threshold"`
-	SummarizeTokenPercent     int                `json:"summarize_token_percent"`
-	MaxMediaSize              int                `json:"max_media_size,omitempty"`
-	Routing                   *RoutingConfig     `json:"routing,omitempty"`
-	SteeringMode              string             `json:"steering_mode,omitempty"`      // "one-at-a-time"（默认）或 "all"
-	MaxParallelTurns          int                `json:"max_parallel_turns,omitempty"` // 最大并发轮次（0 或 1 表示串行）
-	SubTurn                   SubTurnConfig      `json:"subturn"`
-	ToolFeedback              ToolFeedbackConfig `json:"tool_feedback,omitempty"`
-	SplitOnMarker             bool               `json:"split_on_marker"` // 按 <|[SPLIT]|> 标记拆分消息
-	ContextManager            string             `json:"context_manager,omitempty"`
-	ContextManagerConfig      json.RawMessage    `json:"context_manager_config,omitempty"`
-	TurnProfile               TurnProfileConfig  `json:"turn_profile,omitempty"`
-	MaxLLMRetries             int                `json:"max_llm_retries,omitempty"`
-	LLMRetryBackoffSecs       int                `json:"llm_retry_backoff_secs,omitempty"`
+	Workspace                 string         `json:"workspace"`
+	RestrictToWorkspace       bool           `json:"restrict_to_workspace"`
+	AllowReadOutsideWorkspace bool           `json:"allow_read_outside_workspace"`
+	Provider                  string         `json:"provider"`
+	ModelName                 string         `json:"model_name"`
+	ModelFallbacks            []string       `json:"model_fallbacks,omitempty"`
+	ImageModel                string         `json:"image_model,omitempty"`
+	ImageModelFallbacks       []string       `json:"image_model_fallbacks,omitempty"`
+	MaxTokens                 int            `json:"max_tokens"`
+	ContextWindow             int            `json:"context_window,omitempty"`
+	Temperature               *float64       `json:"temperature,omitempty"`
+	MaxToolIterations         int            `json:"max_tool_iterations"`
+	SummarizeMessageThreshold int            `json:"summarize_message_threshold"`
+	SummarizeTokenPercent     int            `json:"summarize_token_percent"`
+	MaxMediaSize              int            `json:"max_media_size,omitempty"`
+	Routing                   *RoutingConfig `json:"routing,omitempty"`
+	SteeringMode              string         `json:"steering_mode,omitempty"` // "one-at-a-time"（默认）或 "all"
+	// MaxParallelTurns 是并发回合上限：1..800 显式生效，>800 收敛到 800，
+	// 0/未配置使用默认值 100，负值回落默认值并告警。
+	MaxParallelTurns int `json:"max_parallel_turns,omitempty"`
+	// TurnTimeoutSecs 是单个用户回合的 wall-clock 上限（秒）。
+	// 0（默认）表示不限制；>0 时超时按中止处理并回滚未完成的会话写入。
+	TurnTimeoutSecs      int                `json:"turn_timeout_secs,omitempty"`
+	SubTurn              SubTurnConfig      `json:"subturn"`
+	ToolFeedback         ToolFeedbackConfig `json:"tool_feedback,omitempty"`
+	SplitOnMarker        bool               `json:"split_on_marker"` // 按 <|[SPLIT]|> 标记拆分消息
+	ContextManager       string             `json:"context_manager,omitempty"`
+	ContextManagerConfig json.RawMessage    `json:"context_manager_config,omitempty"`
+	TurnProfile          TurnProfileConfig  `json:"turn_profile,omitempty"`
+	MaxLLMRetries        int                `json:"max_llm_retries,omitempty"`
+	LLMRetryBackoffSecs  int                `json:"llm_retry_backoff_secs,omitempty"`
 
 	// 工作区上下文 / 运行时上下文 / 自主性均为可选；缺少这些键时，
 	// 会在加载后应用 chess 配置档的默认值。
@@ -1174,6 +1179,8 @@ func LoadConfig(path string) (*Config, error) {
 			versionInfo.Version, CurrentVersion,
 		)
 	}
+	// 未知字段保持“忽略”的兼容语义，但输出一次 WARN，避免拼错键静默失效。
+	warnUnknownConfigFields(data)
 	var cfg *Config
 	cfg, err = loadConfig(data)
 	if err != nil {
@@ -1203,6 +1210,9 @@ func LoadConfig(path string) (*Config, error) {
 	}
 	// 校验 model_list 的唯一性和必填字段
 	if err = cfg.ValidateModelList(); err != nil {
+		return nil, err
+	}
+	if err = cfg.ValidateTurnTimeout(); err != nil {
 		return nil, err
 	}
 

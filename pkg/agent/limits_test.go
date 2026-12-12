@@ -18,18 +18,20 @@ import (
 	"github.com/rlds/chagent/pkg/providers"
 )
 
-// TestEffectiveParallelTurnsRules "只放宽不收紧（显式 1 除外）"规则。
+// TestEffectiveParallelTurnsRules 校验显式 1/2/100/800/801 与非法值边界。
 func TestEffectiveParallelTurnsRules(t *testing.T) {
 	tests := []struct {
 		name string
 		cfg  int
 		want int
 	}{
-		{"未配置", 0, OptimalParallelTurns},
-		{"旧默认 100", 100, OptimalParallelTurns},
+		{"未配置 0 回落默认", 0, DefaultParallelTurns},
 		{"显式串行 1", 1, 1},
-		{"等于最优值", OptimalParallelTurns, OptimalParallelTurns},
-		{"显式更大值", OptimalParallelTurns + 200, OptimalParallelTurns + 200},
+		{"显式 2", 2, 2},
+		{"显式默认 100", 100, 100},
+		{"显式硬上限 800", MaxParallelTurnsHardCap, MaxParallelTurnsHardCap},
+		{"超过硬上限 801 收敛", MaxParallelTurnsHardCap + 1, MaxParallelTurnsHardCap},
+		{"负值回落默认", -1, DefaultParallelTurns},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -40,15 +42,15 @@ func TestEffectiveParallelTurnsRules(t *testing.T) {
 	}
 }
 
-// TestNewAgentLoopParallelBudget 启动时按内部最优值初始化入口并行与活跃预算。
+// TestNewAgentLoopParallelBudget 启动时尊重显式并发配置，活跃预算仍受内部硬上限约束。
 func TestNewAgentLoopParallelBudget(t *testing.T) {
 	cfg := config.DefaultConfig()
 	cfg.Agents.Defaults.Workspace = t.TempDir()
-	cfg.Agents.Defaults.MaxParallelTurns = 100 // 旧配置：自动放宽到 800
+	cfg.Agents.Defaults.MaxParallelTurns = 100
 
 	al := NewAgentLoop(cfg, bus.NewMessageBus(), &mockProvider{})
-	if al.turnSlots.Limit() != OptimalParallelTurns {
-		t.Fatalf("turnSlots.Limit() = %d, want %d", al.turnSlots.Limit(), OptimalParallelTurns)
+	if al.turnSlots.Limit() != 100 {
+		t.Fatalf("turnSlots.Limit() = %d, want 100", al.turnSlots.Limit())
 	}
 	if al.activeTurns.Limit() != OptimalActiveTurns {
 		t.Fatalf("activeTurns.Limit() = %d, want %d", al.activeTurns.Limit(), OptimalActiveTurns)

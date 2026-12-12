@@ -354,8 +354,11 @@ func DefaultConfig() *Config {
 				Enabled: true,
 			},
 		},
+		// 心跳默认关闭：避免在工作区自动创建 HEARTBEAT.md、并在用户
+		// 未显式配置任务时周期性触发模型回合（chess 工作区会被同步/展示）。
+		// 需要心跳的部署应显式设置 heartbeat.enabled=true。
 		Heartbeat: HeartbeatConfig{
-			Enabled:  true,
+			Enabled:  false,
 			Interval: 30,
 		},
 		BuildInfo: BuildInfo{

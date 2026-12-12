@@ -3427,3 +3427,68 @@ func TestReloadThenStopAllDoesNotDeadlock(t *testing.T) {
 		t.Error("StopAll 后 dispatchCtx 未清理")
 	}
 }
+
+// TestStopAllWithInFlightOutboundDoesNotDeadlock 回归 F-22：
+// 存在在途/排队的出站消息时，StopAll 不得在持有 m.mu 的情况下等待 dispatcher。
+// 修复前 dispatcher 会阻塞在 m.mu.RLock，StopAll 阻塞在 dispatchWG.Wait，
+// 形成 SIGTERM 永久挂住（pid 残留）。这里用持续发布 + 慢渠道稳定复现排队状态。
+func TestStopAllWithInFlightOutboundDoesNotDeadlock(t *testing.T) {
+	m := newTestManager()
+	sendStarted := make(chan struct{}, 1)
+	m.channels["slow"] = &mockChannel{
+		sendFn: func(ctx context.Context, _ bus.OutboundMessage) error {
+			select {
+			case sendStarted <- struct{}{}:
+			default:
+			}
+			// 模拟在途出站阻塞，直到关闭取消 dispatchCtx。
+			<-ctx.Done()
+			return ctx.Err()
+		},
+	}
+	if err := m.StartAll(t.Context()); err != nil {
+		t.Fatalf("StartAll: %v", err)
+	}
+
+	// 持续发布，保证 StopAll 取锁期间 bus 中始终有可被 dispatcher 取走的消息。
+	pubCtx, pubCancel := context.WithCancel(context.Background())
+	pubDone := make(chan struct{})
+	go func() {
+		defer close(pubDone)
+		for {
+			if pubCtx.Err() != nil {
+				return
+			}
+			_ = m.bus.PublishOutbound(pubCtx, bus.OutboundMessage{
+				Channel: "slow",
+				ChatID:  "chat-1",
+				Content: "在途出站消息",
+			})
+		}
+	}()
+	defer func() {
+		pubCancel()
+		<-pubDone
+	}()
+
+	select {
+	case <-sendStarted:
+	case <-time.After(2 * time.Second):
+		t.Fatal("慢渠道未收到任何出站消息，测试前置条件不成立")
+	}
+
+	done := make(chan error, 1)
+	go func() { done <- m.StopAll(context.Background()) }()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatalf("StopAll: %v", err)
+		}
+	case <-time.After(8 * time.Second):
+		t.Fatal("在途出站消息存在时 StopAll 未在预算内返回：F-22 死锁回归")
+	}
+
+	if m.dispatchTask != nil || m.dispatchCtx != nil {
+		t.Fatal("StopAll 后 dispatcher 生命周期字段未清理")
+	}
+}

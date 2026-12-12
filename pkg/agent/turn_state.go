@@ -255,6 +255,9 @@ type turnState struct {
 	tokenBudget      *atomic.Int64        // 共享的 token 预算计数器
 	lastFinishReason string               // 最近一次 LLM finish_reason
 	lastUsage        *providers.UsageInfo // 最近一次 LLM 用量信息
+	// usageTotal 是本回合所有成功 LLM 调用的累计用量。
+	// final 上报使用累计值，避免多轮工具迭代只统计最后一次调用。
+	usageTotal *providers.UsageInfo
 
 	// 反向引用所属的 AgentLoop（仅 SubTurn 设置，用于硬中止级联）
 	al *AgentLoop
@@ -955,6 +958,61 @@ func (ts *turnState) SetLastUsage(usage *providers.UsageInfo) {
 	ts.mu.Lock()
 	ts.lastUsage = &sanitized
 	ts.mu.Unlock()
+}
+
+// accumulateUsage 把一次成功 LLM 调用的用量累加到本回合总量。
+// provider 上报值不可信，先做与 SetLastUsage 相同的非负钳制。
+func (ts *turnState) accumulateUsage(usage *providers.UsageInfo) {
+	if ts == nil || usage == nil {
+		return
+	}
+	sanitized := sanitizeUsageInfo(usage)
+	ts.mu.Lock()
+	defer ts.mu.Unlock()
+	if ts.usageTotal == nil {
+		ts.usageTotal = &sanitized
+		return
+	}
+	ts.usageTotal.PromptTokens += sanitized.PromptTokens
+	ts.usageTotal.CompletionTokens += sanitized.CompletionTokens
+	ts.usageTotal.TotalTokens += sanitized.TotalTokens
+	ts.usageTotal.CachedTokens += sanitized.CachedTokens
+	ts.usageTotal.CacheReadInputTokens += sanitized.CacheReadInputTokens
+	ts.usageTotal.CacheCreationInputTokens += sanitized.CacheCreationInputTokens
+	ts.usageTotal.ReasoningTokens += sanitized.ReasoningTokens
+}
+
+// turnUsage 返回本回合应上报的用量：优先使用累计值，尚无累计时回退到
+// 最后一次 LLM 响应的用量（例如未经过 pipeline_llm 的测试/特殊路径）。
+func (ts *turnState) turnUsage(response *providers.LLMResponse) *providers.UsageInfo {
+	if ts != nil {
+		ts.mu.RLock()
+		if ts.usageTotal != nil {
+			total := *ts.usageTotal
+			ts.mu.RUnlock()
+			return &total
+		}
+		ts.mu.RUnlock()
+	}
+	return execResponseUsage(response)
+}
+
+// sanitizeUsageInfo 复制并钳制 provider 上报的用量字段，避免负数污染统计。
+func sanitizeUsageInfo(usage *providers.UsageInfo) providers.UsageInfo {
+	sanitized := *usage
+	clamp := func(value *int) {
+		if *value < 0 {
+			*value = 0
+		}
+	}
+	clamp(&sanitized.PromptTokens)
+	clamp(&sanitized.CompletionTokens)
+	clamp(&sanitized.TotalTokens)
+	clamp(&sanitized.CachedTokens)
+	clamp(&sanitized.CacheReadInputTokens)
+	clamp(&sanitized.CacheCreationInputTokens)
+	clamp(&sanitized.ReasoningTokens)
+	return sanitized
 }
 
 // =============================================================================

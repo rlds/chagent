@@ -61,8 +61,8 @@ func NewAgentLoop(
 		stateManager = state.NewManager(defaultAgent.Workspace)
 	}
 
-	// 并行上限按"只放宽、不收紧（显式 1 除外）"规则计算：
-	// 旧 config 里的 100/未配置自动用内部最优值 800，显式更大的外部值被尊重。
+	// 并行上限尊重显式配置 1..硬上限；超过硬上限收敛并告警，
+	// 0/负值回落到配置默认值（100）。
 	workerPoolSize := effectiveParallelTurns(cfg.Agents.Defaults.MaxParallelTurns)
 
 	al := &AgentLoop{
