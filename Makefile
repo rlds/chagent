@@ -1,4 +1,4 @@
-.PHONY: all build build-all run install uninstall uninstall-all clean test test-lean integration-test vet fmt lint lint-docs fix deps update-deps check help
+.PHONY: all build build-all run install uninstall uninstall-all clean clean-cache test test-lean integration-test vet fmt lint lint-docs fix deps update-deps check help
 
 # ---------------------------------------------------------------------------
 # Chagent (chess base agent) Makefile
@@ -18,8 +18,11 @@ GO?=go
 CGO_ENABLED?=0
 GO_BUILD_TAGS?=goolm,stdjson
 GOFLAGS?=-v -tags $(GO_BUILD_TAGS)
-GOCACHE?=$(CURDIR)/.cache/go-build
-GOMODCACHE?=$(CURDIR)/.cache/go-mod
+#
+# 构建缓存统一使用 Go 默认目录（$HOME 下），避免 .cache/.gomodcache
+# 等编译中间文件在仓库内堆积；编译产物路径保持不变（bin/chagent-<平台>-<架构>）。
+GOCACHE:=$(shell env -u GOCACHE go env GOCACHE)
+GOMODCACHE:=$(shell env -u GOMODCACHE go env GOMODCACHE)
 GOTOOLCHAIN?=local
 export CGO_ENABLED
 export GOCACHE
@@ -150,6 +153,11 @@ ifeq ($(OS),Windows_NT)
 else
 	@rm -rf $(BUILD_DIR)
 endif
+
+## clean-cache: 清理历史上遗留在仓库内的构建缓存（仅缓存，重新编译会自动生成）
+clean-cache:
+	@echo "Cleaning legacy Go build caches..."
+	@rm -rf .cache .gomodcache
 
 ## test: Run all Go tests
 test:

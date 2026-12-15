@@ -5,6 +5,14 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$ROOT"
 
+# 构建缓存若指向仓库内则回退到 Go 默认值，避免 .cache/.gomodcache 等中间文件落在项目目录
+for cache_var in GOCACHE GOMODCACHE; do
+  cache_val="${!cache_var:-}"
+  case "$cache_val" in
+    "$ROOT"|"$ROOT"/*|./*|../*) unset "$cache_var" ;;
+  esac
+done
+
 BIN_DIR="${BIN_DIR:-$ROOT/bin}"
 BIN="${BIN_DIR}/chagent"
 CMD="./cmd/chagent"
