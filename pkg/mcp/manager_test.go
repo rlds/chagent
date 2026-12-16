@@ -279,6 +279,7 @@ func TestConnectServerPublishesRuntimeEvents(t *testing.T) {
 		name string,
 		cfg config.MCPServerConfig,
 		_ int,
+		_ string,
 		_ func(string, []*sdkmcp.Tool),
 	) (*ServerConnection, error) {
 		if name == "bad" {
@@ -380,6 +381,7 @@ func TestLoadFromMCPConfig_ServersOnlyActivatesMCP(t *testing.T) {
 		name string,
 		cfg config.MCPServerConfig,
 		_ int,
+		_ string,
 		_ func(string, []*sdkmcp.Tool),
 	) (*ServerConnection, error) {
 		mu.Lock()
@@ -427,6 +429,7 @@ func TestLoadFromMCPConfig_ExplicitDisabledShortCircuits(t *testing.T) {
 		name string,
 		cfg config.MCPServerConfig,
 		_ int,
+		_ string,
 		_ func(string, []*sdkmcp.Tool),
 	) (*ServerConnection, error) {
 		attempts.Add(1)
@@ -469,6 +472,7 @@ func TestLoadFromMCPConfig_ConfigFileExplicitDisabledDoesNotConnect(t *testing.T
 		name string,
 		cfg config.MCPServerConfig,
 		_ int,
+		_ string,
 		_ func(string, []*sdkmcp.Tool),
 	) (*ServerConnection, error) {
 		attempts.Add(1)
@@ -515,6 +519,7 @@ func TestLoadFromMCPConfig_EmptyConfigStaysDisabled(t *testing.T) {
 		name string,
 		_ config.MCPServerConfig,
 		_ int,
+		_ string,
 		_ func(string, []*sdkmcp.Tool),
 	) (*ServerConnection, error) {
 		t.Errorf("connectServerFunc called for %q, want no connection attempts for empty config", name)
@@ -639,7 +644,7 @@ func TestConnectServer_StreamableHTTPRequestResponseMode(t *testing.T) {
 				Headers: map[string]string{
 					"Authorization": "Bearer test-token",
 				},
-			}, 0, nil)
+			}, 0, config.MCPProtocolAuto, nil)
 			if err != nil {
 				t.Fatalf("connectServer(%q) error = %v", transportType, err)
 			}
@@ -744,6 +749,7 @@ func TestCallTool_ReconnectsWhenHTTPServerLosesSession(t *testing.T) {
 		name string,
 		cfg config.MCPServerConfig,
 		_ int,
+		_ string,
 		_ func(string, []*sdkmcp.Tool),
 	) (*ServerConnection, error) {
 		connectCalls++
@@ -875,6 +881,22 @@ func (t *scriptedTransport) Write(ctx context.Context, msg jsonrpc.Message) erro
 	}
 
 	switch req.Method {
+	case "server/discover":
+		// 模拟不支持 Modern（server/discover）的旧版对端：返回 method not found，
+		// 让 SDK 内置的 Dual-era 逻辑回退到 initialize。
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case t.incoming <- &jsonrpc.Response{
+			ID: req.ID,
+			Error: &jsonrpc.Error{
+				Code:    jsonrpc.CodeMethodNotFound,
+				Message: "method not found",
+			},
+		}:
+			return nil
+		}
+
 	case "initialize":
 		payload, err := json.Marshal(&sdkmcp.InitializeResult{
 			ProtocolVersion: "2025-11-25",

@@ -3,7 +3,6 @@ module github.com/rlds/chagent
 go 1.27.3
 
 require (
-	github.com/adhocore/gronx v1.20.0
 	github.com/caarlos0/env/v11 v11.4.1
 	github.com/creack/pty v1.1.24
 	github.com/gomarkdown/markdown v0.0.0-20260411013819-759bbc3e3207
@@ -11,7 +10,7 @@ require (
 	github.com/gorilla/websocket v1.5.3
 	github.com/h2non/filetype v1.1.3
 	github.com/kagisearch/kagi-openapi-golang v0.0.0-20260526215348-96575e864d62
-	github.com/modelcontextprotocol/go-sdk v1.6.1
+	github.com/modelcontextprotocol/go-sdk v1.9.1
 	github.com/pmezard/go-difflib v1.0.0
 	github.com/rs/zerolog v1.35.1
 	github.com/spf13/cobra v1.10.2
@@ -37,8 +36,6 @@ require (
 	github.com/spf13/pflag v1.0.10 // indirect
 	github.com/yosida95/uritemplate/v3 v3.0.2 // indirect
 	golang.org/x/oauth2 v0.36.0 // indirect
+	golang.org/x/sync v0.20.0 // indirect
 	gopkg.in/check.v1 v1.0.0-20201130134442-10cb98267c6c // indirect
 )
-
-// Local fork: enable native MCP protocol 2026-06-30 support (see third_party/mcp-go-sdk/PATCH.md).
-replace github.com/modelcontextprotocol/go-sdk => ./third_party/mcp-go-sdk

@@ -10,7 +10,7 @@
 |---|---|
 | 分支 / 最新代码提交 | `v2` / `db13b1e1`（Chagent + rlds module + 中文注释/文档/CLI/技能）；module 重命名提交 `85ec8da4` |
 | 本轮提交 | P0/P1/P2 修复、E2E/配置/上下文脚本、项目文档与问题库、MCP 2026-06-30 原生、扩展工具 14 工具、残余缺陷修复、覆盖率/竞态/MCP 生命周期修复、**项目重命名 chagent**、中文模型文本、构建/启动脚本（详见 `git log`） |
-| 工具链 | 本机 `go1.27.3 darwin/arm64`；`go.mod` 指令 `1.27.3`；vendor 模式（本地 go-sdk fork `third_party/mcp-go-sdk`） |
+| 工具链 | 本机 `go1.27.3 darwin/arm64`；`go.mod` 指令 `1.27.3`；官方 `go-sdk v1.9.1`（无 fork、无 replace；T31-020 已删除 `third_party/mcp-go-sdk`） |
 | 包规模 | `go list ./pkg/...` = 45 个包（含 `pkg/tools/{fssearch,goal,mcpresources,sessionquery,subagentctl}`） |
 | 文档 | `docs/` 中文 Markdown：项目/问题库/架构/指南/参考/操作/安全/设计，索引见 [docs/README.md](../README.md)；重命名记录见 [rename-to-chagent](rename-to-chagent.zh.md)，模型文本审计见 [model-facing-text](../reference/model-facing-text.zh.md) |
 | 交付状态 | 代码、测试、脚本、文档均已提交；只读门禁不产生跟踪文件（`build/` 为 gitignored 证据目录） |
@@ -26,7 +26,7 @@
 | 模型可见文本中文 | ✅ 完成 | system prompt/注入 context/工具 Description+Parameters/工具结果包装/默认回复全部中文；审计见 [model-facing-text](../reference/model-facing-text.zh.md) |
 | 参考实现 agent-loop 迁移 | ✅ 完成 | 34 项口径两轮迁移；剩余 参考实现 运行时/UI 专属项记录为 ACCEPT-05 |
 | 参考实现 独立工具组 | ✅ 完成 | 14 个 Go 重写工具（glob/grep、jobs、MCP resources、session query、subagent control、goal），默认启用、可分组关闭 |
-| MCP 协议 | ✅ 2026-06-30 原生 | initialize 请求 2026-06-30、不降级；2025-11-25 等可协商；structuredContent、tools/list_changed 动态重注册、stdio 生命周期修复；P11 live E2E PASS=24/0 |
+| MCP 协议 | ✅ 2026-07-28 Dual-era | Modern（`server/discover`，无 session）优先，对端不支持时 SDK 自动回退 Legacy `initialize`（2025-11-25 起协商）；可选 `tools.mcp.protocol=auto/modern/legacy`；structuredContent、tools/list_changed 动态重注册、stdio 生命周期修复 |
 | 健壮性 | ✅ 缺陷清零 | 故障注入 35/0；进程级 112/0/1（+2 残留检查）；FIX-R9/R11–R14/R17/R18 |
 | 覆盖率 | ✅ 关键路径达成 | agent 控制面 91.0%、gateway 91.6%、config 92.2%、pico 93.6%；agent 整体 85.0%、四包合计 86.9% |
 | 已知残余 | 仅能力边界 | 问题库 OPEN-17（参考实现 剩余接线/不迁移项）+ ACCEPT-01..06 |

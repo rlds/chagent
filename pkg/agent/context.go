@@ -64,6 +64,10 @@ type ContextBuilder struct {
 	// 日记（memory/YYYYMM/YYYYMMDD.md）与事实文件（topics/experiences）的
 	// 内容变更不会更新 memory/ 顶层目录 mtime，因此需要递归 mtime 摘要。
 	memoryFilesAtCache map[string]time.Time
+
+	// remoteSkillsRevisionAtCache 记录构建缓存时的 MCP 远端技能目录版本
+	// （T31-032）：远端目录变化时 system 模式技能摘要需要重建。
+	remoteSkillsRevisionAtCache uint64
 }
 
 // WithToolDiscovery 在 MCP discovery 启用（且存在可发现的延迟加载服务器）
@@ -450,7 +454,9 @@ func (cb *ContextBuilder) buildSystemPromptParts(opts systemPromptBuildOptions) 
 func (cb *ContextBuilder) BuildSystemPromptWithCache() string {
 	// 先尝试读锁 —— 缓存有效时的快速路径
 	cb.systemPromptMutex.RLock()
-	if cb.cachedSystemPrompt != "" && !cb.sourceFilesChangedLocked() {
+	if cb.cachedSystemPrompt != "" &&
+		!cb.sourceFilesChangedLocked() &&
+		!cb.remoteSkillsChangedLocked() {
 		result := cb.cachedSystemPrompt
 		cb.systemPromptMutex.RUnlock()
 		return result
@@ -462,7 +468,9 @@ func (cb *ContextBuilder) BuildSystemPromptWithCache() string {
 	defer cb.systemPromptMutex.Unlock()
 
 	// 双重检查：在等待期间可能已有其他 goroutine 完成重建
-	if cb.cachedSystemPrompt != "" && !cb.sourceFilesChangedLocked() {
+	if cb.cachedSystemPrompt != "" &&
+		!cb.sourceFilesChangedLocked() &&
+		!cb.remoteSkillsChangedLocked() {
 		return cb.cachedSystemPrompt
 	}
 
@@ -479,6 +487,9 @@ func (cb *ContextBuilder) BuildSystemPromptWithCache() string {
 	cb.existedAtCache = baseline.existed
 	cb.skillFilesAtCache = baseline.skillFiles
 	cb.memoryFilesAtCache = baseline.memoryFiles
+	if cb.skillsLoader != nil {
+		cb.remoteSkillsRevisionAtCache = cb.skillsLoader.RemoteRevision()
+	}
 
 	logger.DebugCF("agent", "System prompt cached",
 		map[string]any{
@@ -486,6 +497,15 @@ func (cb *ContextBuilder) BuildSystemPromptWithCache() string {
 		})
 
 	return prompt
+}
+
+// remoteSkillsChangedLocked 报告 MCP 远端技能目录（来源集合或目录内容）是否
+// 自上次构建缓存以来发生变化；未挂载远端源时恒为 false（零行为变化）。
+func (cb *ContextBuilder) remoteSkillsChangedLocked() bool {
+	if cb.skillsLoader == nil {
+		return false
+	}
+	return cb.skillsLoader.RemoteRevision() != cb.remoteSkillsRevisionAtCache
 }
 
 func (cb *ContextBuilder) buildSystemPromptForRequest(
@@ -1511,6 +1531,37 @@ func (cb *ContextBuilder) SkillLoader() *skills.SkillsLoader {
 		return nil
 	}
 	return cb.skillsLoader
+}
+
+// AttachMCPSkillSources 挂载 MCP Skills Beta（T31-032）远端技能源。
+//
+// 只有 agent 层在 tools.mcp.skills.enabled=true 且服务端在 server/discover
+// 声明 io.modelcontextprotocol/skills 时才会调用；sources 为 nil 表示清除
+// （例如开关关闭/回滚），此时本地 Skills 行为与引入前完全一致。
+// localFirst 控制同名冲突时是否本地优先（默认 true）。
+func (cb *ContextBuilder) AttachMCPSkillSources(sources []skills.RemoteSource, localFirst bool) {
+	if cb == nil || cb.skillsLoader == nil {
+		return
+	}
+	before := cb.skillsLoader.RemoteSourceCount()
+	changed := cb.skillsLoader.SetRemoteSources(sources, localFirst)
+	cb.skillsLoader.SetRemoteCaller(cb.workspace)
+	if changed {
+		logger.InfoCF("agent", "MCP Skills 远端技能源已更新", map[string]any{
+			"workspace": cb.workspace,
+			"before":    before,
+			"after":     cb.skillsLoader.RemoteSourceCount(),
+		})
+		cb.InvalidateCache()
+	}
+}
+
+// MCPSkillSourceCount 返回当前挂载的 MCP 远端技能源数量。
+func (cb *ContextBuilder) MCPSkillSourceCount() int {
+	if cb == nil || cb.skillsLoader == nil {
+		return 0
+	}
+	return cb.skillsLoader.RemoteSourceCount()
 }
 
 func (cb *ContextBuilder) ListSkillNames() []string {

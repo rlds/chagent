@@ -2,6 +2,7 @@ package integrationtools
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -1168,5 +1169,40 @@ func TestMCPTool_Execute_WhitespaceWorkspaceDisablesArtifactPersistence(t *testi
 	}
 	if !strings.Contains(result.ForLLM, "This is a large MCP text payload") {
 		t.Fatalf("expected large text to remain inline when workspace is blank, got %q", result.ForLLM)
+	}
+}
+
+// TestMCPTool_Execute_RejectsInputRequired 验证 MCP 2026-07-28 的 MRTR：
+// 服务端返回 resultType=input_required 时，工具层必须明确失败而不是把
+// 半成品内容交给模型（chagent 无交互式输入通道）。
+func TestMCPTool_Execute_RejectsInputRequired(t *testing.T) {
+	var inputRequired mcp.CallToolResult
+	if err := json.Unmarshal([]byte(`{
+		"content": [{"type": "text", "text": "partial"}],
+		"resultType": "input_required",
+		"inputRequests": {"confirm": {"method": "roots/list"}}
+	}`), &inputRequired); err != nil {
+		t.Fatalf("构造 input_required 结果失败: %v", err)
+	}
+	if !inputRequired.NeedsInput() {
+		t.Fatal("precondition: 结果应被标记为 NeedsInput")
+	}
+
+	manager := &MockMCPManager{
+		callToolFunc: func(context.Context, string, string, map[string]any) (*mcp.CallToolResult, error) {
+			return &inputRequired, nil
+		},
+	}
+	mcpTool := NewMCPTool(manager, "server", &mcp.Tool{Name: "needs_input"})
+
+	result := mcpTool.Execute(context.Background(), map[string]any{})
+	if result == nil {
+		t.Fatal("Result should not be nil")
+	}
+	if !result.IsError {
+		t.Fatalf("input_required 结果应返回错误，got %+v", result)
+	}
+	if !strings.Contains(result.ForLLM, "input_required") {
+		t.Fatalf("错误信息应包含 input_required，got %q", result.ForLLM)
 	}
 }

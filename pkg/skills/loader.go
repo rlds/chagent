@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+	"sync"
 
 	"github.com/gomarkdown/markdown"
 	"github.com/gomarkdown/markdown/ast"
@@ -60,6 +61,18 @@ type SkillsLoader struct {
 	workspaceSkills string // 工作区技能（项目级）
 	globalSkills    string // 全局技能（~/.chagent/skills）
 	builtinSkills   string // 内置技能
+
+	// 远端技能源（MCP Skills Beta，T31-032）。默认没有任何来源，
+	// 列表/加载路径与引入前完全一致。
+	remoteMu      sync.RWMutex
+	remoteSources []RemoteSource
+	// remoteFirst 为真时远端技能排在同名本地技能之前；
+	// 零值 false 表示默认本地优先（零值即现状）。
+	remoteFirst bool
+	// remoteCaller 是远端技能加载审计使用的调用方标识（通常是 Agent 工作区）。
+	remoteCaller string
+	// remoteGeneration 在远端来源集合或优先级变化时递增，供 prompt 缓存失效判断。
+	remoteGeneration uint64
 }
 
 // SkillRoots 返回该加载器使用的所有唯一技能根目录。
@@ -94,7 +107,9 @@ func NewSkillsLoader(workspace string, globalSkills string, builtinSkills string
 	}
 }
 
-func (sl *SkillsLoader) ListSkills() []SkillInfo {
+// listLocalSkills 只返回本地技能（workspace > global > builtin），
+// 与引入 MCP 远端技能前逐字节一致。
+func (sl *SkillsLoader) listLocalSkills() []SkillInfo {
 	skills := make([]SkillInfo, 0)
 	seen := make(map[string]bool)
 
@@ -144,7 +159,8 @@ func (sl *SkillsLoader) ListSkills() []SkillInfo {
 	return skills
 }
 
-func (sl *SkillsLoader) LoadSkill(name string) (string, bool) {
+// loadLocalSkill 只从本地技能目录加载正文，不校验远端名称。
+func (sl *SkillsLoader) loadLocalSkill(name string) (string, bool) {
 	if err := ValidateSkillName(name); err != nil {
 		return "", false
 	}

@@ -27,7 +27,7 @@
 | OPEN-05 | pico 覆盖率波动 | 补 70 个确定性测试：62.6%→93.6%，3 次运行 93.0/93.5/93.6（波动≤1pt） | `coverage/pico-*` |
 | OPEN-06 | Go 版本升级依赖 | 流程约定：升级 Go 时同步 `go mod tidy` 并提交 require 分组；CI 已含 tidy 门禁 | ACCEPT-04 |
 | OPEN-07 | MCP 显式关闭仅配置矩阵验证 | live E2E 新增 P11 MCP 阶段（PASS=24/0）：servers-only 自动启用、真实模型调用、显式关闭 reload、动态工具增删 | `live/p11-mcp/` |
-| OPEN-08 | MCP 最新协议支持边界 | 支持矩阵收敛；2026-06-30 原生协商；tools/list_changed 端到端重注册；resources/prompts/tasks/roots/elicitation/sampling 明确边界 | `mcp-support.zh.md`、FIX-R18 |
+| OPEN-08 | MCP 最新协议支持边界 | 支持矩阵收敛；2026-07-28 Modern + Legacy Dual-era（`tools.mcp.protocol`）；`server/discover`/`_meta`/`resultType`；tools/list_changed 端到端重注册；resources/prompts/tasks/roots/elicitation/sampling 明确边界；真实 Server 链路待 T31-011 完成后复测 | `mcp-support.zh.md`、FIX-R18 |
 | OPEN-09 | 参考实现 未迁移项 | 决策：surface replace/plan mode/turn-stopping 等属 参考实现 运行时/非 chess 必需，不迁移；保留上下文对比文档作为输入 | ACCEPT-05 |
 | OPEN-10 | gateway 错误分支/单例盲区 | 新增 25 个测试，gateway 覆盖率 76.5%→91.6%（3 次稳定）；单例保留进程级 compat 覆盖 | `coverage/gateway-*` |
 | OPEN-11 | artifacts 含明文密钥 | 已脱敏 `live/workspace/config.json`；artifacts 分享前脱敏要求保留为操作规范 | `live/workspace/config.json`（REDACTED） |

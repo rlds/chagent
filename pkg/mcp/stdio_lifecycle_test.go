@@ -111,7 +111,7 @@ func TestStdioSessionOutlivesConnectContext(t *testing.T) {
 		Command: command,
 		Args:    args,
 		Env:     env,
-	}, 0, nil)
+	}, 0, config.MCPProtocolAuto, nil)
 	if err != nil {
 		cancel()
 		t.Fatalf("connectServer() error = %v", err)

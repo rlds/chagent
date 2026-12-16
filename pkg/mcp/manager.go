@@ -125,11 +125,19 @@ func loadEnvFile(path string) (map[string]string, error) {
 
 // ServerConnection 表示与一个 MCP server 的连接
 type ServerConnection struct {
-	Name        string
-	Config      config.MCPServerConfig
-	Client      *mcp.Client
-	Session     *mcp.ClientSession
-	Tools       []*mcp.Tool
+	Name    string
+	Config  config.MCPServerConfig
+	Client  *mcp.Client
+	Session *mcp.ClientSession
+	Tools   []*mcp.Tool
+	// ProtocolVersion 是协商后的 MCP 协议版本（Modern 为 2026-07-28 及以后）。
+	ProtocolVersion string
+	// Era 是协商得到的协议纪元：MCPEraModern / MCPEraLegacy。
+	Era string
+	// ProtocolMode 是本次连接使用的模式：auto / modern / legacy。
+	ProtocolMode string
+	// Fallback 报告是否发生了 Dual-era 自动回退（auto 模式请求 Modern 但最终协商为 Legacy）。
+	Fallback    bool
 	reconnectMu sync.Mutex
 }
 
@@ -146,34 +154,40 @@ type Manager struct {
 	toolListChanged func(serverName string, tools []*mcp.Tool)
 }
 
-// 内置（vendored）的 Go SDK fork（v1.6.1）所支持的 MCP 协议版本。客户端在
-// initialize 握手时请求 LatestMCPProtocolVersion；服务器可以协商降到本列表中的
-// 任意旧版本，连接仍可正常使用。
+// 官方 go-sdk v1.9.1 所支持的 MCP 协议版本。客户端在 Dual-era 协商中请求
+// LatestMCPProtocolVersion：协议版本 >= 2026-07-28 时 SDK 先发 server/discover，
+// 失败后自动回退 initialize（使用 2025-11-25），服务端仍可再协商降级。
 //
-// 注意：这些值与 SDK 中未导出的 protocolVersion* 常量（及其
-// latestProtocolVersion）保持一致；在此重新声明是为了便于审计和打日志。
+// 注意：这些值与 SDK 中未导出的 protocolVersion* 常量保持一致；在此重新声明
+// 是为了便于审计、测试与日志。SDK 已不再支持 2026-06-30（v1.7.0+ 移除），
+// 因此这里也不保留该版本。
 const (
 	MCPProtocolVersion20241105 = "2024-11-05"
 	MCPProtocolVersion20250326 = "2025-03-26"
 	MCPProtocolVersion20250618 = "2025-06-18"
 	MCPProtocolVersion20251125 = "2025-11-25"
-	MCPProtocolVersion20260630 = "2026-06-30"
+	MCPProtocolVersion20260728 = "2026-07-28"
 
-	// LatestMCPProtocolVersion 是客户端在 initialize 握手中请求的版本
-	// （即 SDK 支持的最新版本）。本地 go-sdk fork 已原生支持 2026-06-30
-	// （参见 third_party/mcp-go-sdk/PATCH.md）；服务器仍可协商降级。
-	LatestMCPProtocolVersion = MCPProtocolVersion20260630
+	// LatestMCPProtocolVersion 是客户端在协商中请求的版本（即 SDK 支持的最新版本）。
+	LatestMCPProtocolVersion = MCPProtocolVersion20260728
 )
 
 // MCPProtocolVersions 列出本客户端可协商的所有协议版本
 // （最新的在前），供文档和可观测性使用。
 var MCPProtocolVersions = []string{
-	MCPProtocolVersion20260630,
+	MCPProtocolVersion20260728,
 	MCPProtocolVersion20251125,
 	MCPProtocolVersion20250618,
 	MCPProtocolVersion20250326,
 	MCPProtocolVersion20241105,
 }
+
+// MCP 协议纪元（era）。Modern 指 2026-07-28 引入的无状态模型；Legacy 指
+// initialize 握手的有状态模型（<= 2025-11-25）。
+const (
+	MCPEraModern = "modern"
+	MCPEraLegacy = "legacy"
+)
 
 var connectServerFunc = connectServer
 
@@ -211,13 +225,18 @@ func (m *Manager) SetToolListChangedHandler(handler func(serverName string, tool
 
 // ServerEventPayload 描述 MCP server 连接事件。
 type ServerEventPayload struct {
-	Server    string `json:"server"`
-	Type      string `json:"type,omitempty"`
-	URL       string `json:"url,omitempty"`
-	Command   string `json:"command,omitempty"`
-	Tool      string `json:"tool,omitempty"`
-	ToolCount int    `json:"tool_count,omitempty"`
-	Error     string `json:"error,omitempty"`
+	Server          string `json:"server"`
+	Type            string `json:"type,omitempty"`
+	URL             string `json:"url,omitempty"`
+	Command         string `json:"command,omitempty"`
+	Tool            string `json:"tool,omitempty"`
+	ToolCount       int    `json:"tool_count,omitempty"`
+	Error           string `json:"error,omitempty"`
+	ProtocolVersion string `json:"protocol_version,omitempty"`
+	Era             string `json:"era,omitempty"`
+	ProtocolMode    string `json:"protocol_mode,omitempty"`
+	Fallback        bool   `json:"fallback,omitempty"`
+	Sessionless     bool   `json:"sessionless,omitempty"`
 }
 
 // NewManager 创建一个新的 MCP manager
@@ -363,14 +382,12 @@ func (m *Manager) ConnectServer(
 	name string,
 	cfg config.MCPServerConfig,
 ) error {
-	// 从配置中获取 keepalive 间隔
-	keepaliveInterval := 0
-	if m.mcpConfig != nil {
-		keepaliveInterval = m.mcpConfig.GetKeepAliveInterval()
-	}
+	// 从配置中获取 keepalive 间隔与协议模式（mcpConfig 可能为 nil：直接调用
+	// ConnectServer 时使用默认值，与只读配置的既有行为一致）。
+	keepaliveInterval, protocolMode := m.connectSettings()
 
 	m.publishServerEvent(runtimeevents.KindMCPServerConnecting, name, cfg, 0, nil)
-	conn, err := connectServerFunc(ctx, name, cfg, keepaliveInterval, m.handleToolListChanged)
+	conn, err := connectServerFunc(ctx, name, cfg, keepaliveInterval, protocolMode, m.handleToolListChanged)
 	if err != nil {
 		m.publishServerEvent(runtimeevents.KindMCPServerFailed, name, cfg, 0, err)
 		return err
@@ -393,15 +410,28 @@ func (m *Manager) ConnectServer(
 		}
 		m.publishToolDiscovered(name, cfg, toolName)
 	}
-	m.publishServerEvent(runtimeevents.KindMCPServerConnected, name, cfg, len(conn.Tools), nil)
+	m.publishServerConnectedEvent(name, cfg, conn)
 	return nil
+}
+
+// connectSettings 返回连接所需的 keepalive 间隔与协议模式。
+// 读取 m.mcpConfig 时持读锁，避免与 reload 替换配置指针产生数据竞争。
+func (m *Manager) connectSettings() (keepaliveInterval int, protocolMode string) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	protocolMode = config.MCPProtocolAuto
+	if m.mcpConfig == nil {
+		return 0, protocolMode
+	}
+	return m.mcpConfig.GetKeepAliveInterval(), m.mcpConfig.EffectiveProtocol()
 }
 
 // newMCPClient 构建用于单个 server 连接的 SDK 客户端。
 //
-// 客户端在 initialize 时请求 SDK 的最新协议版本
-// （go-sdk v1.6.1 下 LatestMCPProtocolVersion = 2025-11-25）；服务器可以
-// 协商降到 MCPProtocolVersions 中的任意旧版本。
+// Dual-era 由 SDK 内置（go-sdk v1.9.1）：protocolMode 为 auto 时请求 SDK 最新
+// 协议版本（2026-07-28）并先发 server/discover，失败后自动回退 initialize；
+// legacy 模式直接按 2025-11-25 走 initialize；modern 模式额外安装中间件禁止
+// 回退到 Legacy，避免用户显式要求 Modern 时静默连成 Legacy。
 //
 // 能力声明沿用 SDK 默认值，即声明 roots 且 listChanged=true。未设置
 // sampling 或 elicitation 处理器，因此不会声明这些能力（chagent 没有
@@ -409,32 +439,71 @@ func (m *Manager) ConnectServer(
 func newMCPClient(
 	keepaliveInterval int,
 	serverName string,
+	protocolMode string,
 	onToolListChanged func(serverName string, tools []*mcp.Tool),
 ) (*mcp.Client, *atomic.Pointer[mcp.ClientSession]) {
-	var clientOpts *mcp.ClientOptions
+	clientOpts := &mcp.ClientOptions{}
 	if keepaliveInterval > 0 {
-		clientOpts = &mcp.ClientOptions{
-			KeepAlive: time.Duration(keepaliveInterval) * time.Second,
+		// 注意：go-sdk v1.9.1 中 keepalive（ping）仅对 < 2026-07-28 的
+		// Legacy 连接生效；Modern 连接不发送 ping（协议已移除）。
+		clientOpts.KeepAlive = time.Duration(keepaliveInterval) * time.Second
+	}
+
+	var sessionPtr *atomic.Pointer[mcp.ClientSession]
+	if onToolListChanged != nil {
+		// 异步刷新：通知处理器运行在 session 的读取循环上，如果在这里同步发起
+		// tools/list，可能会在同一个循环上阻塞消息处理（以及响应）。
+		sessionPtr = &atomic.Pointer[mcp.ClientSession]{}
+		clientOpts.ToolListChangedHandler = func(_ context.Context, _ *mcp.ToolListChangedRequest) {
+			go refreshToolsAfterListChanged(serverName, sessionPtr, onToolListChanged)
 		}
 	}
+
 	client := mcp.NewClient(&mcp.Implementation{
 		Name:    "chagent",
 		Version: "1.0.0",
 	}, clientOpts)
-	if onToolListChanged == nil {
-		return client, nil
+	if config.NormalizeMCPProtocol(protocolMode) == config.MCPProtocolModern {
+		client.AddSendingMiddleware(modernOnlyHandshakeMiddleware)
 	}
+	return client, sessionPtr
+}
 
-	// 异步刷新：通知处理器运行在 session 的读取循环上，如果在这里同步发起
-	// tools/list，可能会在同一个循环上阻塞消息处理（以及响应）。
-	sessionPtr := &atomic.Pointer[mcp.ClientSession]{}
-	clientOpts.ToolListChangedHandler = func(_ context.Context, _ *mcp.ToolListChangedRequest) {
-		go refreshToolsAfterListChanged(serverName, sessionPtr, onToolListChanged)
+// modernOnlyHandshakeMiddleware 在 protocol=modern 时禁止 SDK 的 Dual-era 回退
+// （server/discover 失败后改发 initialize）。这样用户显式要求 Modern 时会得到
+// 明确错误，而不是静默降级成 Legacy。
+func modernOnlyHandshakeMiddleware(next mcp.MethodHandler) mcp.MethodHandler {
+	return func(ctx context.Context, method string, req mcp.Request) (mcp.Result, error) {
+		if method == "initialize" {
+			return nil, fmt.Errorf(
+				"协议模式为 modern（%s），但对端不支持 server/discover，拒绝回退 Legacy initialize；"+
+					"如对端仅支持旧协议，请把 tools.mcp.protocol 设为 auto 或 legacy",
+				MCPProtocolVersion20260728,
+			)
+		}
+		return next(ctx, method, req)
 	}
-	return mcp.NewClient(&mcp.Implementation{
-		Name:    "chagent",
-		Version: "1.0.0",
-	}, clientOpts), sessionPtr
+}
+
+// clientSessionOptions 把协议模式转换为 SDK 的会话选项。
+// auto 返回 nil，交由 SDK 内置 Dual-era 协商（请求最新版本并自动回退）。
+func clientSessionOptions(protocolMode string) *mcp.ClientSessionOptions {
+	switch config.NormalizeMCPProtocol(protocolMode) {
+	case config.MCPProtocolLegacy:
+		return &mcp.ClientSessionOptions{ProtocolVersion: MCPProtocolVersion20251125}
+	case config.MCPProtocolModern:
+		return &mcp.ClientSessionOptions{ProtocolVersion: MCPProtocolVersion20260728}
+	default:
+		return nil
+	}
+}
+
+// mcpEra 根据协商得到的协议版本判定协议纪元。
+func mcpEra(protocolVersion string) string {
+	if protocolVersion != "" && protocolVersion >= MCPProtocolVersion20260728 {
+		return MCPEraModern
+	}
+	return MCPEraLegacy
 }
 
 // mcpToolListRefreshTimeout 限定由一条 notifications/tools/list_changed
@@ -625,13 +694,35 @@ func connectServer(
 	name string,
 	cfg config.MCPServerConfig,
 	keepaliveInterval int,
+	protocolMode string,
 	onToolListChanged func(serverName string, tools []*mcp.Tool),
 ) (*ServerConnection, error) {
+	protocolMode = config.NormalizeMCPProtocol(protocolMode)
+	transportType := config.EffectiveMCPTransportType(cfg)
+	// 旧版 HTTP+SSE 传输只属于 2024-11-05 Legacy：既没有 Modern 的
+	// server/discover 语义，失败的 discover 还会破坏 SSE 会话（实测旧 Gateway
+	// 会 EOF）。因此 SSE 传输固定走 Legacy：
+	//   - auto → 降级为 legacy（不发送 server/discover）；
+	//   - modern → 直接报配置错误，避免用户以为在用 Modern。
+	if transportType == "sse" {
+		switch protocolMode {
+		case config.MCPProtocolModern:
+			return nil, fmt.Errorf(
+				"协议模式 modern 不支持 sse 传输：sse 仅用于 2024-11-05 Legacy，请改用 type=http（Streamable HTTP）或把 tools.mcp.protocol 设为 auto/legacy",
+			)
+		case config.MCPProtocolAuto:
+			protocolMode = config.MCPProtocolLegacy
+			logger.DebugCF("mcp", "SSE 传输固定使用 Legacy 协议（2024-11-05），跳过 Modern server/discover",
+				map[string]any{"server": name})
+		}
+	}
 	logger.InfoCF("mcp", "Connecting to MCP server",
 		map[string]any{
-			"server":     name,
-			"command":    cfg.Command,
-			"args_count": len(cfg.Args),
+			"server":        name,
+			"command":       cfg.Command,
+			"args_count":    len(cfg.Args),
+			"protocol_mode": protocolMode,
+			"transport":     transportType,
 		})
 
 	if keepaliveInterval > 0 {
@@ -642,8 +733,8 @@ func connectServer(
 			})
 	}
 
-	// 创建客户端（initialize 时请求最新的 MCP 协议版本）
-	client, toolListSession := newMCPClient(keepaliveInterval, name, onToolListChanged)
+	// 创建客户端：Dual-era 协商由 SDK 内置，protocolMode 只控制版本偏好。
+	client, toolListSession := newMCPClient(keepaliveInterval, name, protocolMode, onToolListChanged)
 
 	transport, err := buildTransportFunc(ctx, name, cfg)
 	if err != nil {
@@ -651,24 +742,60 @@ func connectServer(
 	}
 
 	// 连接 server
-	session, err := client.Connect(ctx, transport, nil)
+	session, err := client.Connect(ctx, transport, clientSessionOptions(protocolMode))
 	if err != nil {
-		return nil, fmt.Errorf("failed to connect: %w", err)
+		return nil, fmt.Errorf("failed to connect (protocol_mode=%s): %w", protocolMode, err)
 	}
 	if toolListSession != nil {
 		toolListSession.Store(session)
 	}
 
-	// 获取 server 信息
+	// 获取 server 信息。Modern 下 InitializeResult 由 server/discover 结果合成，
+	// 其中 serverInfo/capabilities 都是可选项，必须做 nil 防御。
 	initResult := session.InitializeResult()
+	if initResult == nil {
+		_ = session.Close()
+		return nil, fmt.Errorf("MCP server %s did not return an initialization result", name)
+	}
+	protocolVersion := initResult.ProtocolVersion
+	era := mcpEra(protocolVersion)
+	fallback := protocolMode == config.MCPProtocolAuto && era == MCPEraLegacy
+	serverName, serverVersion := "", ""
+	if initResult.ServerInfo != nil {
+		serverName = initResult.ServerInfo.Name
+		serverVersion = initResult.ServerInfo.Version
+	}
+
 	logger.InfoCF("mcp", "Connected to MCP server",
 		map[string]any{
-			"server":        name,
-			"serverName":    initResult.ServerInfo.Name,
-			"serverVersion": initResult.ServerInfo.Version,
-			"protocol":      initResult.ProtocolVersion,
-			"transport":     config.EffectiveMCPTransportType(cfg),
+			"server":            name,
+			"serverName":        serverName,
+			"serverVersion":     serverVersion,
+			"protocol":          protocolVersion,
+			"era":               era,
+			"protocol_mode":     protocolMode,
+			"fallback":          fallback,
+			"sessionless":       era == MCPEraModern,
+			"transport":         config.EffectiveMCPTransportType(cfg),
+			"keepalive_ignored": era == MCPEraModern && keepaliveInterval > 0,
 		})
+	if fallback {
+		// auto 模式请求 Modern 但最终协商为 Legacy：这是预期内的兼容回退，
+		// 但需要可观测，便于运维判断对端是否支持 2026-07-28。
+		logger.WarnCF("mcp", "MCP 协议自动回退到 Legacy（对端不支持 Modern server/discover）",
+			map[string]any{
+				"server":   name,
+				"protocol": protocolVersion,
+				"era":      era,
+			})
+	}
+	if era == MCPEraModern && keepaliveInterval > 0 {
+		logger.DebugCF("mcp", "Modern 连接不使用 keepalive ping（协议已移除 ping），已忽略 keepalive_interval",
+			map[string]any{
+				"server":             name,
+				"keepalive_interval": keepaliveInterval,
+			})
+	}
 
 	// 如果支持，则列出可用的工具
 	tools, err := listServerTools(ctx, name, session, initResult)
@@ -678,11 +805,15 @@ func connectServer(
 	}
 
 	return &ServerConnection{
-		Name:    name,
-		Config:  cfg,
-		Client:  client,
-		Session: session,
-		Tools:   tools,
+		Name:            name,
+		Config:          cfg,
+		Client:          client,
+		Session:         session,
+		Tools:           tools,
+		ProtocolVersion: protocolVersion,
+		Era:             era,
+		ProtocolMode:    protocolMode,
+		Fallback:        fallback,
 	}, nil
 }
 
@@ -807,7 +938,9 @@ func listServerTools(
 	initResult *mcp.InitializeResult,
 ) ([]*mcp.Tool, error) {
 	var tools []*mcp.Tool
-	if initResult.Capabilities.Tools == nil {
+	// Modern 下 capabilities 来自 server/discover 结果，可能缺省；Legacy 下
+	// 服务端也可能不声明 tools 能力。两种情况都视为“无工具”，不能 panic。
+	if initResult == nil || initResult.Capabilities == nil || initResult.Capabilities.Tools == nil {
 		return tools, nil
 	}
 
@@ -903,13 +1036,10 @@ func (m *Manager) reconnectServer(
 		return currentConn, nil
 	}
 
-	// 从配置中获取 keepalive 间隔
-	keepaliveInterval := 0
-	if m.mcpConfig != nil {
-		keepaliveInterval = m.mcpConfig.GetKeepAliveInterval()
-	}
+	// 从配置中获取 keepalive 间隔与协议模式（与首次连接保持一致）。
+	keepaliveInterval, protocolMode := m.connectSettings()
 
-	freshConn, err := connectServerFunc(ctx, serverName, staleConn.Config, keepaliveInterval, m.handleToolListChanged)
+	freshConn, err := connectServerFunc(ctx, serverName, staleConn.Config, keepaliveInterval, protocolMode, m.handleToolListChanged)
 	if err != nil {
 		return nil, err
 	}

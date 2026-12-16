@@ -9,6 +9,7 @@ package agent
 import (
 	"context"
 	"fmt"
+	"slices"
 	"sync"
 
 	sdkmcp "github.com/modelcontextprotocol/go-sdk/mcp"
@@ -16,6 +17,8 @@ import (
 	"github.com/rlds/chagent/pkg/config"
 	"github.com/rlds/chagent/pkg/logger"
 	"github.com/rlds/chagent/pkg/mcp"
+	skillsmcp "github.com/rlds/chagent/pkg/mcp/extensions/skills"
+	"github.com/rlds/chagent/pkg/skills"
 	"github.com/rlds/chagent/pkg/tools"
 	mcpresources "github.com/rlds/chagent/pkg/tools/mcpresources"
 )
@@ -104,6 +107,24 @@ func (al *AgentLoop) ensureMCPInitialized(ctx context.Context) error {
 	registry := al.GetRegistry()
 	if cfg == nil || registry == nil {
 		return nil
+	}
+	// MCP Skills Beta（T31-032）：默认关闭。显式关闭/回滚时清除可能残留的
+	// 远端技能源，确保技能目录与加载行为回到纯本地状态；已清除时为快速空操作。
+	skillsActive := cfg.Tools.MCP.MCPSkillsEnabled() &&
+		cfg.Tools.IsToolEnabled("mcp") &&
+		cfg.Tools.MCP.Active() &&
+		len(cfg.Tools.MCP.Servers) > 0
+	if !skillsActive {
+		for _, agentID := range registry.ListAgentIDs() {
+			agent, ok := registry.GetAgent(agentID)
+			if !ok || agent.ContextBuilder == nil {
+				continue
+			}
+			if agent.ContextBuilder.MCPSkillSourceCount() == 0 {
+				continue
+			}
+			agent.ContextBuilder.AttachMCPSkillSources(nil, true)
+		}
 	}
 	if !cfg.Tools.IsToolEnabled("mcp") {
 		return nil
@@ -398,6 +419,50 @@ func (al *AgentLoop) ensureMCPInitialized(ctx context.Context) error {
 			}
 			logger.InfoCF("agent", "Registered MCP resource tools",
 				map[string]any{"agents": len(agentIDs)})
+		}
+
+		// MCP Skills Beta（T31-032）：只有开关开启、且 server 在 server/discover
+		// 声明 io.modelcontextprotocol/skills 时才挂载远端技能源；未声明/旧协议
+		// 的 server 静默跳过，本地 Skills 不受影响。按 agent 的 mcpServers 白名单
+		// 过滤，避免越权访问该 Agent 未授权的 server。
+		if cfg.Tools.MCP.MCPSkillsEnabled() {
+			skillClients := skillsmcp.NewClients(mcpManager, cfg.Tools.MCP.Skills)
+			if len(skillClients) == 0 {
+				// 重新初始化后没有任何 server 声明扩展：清除上一轮可能残留的来源。
+				for _, agentID := range agentIDs {
+					agent, ok := registry.GetAgent(agentID)
+					if !ok || agent.ContextBuilder == nil {
+						continue
+					}
+					agent.ContextBuilder.AttachMCPSkillSources(nil, true)
+				}
+			} else {
+				serverNames := make([]string, 0, len(skillClients))
+				for serverName := range skillClients {
+					serverNames = append(serverNames, serverName)
+				}
+				slices.Sort(serverNames)
+
+				for _, agentID := range agentIDs {
+					agent, ok := registry.GetAgent(agentID)
+					if !ok || agent.ContextBuilder == nil {
+						continue
+					}
+					sources := make([]skills.RemoteSource, 0, len(serverNames))
+					for _, serverName := range serverNames {
+						if !agent.AllowsMCPServer(serverName) {
+							continue
+						}
+						sources = append(sources, skillClients[serverName])
+					}
+					agent.ContextBuilder.AttachMCPSkillSources(
+						sources, cfg.Tools.MCP.Skills.LocalFirstEnabled())
+				}
+				logger.InfoCF("agent", "Attached MCP skill sources to agents", map[string]any{
+					"servers": serverNames,
+					"agents":  len(agentIDs),
+				})
+			}
 		}
 
 		runtime.setManager(mcpManager)

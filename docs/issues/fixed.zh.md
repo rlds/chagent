@@ -197,6 +197,9 @@
   `go test ./pkg/mcp/...` PASS（协议请求/降级/未知版本/structuredContent/list_changed）。
 - **证据**：[MCP 支持矩阵](../reference/mcp-support.zh.md)、`third_party/mcp-go-sdk/PATCH.md`。
 - **状态**：commit `90fd6547`。
+- **后续（T31-020）**：官方 go-sdk 已在 v1.7.0+ 移除 `2026-06-30` 并支持 `2026-07-28`；chagent 已升级
+  `go-sdk v1.9.1` 并删除 `third_party/mcp-go-sdk` 与 `replace`，改用 SDK 内置 Dual-era（Modern 优先、
+  自动回退 Legacy）。本节保留为历史记录；现行矩阵见 [MCP 支持矩阵](../reference/mcp-support.zh.md)。
 
 
 ## FIX-R11 session meta.json 损坏自愈（OPEN-12）

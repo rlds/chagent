@@ -353,6 +353,19 @@ func (t *MCPTool) Execute(ctx context.Context, args map[string]any) *ToolResult 
 		return ErrorResult("MCP 工具执行失败：结果为空").WithError(nilErr)
 	}
 
+	// 2026-07-28 的 MRTR（Multi Round-Trip Requests）：服务端可能返回
+	// resultType=input_required，要求客户端补齐输入后重试。chagent 未声明
+	// elicitation 能力、也没有交互式输入通道，因此这里必须明确失败，
+	// 不能把半成品结果交给模型（否则模型会看到不完整/误导性内容）。
+	if result.NeedsInput() {
+		errMsg := fmt.Sprintf(
+			"MCP 工具要求客户端补充输入（resultType=input_required，待处理输入项 %d 个），当前客户端不支持交互式输入，无法完成该调用",
+			len(result.InputRequests),
+		)
+		t.publishRuntimeEvent(ctx, runtimeevents.KindMCPToolCallEnd, startedAt, true, errMsg)
+		return ErrorResult(errMsg).WithError(fmt.Errorf("MCP 工具需要客户端输入（MRTR input_required）"))
+	}
+
 	// 处理服务端返回的错误结果
 	if result.IsError {
 		errMsg := extractContentText(result.Content)

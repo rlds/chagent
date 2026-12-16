@@ -129,6 +129,13 @@ pico 通道内置：`config.json` 不需要 `channels` 与 token。网关与外�
 
 MCP 工具不需要 `tools.mcp.enabled=true`：只要配置 `tools.mcp.servers` 就自动激活；
 显式 `"tools.mcp.enabled": false` 可关闭 MCP；server 地址/鉴权仍是必要的外部配置。
+MCP 协议协商为可选配置（缺省值不会写回磁盘）：
+
+| 配置 | 默认 | 说明 |
+|---|---|---|
+| `tools.mcp.protocol` | `auto`（缺省） | `auto`=Modern（2026-07-28）优先、对端不支持时自动回退 Legacy；`modern`=仅 Modern、不回退；`legacy`=直接 Legacy initialize。注意：`type=sse` 固定 Legacy（`auto` 会降级为 legacy，`modern` 为非法组合） |
+| `tools.mcp.skills.enabled` | false | MCP Skills（Beta）扩展占位开关，T31-032 消费；关闭时零行为变化 |
+
 MCP 协议版本、传输与最新协议特性（`structuredContent` 透传、roots、list_changed、
 elicitation、tasks）的支持矩阵详见 [MCP 支持矩阵](../reference/mcp-support.zh.md)。
 Hook 不配置时不生效，默认超时值内置；
@@ -211,6 +218,7 @@ workspace/
   `autonomy.round_delay_ms=0` 是合法值（不延迟），负数非法；
 - `runtime_context.mode` 只允许 `system` / `snapshot`；
 - `tools.skills.catalog_mode` 只允许 `context` / `system`；
+- `tools.mcp.protocol` 只允许 `auto` / `modern` / `legacy`（缺省=auto，不写回配置）；
 - 候选指令文件名不能含 `/`、`\`、`..`。
 - 未知配置字段保持“忽略”的向后兼容语义，但启动/重载时会输出一次聚合 WARN（仅告警，不阻断启动）；已知字段类型错误仍直接报错。
 

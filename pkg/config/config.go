@@ -45,6 +45,9 @@ type Config struct {
 	Tools           ToolsConfig           `json:"tools"               yaml:",inline"`
 	Memory          MemoryConfig          `json:"memory,omitempty"    yaml:"-"`
 	Heartbeat       HeartbeatConfig       `json:"heartbeat"           yaml:"-"`
+	// Security 是外部访问控制（WS5 / T31-081）的可选配置段。
+	// 缺失时行为与现状一致：默认 shadow（只审计不拦截）。
+	Security SecurityConfig `json:"security,omitzero" yaml:"-"`
 	// BuildInfo 包含构建时的版本信息。
 	BuildInfo BuildInfo       `json:"build_info,omitempty" yaml:"-"`
 	AgentInfo AgentInfoConfig `json:"agentinfo,omitempty" yaml:"-"`
@@ -1089,12 +1092,58 @@ type MCPConfig struct {
 	// 若未设置或设为 0，则使用 30 秒的默认值。
 	// 设为负值可禁用 keepalive。
 	KeepAliveInterval int `json:"keepalive_interval,omitempty"`
+	// Protocol 控制与 MCP server 的协议协商模式（T31-021）：
+	//   - ""/"auto"（默认）：Modern 优先，对端不支持 server/discover（2026-07-28）时
+	//     由 SDK 自动回退 Legacy initialize；
+	//   - "modern"：只接受 Modern（2026-07-28），对端不支持时报错而不回退；
+	//   - "legacy"：跳过 Modern 探测，直接按 Legacy（2025-11-25）initialize。
+	// 零值不 materialize 默认值，因此不会写回配置文件（保证旧版本 chagent 可读）。
+	Protocol string `json:"protocol,omitempty"`
+	// Skills 是 MCP Skills（Beta，io.modelcontextprotocol/skills）客户端开关占位，
+	// 由 T31-032 消费；默认关闭，零值不参与序列化。
+	Skills MCPClientSkillsConfig `json:"skills,omitzero"`
 	// Servers 是服务器名称到服务器配置的映射
 	Servers map[string]MCPServerConfig `json:"servers,omitempty"`
 	// ExplicitDisabled 记录配置文件是否显式设置了 tools.mcp.enabled=false。
 	// LoadConfig 会从原始 JSON 中填充该字段；它永不参与序列化。
 	// 它使显式关闭与省略 enabled 标志两种情况可区分，因此只配置 servers 的文件仍会自动启用。
 	ExplicitDisabled bool `json:"-"`
+}
+
+// MCP 协议协商模式取值（tools.mcp.protocol）。
+const (
+	// MCPProtocolAuto 表示 Modern 优先、失败自动回退 Legacy（默认）。
+	MCPProtocolAuto = "auto"
+	// MCPProtocolModern 表示仅使用 2026-07-28 Modern 协议，不回退 Legacy。
+	MCPProtocolModern = "modern"
+	// MCPProtocolLegacy 表示直接使用 Legacy initialize（2025-11-25 起协商）。
+	MCPProtocolLegacy = "legacy"
+)
+
+// MCPClientSkillsConfig 是 chagent 侧 MCP Skills Beta 扩展（T31-032）的配置。
+// 所有字段可选、零值=现状：Enabled=false 时不发起任何 skills/* 请求，
+// 不挂载远端技能源，本地 Skills 行为逐字节不变。
+type MCPClientSkillsConfig struct {
+	// Enabled 控制是否消费服务端声明的 io.modelcontextprotocol/skills 扩展。
+	// 默认 false（Beta 默认关闭）；只有服务端在 server/discover 中声明扩展、
+	// 且连接为 Modern（2026-07-28+）时才生效。
+	Enabled bool `json:"enabled,omitempty"`
+	// CacheTTLSeconds 覆盖 skills/list 的缓存时长：
+	//   - 0（默认）：采用服务端返回的 ttlMs（缺省/非法时用 300 秒），并做上下限钳制；
+	//   - >0：使用该固定秒数；
+	//   - <0：不缓存目录，每次访问都异步刷新。
+	CacheTTLSeconds int `json:"cache_ttl_seconds,omitempty"`
+	// LocalFirst 控制远端技能与本地同名技能冲突时的优先级（默认 true=本地优先）。
+	// 远端技能始终以 `<server>:<skill>` 命名，默认不会静默遮蔽本地技能；
+	// 该选项只影响完全同名条目（例如用户手工构造的展示名）的取舍与排序。
+	LocalFirst *bool `json:"local_first,omitempty"`
+	// RequestTimeoutSeconds 是单次 skills/list、skills/get、resources/read
+	// 请求的超时（秒）；默认 15 秒，非法值回退默认。
+	RequestTimeoutSeconds int `json:"request_timeout_seconds,omitempty"`
+	// RequireApproval 为 true 时，技能正文进入上下文前必须由审批钩子明确放行；
+	// WS5 审批未接入时等价于禁止加载远端技能（失败关闭）。默认 false：
+	// T31-032 阶段先审计后放行，审批接口预留，WS5 接入后由上层注入审批实现。
+	RequireApproval bool `json:"require_approval,omitempty"`
 }
 
 const DefaultMCPMaxInlineTextChars = 16 * 1024
@@ -1133,6 +1182,95 @@ func (c *MCPConfig) GetKeepAliveInterval() int {
 		return DefaultMCPKeepAliveInterval
 	}
 	return c.KeepAliveInterval
+}
+
+// NormalizeMCPProtocol 把配置/参数中的协议模式规范化为 auto/modern/legacy。
+// 空值与未知值都回退 auto；需要区分“显式非法值”的场景请用 ValidateProtocol。
+func NormalizeMCPProtocol(protocol string) string {
+	switch strings.ToLower(strings.TrimSpace(protocol)) {
+	case MCPProtocolModern:
+		return MCPProtocolModern
+	case MCPProtocolLegacy:
+		return MCPProtocolLegacy
+	default:
+		return MCPProtocolAuto
+	}
+}
+
+// EffectiveProtocol 返回生效的协议模式：缺省（""）与未知值按 auto 处理。
+// 该方法只读，不回写字段，避免把默认值 materialize 进序列化结果。
+func (c *MCPConfig) EffectiveProtocol() string {
+	if c == nil {
+		return MCPProtocolAuto
+	}
+	return NormalizeMCPProtocol(c.Protocol)
+}
+
+// ValidateProtocol 校验显式配置的协议模式。空值（未配置）合法；
+// 非空且不在 auto/modern/legacy 内时报错，与其它已知字段的枚举校验一致
+// （未知字段宽松化不改变已知字段的取值校验语义）。
+func (c *MCPConfig) ValidateProtocol() error {
+	if c == nil {
+		return nil
+	}
+	value := strings.ToLower(strings.TrimSpace(c.Protocol))
+	switch value {
+	case "", MCPProtocolAuto, MCPProtocolModern, MCPProtocolLegacy:
+		return nil
+	default:
+		return fmt.Errorf(
+			"tools.mcp.protocol = %q is invalid: allowed values are %q, %q or %q",
+			c.Protocol,
+			MCPProtocolAuto,
+			MCPProtocolModern,
+			MCPProtocolLegacy,
+		)
+	}
+}
+
+// MCPSkillsEnabled 报告 MCP Skills Beta 扩展是否开启（默认关闭）。
+func (c *MCPConfig) MCPSkillsEnabled() bool {
+	if c == nil {
+		return false
+	}
+	return c.Skills.Enabled
+}
+
+// DefaultMCPClientSkillsRequestTimeout 是远端技能请求的默认超时（秒）。
+const DefaultMCPClientSkillsRequestTimeout = 15
+
+// DefaultMCPClientSkillsCacheTTL 是服务端未给出 ttlMs 时的目录缓存兜底（秒）。
+const DefaultMCPClientSkillsCacheTTL = 300
+
+// MaxMCPClientSkillsCacheTTL 是服务端 ttlMs 的缓存上限（秒），避免服务端
+// 给出过长 TTL 导致技能目录长期不刷新。
+const MaxMCPClientSkillsCacheTTL = 3600
+
+// LocalFirstEnabled 报告同名冲突时是否本地优先（默认 true）。
+func (c *MCPClientSkillsConfig) LocalFirstEnabled() bool {
+	if c == nil || c.LocalFirst == nil {
+		return true
+	}
+	return *c.LocalFirst
+}
+
+// EffectiveRequestTimeout 返回单次远端技能请求的超时秒数（默认 15 秒）。
+func (c *MCPClientSkillsConfig) EffectiveRequestTimeout() int {
+	if c == nil || c.RequestTimeoutSeconds <= 0 {
+		return DefaultMCPClientSkillsRequestTimeout
+	}
+	return c.RequestTimeoutSeconds
+}
+
+// EffectiveCacheTTL 返回目录缓存策略：
+//   - ttl < 0 表示禁用缓存（调用方按“总是可刷新”处理）；
+//   - ttl == 0 表示采用服务端 ttlMs（本项目在扩展客户端内钳制上下限）；
+//   - ttl > 0 表示固定缓存秒数。
+func (c *MCPClientSkillsConfig) EffectiveCacheTTL() int {
+	if c == nil {
+		return 0
+	}
+	return c.CacheTTLSeconds
 }
 
 func LoadConfig(path string) (*Config, error) {
@@ -1209,6 +1347,11 @@ func LoadConfig(path string) (*Config, error) {
 	if err = cfg.ValidateTurnProfile(); err != nil {
 		return nil, err
 	}
+	// security 段（WS5 / T31-081）为可选：仅校验显式配置的已知字段，
+	// 非法枚举/路径/密钥显式报错（失败关闭），缺失时保持当前行为。
+	if err = cfg.Security.Validate(); err != nil {
+		return nil, err
+	}
 	// 校验 model_list 的唯一性和必填字段
 	if err = cfg.ValidateModelList(); err != nil {
 		return nil, err
@@ -1239,6 +1382,11 @@ func LoadConfig(path string) (*Config, error) {
 	// 技能目录投递默认为 "context"（T4.3 渐进披露）。
 	cfg.Tools.Skills.ApplyDefaults()
 	if err = cfg.Tools.Skills.Validate(); err != nil {
+		return nil, err
+	}
+	// MCP 协议模式（T31-021）：缺省=auto 不落盘；显式非法值按已知字段枚举
+	// 校验直接报错，避免拼写错误被静默当作 auto。
+	if err = cfg.Tools.MCP.ValidateProtocol(); err != nil {
 		return nil, err
 	}
 
