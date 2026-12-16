@@ -30,6 +30,7 @@ type LoadImageTool struct {
 	maxFileSize int
 	mediaStore  media.MediaStore
 	allowPaths  []*regexp.Regexp
+	access      *accessGuard
 	// privateHostWhitelist 是 URL 下载允许的私网地址（IP/CIDR），
 	// 与 web_fetch 的 tools.web.private_host_whitelist 使用同一基线。
 	privateHostWhitelist []string
@@ -58,6 +59,7 @@ func NewLoadImageTool(
 		maxFileSize: maxFileSize,
 		mediaStore:  store,
 		allowPaths:  patterns,
+		access:      newAccessGuard("load_image", workspace, restrict, patterns),
 	}
 }
 
@@ -137,9 +139,10 @@ func (t *LoadImageTool) Execute(ctx context.Context, args map[string]any) *ToolR
 	)
 
 	if path != "" {
-		// path 旧行为完全保持不变。
+		// path：先经访问控制判定（T31-082），再沿用既有校验/媒体登记流程。
+		ctx = t.access.withCall(ctx, args)
 		var err error
-		resolved, err = validatePathWithAllowPaths(path, t.workspace, t.restrict, t.allowPaths)
+		resolved, err = t.access.resolveForMedia(ctx, path)
 		if err != nil {
 			return ErrorResult(fmt.Sprintf("无效路径：%v", err))
 		}

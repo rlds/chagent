@@ -23,6 +23,7 @@ type SendFileTool struct {
 	maxFileSize int
 	mediaStore  media.MediaStore
 	allowPaths  []*regexp.Regexp
+	access      *accessGuard
 
 	defaultChannel string
 	defaultChatID  string
@@ -48,6 +49,7 @@ func NewSendFileTool(
 		maxFileSize: maxFileSize,
 		mediaStore:  store,
 		allowPaths:  patterns,
+		access:      newAccessGuard("send_file", workspace, restrict, patterns),
 	}
 }
 
@@ -105,7 +107,8 @@ func (t *SendFileTool) Execute(ctx context.Context, args map[string]any) *ToolRe
 		return ErrorResult("未配置 media store")
 	}
 
-	resolved, err := validatePathWithAllowPaths(path, t.workspace, t.restrict, t.allowPaths)
+	ctx = t.access.withCall(ctx, args)
+	resolved, err := t.access.resolveForMedia(ctx, path)
 	if err != nil {
 		return ErrorResult(fmt.Sprintf("无效路径：%v", err))
 	}

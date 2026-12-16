@@ -31,6 +31,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/rlds/chagent/pkg/access"
 	fstools "github.com/rlds/chagent/pkg/tools/fs"
 	toolshared "github.com/rlds/chagent/pkg/tools/shared"
 )
@@ -859,3 +860,103 @@ func boolArg(args map[string]any, key string) (bool, error) {
 	}
 	return value, nil
 }
+
+// --- T31-082：搜索工具的访问控制接入 ---
+
+// searchAccess 是 glob/grep 的访问控制接线（引擎可为显式注入或进程级）。
+type searchAccess struct {
+	tool      string
+	workspace string
+	engine    *access.Engine
+}
+
+// withCall 把本轮工具调用元数据写入 ctx（判定交接与租约绑定使用）。
+func (s searchAccess) withCall(ctx context.Context, args map[string]any) context.Context {
+	call := access.ToolCall{
+		Tool:       s.tool,
+		Args:       args,
+		Workspace:  s.workspace,
+		AgentID:    toolshared.ToolAgentID(ctx),
+		SessionKey: toolshared.ToolSessionKey(ctx),
+		Channel:    toolshared.ToolChannel(ctx),
+		ChatID:     toolshared.ToolChatID(ctx),
+		ArgsDigest: access.ArgsDigest(args),
+	}
+	if existing, ok := access.ToolCallFromContext(ctx); ok {
+		if call.AgentID == "" {
+			call.AgentID = existing.AgentID
+		}
+		if call.SessionKey == "" {
+			call.SessionKey = existing.SessionKey
+		}
+		if call.TurnID == "" {
+			call.TurnID = existing.TurnID
+		}
+		if call.Channel == "" {
+			call.Channel = existing.Channel
+		}
+		if call.ChatID == "" {
+			call.ChatID = existing.ChatID
+		}
+	}
+	return access.WithToolCallContext(ctx, call)
+}
+
+// engineOrProcess 返回生效引擎（显式注入优先，其次进程级注册）。
+func (s searchAccess) engineOrProcess() *access.Engine {
+	if s.engine != nil {
+		return s.engine
+	}
+	return access.ProcessEngine()
+}
+
+// resolveRootWithAccess 解析搜索根：
+//   - enforce：先经 Gate 判定（越界 deny/ask、授权根 allow），再用规范化 realpath；
+//   - shadow/off/无引擎：完全沿用旧 restrict/allow_read_paths 校验（行为不变）。
+func resolveRootWithAccess(
+	ctx context.Context,
+	accessCfg searchAccess,
+	requested string,
+	restrict bool,
+	allowReadPaths []*regexp.Regexp,
+	args map[string]any,
+) (string, error) {
+	engine := accessCfg.engineOrProcess()
+	if engine != nil && engine.Mode() == access.ModeEnforce {
+		target := strings.TrimSpace(requested)
+		if target == "" {
+			target = accessCfg.workspace
+		}
+		call, ok := access.ToolCallFromContext(ctx)
+		if !ok {
+			call = access.ToolCall{Tool: accessCfg.tool, Workspace: accessCfg.workspace, ArgsDigest: access.ArgsDigest(args)}
+		}
+		gate := access.NewFSGate(engine)
+		decision, real, err := gate.Check(ctx, call, target, []access.Op{access.OpList, access.OpRead})
+		if err != nil {
+			if errors.Is(err, access.ErrNoSecureRoot) {
+				return "", fmt.Errorf("拒绝访问：路径 %s 在 enforce 模式下缺少可用的 os.Root 授权根（旧正则授权无法等价迁移，请改用 security.grants 绝对路径授权）", target)
+			}
+			return "", fmt.Errorf("%s", access.ToolDeniedMessage(decision, err))
+		}
+		info, statErr := os.Stat(real)
+		if statErr != nil {
+			if os.IsNotExist(statErr) {
+				return "", fmt.Errorf("路径不存在: %s", target)
+			}
+			return "", fmt.Errorf("无法访问路径 %q: %w", target, statErr)
+		}
+		if !info.Mode().IsRegular() && !info.IsDir() {
+			return "", fmt.Errorf("不支持的路径类型: %s", target)
+		}
+		return real, nil
+	}
+	return resolveRoot(accessCfg.workspace, requested, restrict, allowReadPaths)
+}
+
+// SetAccessEngine 为 glob 显式注入访问控制引擎（测试/嵌入式用法）；
+// 生产路径读取 pkg/agent 初始化时注册的进程级引擎。
+func (t *GlobTool) SetAccessEngine(engine *access.Engine) { t.accessEngine = engine }
+
+// SetAccessEngine 为 grep 显式注入访问控制引擎。
+func (t *GrepTool) SetAccessEngine(engine *access.Engine) { t.accessEngine = engine }

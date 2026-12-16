@@ -481,6 +481,32 @@ toolLoop:
 			continue
 		}
 
+		// 访问控制 Gate（WS5 / T31-081）：紧贴在真实执行之前判定，
+		// 保证 hook/回合配置已生效后的最终工具名与参数用于判定。
+		// shadow 模式只会写审计、不拦截；enforce 模式拒绝/审批失败均失败关闭。
+		if deniedContent, denied := p.toolAccessDeniedContent(turnCtx, ts, toolName, toolArgs, tc.ID); denied {
+			exec.allResponsesHandled = false
+			al.emitEvent(
+				runtimeevents.KindAgentToolExecSkipped,
+				ts.eventMeta("runTurn", "turn.tool.skipped"),
+				ToolExecSkippedPayload{
+					Tool:   toolName,
+					Reason: deniedContent,
+				},
+			)
+			deniedMsg := providers.Message{
+				Role:       "tool",
+				Content:    deniedContent,
+				ToolCallID: tc.ID,
+			}
+			messages = append(messages, deniedMsg)
+			if !ts.opts.NoHistory {
+				ts.agent.Sessions.AddFullMessage(ts.sessionKey, deniedMsg)
+				ts.recordPersistedMessage(deniedMsg)
+			}
+			continue
+		}
+
 		// 循环卫生：在执行前计数尝试，使重复相同调用可在下一步被提示性提醒打断。
 		// 被拒绝/跳过的调用刻意不计数。
 		ts.observeToolCallForLoopGuard(toolName, toolArgs)
@@ -938,6 +964,11 @@ func (p *Pipeline) shouldUseConcurrentToolBatch(ts *turnState, exec *turnExecuti
 	if p.toolHooksWouldIntercept() {
 		return false
 	}
+	// 访问控制 enforce 模式要求工具串行（审批是阻塞的，且需要与执行保持顺序）；
+	// shadow/off 模式保持既有并发批次能力。
+	if p.al.accessRequiresSerialExecution() {
+		return false
+	}
 	calls := exec.normalizedToolCalls
 	if len(calls) < 2 {
 		return false
@@ -1374,6 +1405,20 @@ func (p *Pipeline) executeToolCallForBatch(
 ) *tools.ToolResult {
 	al := p.al
 	toolName := call.Name
+
+	// 访问控制 Gate：批次路径只在 shadow/off 下启用；这里保留判定以写入审计，
+	// 极端情况下（运行期切到 enforce）也能失败关闭。
+	if deniedContent, denied := p.toolAccessDeniedContent(callCtx, ts, toolName, toolArgs, call.ID); denied {
+		al.emitEvent(
+			runtimeevents.KindAgentToolExecSkipped,
+			ts.eventMeta("runTurn", "turn.tool.skipped"),
+			ToolExecSkippedPayload{
+				Tool:   toolName,
+				Reason: deniedContent,
+			},
+		)
+		return tools.ErrorResult(deniedContent)
+	}
 
 	argsPreview := toolArgsLogPreview(al.GetConfig(), toolArgs)
 	logger.InfoCF("agent", fmt.Sprintf("Tool call (batch): %s(%s)", toolName, argsPreview),

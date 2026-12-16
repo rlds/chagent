@@ -3,6 +3,7 @@ package fssearch
 import (
 	"context"
 	"fmt"
+	"github.com/rlds/chagent/pkg/access"
 	"io/fs"
 	"math"
 	"os"
@@ -27,6 +28,8 @@ type GlobTool struct {
 	workspace      string
 	restrict       bool
 	allowReadPaths []*regexp.Regexp
+	// accessEngine 是显式注入的访问控制引擎（nil 时读取进程级引擎）。
+	accessEngine *access.Engine
 
 	// MaxResults 限制返回的路径数量（默认 100）。
 	MaxResults int
@@ -145,7 +148,12 @@ func (t *GlobTool) Execute(ctx context.Context, args map[string]any) *toolshared
 		maxResults = parsed
 	}
 
-	rootAbs, err := resolveRoot(t.workspace, rawPath, t.restrict, t.allowReadPaths)
+	ctx = searchAccess{tool: ToolNameGlob, workspace: t.workspace, engine: t.accessEngine}.withCall(ctx, args)
+	rootAbs, err := resolveRootWithAccess(
+		ctx,
+		searchAccess{tool: ToolNameGlob, workspace: t.workspace, engine: t.accessEngine},
+		rawPath, t.restrict, t.allowReadPaths, args,
+	)
 	if err != nil {
 		return toolshared.ErrorResult(err.Error())
 	}

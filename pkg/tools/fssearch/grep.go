@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"github.com/rlds/chagent/pkg/access"
 	"io"
 	"io/fs"
 	"os"
@@ -22,6 +23,8 @@ type GrepTool struct {
 	workspace      string
 	restrict       bool
 	allowReadPaths []*regexp.Regexp
+	// accessEngine 是显式注入的访问控制引擎（nil 时读取进程级引擎）。
+	accessEngine *access.Engine
 
 	// MaxMatches 限制返回的 `path:line: text` 行数（默认 250）。
 	MaxMatches int
@@ -210,7 +213,12 @@ func (t *GrepTool) Execute(ctx context.Context, args map[string]any) *toolshared
 		}
 	}
 
-	rootAbs, err := resolveRoot(t.workspace, rawPath, t.restrict, t.allowReadPaths)
+	ctx = searchAccess{tool: ToolNameGrep, workspace: t.workspace, engine: t.accessEngine}.withCall(ctx, args)
+	rootAbs, err := resolveRootWithAccess(
+		ctx,
+		searchAccess{tool: ToolNameGrep, workspace: t.workspace, engine: t.accessEngine},
+		rawPath, t.restrict, t.allowReadPaths, args,
+	)
 	if err != nil {
 		return toolshared.ErrorResult(err.Error())
 	}

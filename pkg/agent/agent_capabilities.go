@@ -42,6 +42,32 @@ type CapabilitySnapshot struct {
 	// 及其当前占用，用于观测"入口并行"与"真正执行"是否一致。
 	MaxActiveTurns int `json:"max_active_turns"`
 	ActiveTurns    int `json:"active_turns"`
+	// Security 是外部访问控制（WS5 / T31-081）的真实运行能力快照。
+	// 纯新增字段：旧 Client/Server 忽略；新 Client 据此决定审批通道可用性。
+	Security *CapabilitySecurity `json:"security,omitempty"`
+}
+
+// AccessControlCapabilityVersion 是 chagent 访问控制协议/能力版本。
+const AccessControlCapabilityVersion = 2
+
+// CapabilitySecurity 是访问控制能力快照（供 Client/Server 灰度与展示）。
+type CapabilitySecurity struct {
+	// AccessControlVersion 是访问控制能力版本（当前 2）。
+	AccessControlVersion int `json:"access_control_version"`
+	// Mode 是生效灰度模式（shadow|enforce|off）。
+	Mode string `json:"mode"`
+	// ExternalDefault 是工作区外默认决策（deny|ask）。
+	ExternalDefault string `json:"external_default"`
+	// ApprovalMode 是审批模式（chat|server|off）。
+	ApprovalMode string `json:"approval_mode"`
+	// Grants 是编译后的授权条目数量。
+	Grants int `json:"grants"`
+	// ActiveLeases 是当前有效租约数量。
+	ActiveLeases int `json:"active_leases"`
+	// AccessFrames 表示支持 pico access.request/decision/cancel 帧。
+	AccessFrames bool `json:"access_frames"`
+	// DesktopEnabled 是电脑操作占位状态（本任务恒为 false，仅预留）。
+	DesktopEnabled bool `json:"desktop_enabled"`
 }
 
 type CapabilitySkill struct {
@@ -81,6 +107,25 @@ func (al *AgentLoop) CapabilitySnapshot(ctx context.Context) CapabilitySnapshot 
 		snapshot.ReadPaths = append([]string{}, cfg.Tools.AllowReadPaths...)
 		snapshot.WritePaths = append([]string{}, cfg.Tools.AllowWritePaths...)
 		snapshot.MaxParallelTurns = al.turnSlots.Limit()
+	}
+	if engine := al.AccessEngine(); engine != nil {
+		policy := engine.PolicySnapshot()
+		security := &CapabilitySecurity{
+			AccessControlVersion: AccessControlCapabilityVersion,
+			Mode:                 string(engine.Mode()),
+			AccessFrames:         true,
+			DesktopEnabled:       false,
+		}
+		if policy != nil {
+			security.ExternalDefault = string(policy.ExternalDefault())
+			security.ApprovalMode = policy.ApprovalMode()
+			security.Grants = policy.GrantCount()
+			security.DesktopEnabled = cfg != nil && cfg.Security.Desktop.Enabled
+		}
+		if leases := engine.Leases(); leases != nil {
+			security.ActiveLeases = leases.Count()
+		}
+		snapshot.Security = security
 	}
 	snapshot.ActiveSessions = al.activeSessionCount()
 	if al.activeTurns != nil {

@@ -14,8 +14,10 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/rlds/chagent/pkg/access"
 	"github.com/rlds/chagent/pkg/agent/interfaces"
 	"github.com/rlds/chagent/pkg/bus"
+	"github.com/rlds/chagent/pkg/channels"
 	"github.com/rlds/chagent/pkg/commands"
 	"github.com/rlds/chagent/pkg/config"
 	"github.com/rlds/chagent/pkg/constants"
@@ -85,6 +87,24 @@ type AgentLoop struct {
 	// 只有显式启用 ask_user_question 并实际提问时才懒创建，默认关闭时零开销。
 	questionMu sync.Mutex
 	questions  *questionBroker
+
+	// accessMu/accessRT 保护外部访问控制运行时（WS5 / T31-081）。
+	// accessRT 为 nil 表示未启用（配置编译失败时降级，并记录 ERROR）。
+	accessMu    sync.RWMutex
+	accessRT    *accessRuntime
+	accessCheck AccessChecker
+	accessOwned bool
+	// accessChannelManager 是审批帧路由使用的通道管理器快照（原子读写，
+	// 避免与 SetChannelManager 的启动期写入产生 data race）。
+	accessChannelManager atomic.Pointer[channels.Manager]
+	// accessAuditUploader/accessChatApprover 是构造期注入的审计上报与
+	// 聊天降级审批实现（T31-084 接入点）。
+	accessAuditUploader access.AuditUploader
+	accessChatApprover  access.ChatApprover
+	accessEngineOpt     *access.Engine
+	// accessToolLayerGated 记录已由 T31-082/083 在工具层自行 Gate 的工具名，
+	// agent 层 Gate 对它们跳过判定，避免租约被重复消耗。
+	accessToolLayerGated map[string]struct{}
 
 	// activeTurnStates 跟踪每个会话的活动轮次，防止重复。
 	activeTurnStates sync.Map
@@ -503,6 +523,8 @@ func (al *AgentLoop) waitTurnWorkers(timeout time.Duration) {
 
 // Close 释放 agent 会话存储持有的资源。应在 Stop 之后调用。
 func (al *AgentLoop) Close() {
+	// 访问控制：取消 pending 审批、撤销租约、关闭审计（失败关闭语义）。
+	al.closeAccessRuntime()
 	// T-FLOW-02：先停止维护调度器，避免其在工具注册表/MCP 关闭后仍执行作业。
 	al.stopMemoryMaintenance()
 
@@ -637,6 +659,10 @@ func (al *AgentLoop) ReloadProviderAndConfig(
 	al.fallback = providers.NewFallbackChain(providers.NewCooldownTracker(), newRL)
 
 	al.mu.Unlock()
+
+	// 访问控制策略热重载：重建策略并失效旧租约（security.revision 变化时）。
+	// 在途回合持有可能为旧的 engine 指针，引擎内部并发安全，不影响正确性。
+	al.reloadAccessRuntime(cfg)
 
 	// 配置重载可能改变并发轮次上限；动态替换槽位容量（在途轮次继续完成）。
 	// 规则与启动一致：显式配置 1..硬上限生效，超出收敛并告警。

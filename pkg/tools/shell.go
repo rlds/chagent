@@ -16,13 +16,16 @@ import (
 	"runtime/debug"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/creack/pty"
 
+	"github.com/rlds/chagent/pkg/access"
 	"github.com/rlds/chagent/pkg/config"
 	"github.com/rlds/chagent/pkg/isolation"
 	"github.com/rlds/chagent/pkg/logger"
+	toolshared "github.com/rlds/chagent/pkg/tools/shared"
 )
 
 var (
@@ -45,11 +48,16 @@ type ExecTool struct {
 	allowedPathPatterns []*regexp.Regexp
 	restrictToWorkspace bool
 	sessionManager      *SessionManager
+	// accessEngine 是显式注入的访问控制引擎（nil 时读取进程级引擎）。
+	// T31-083：exec 工作区化与 exec_program 结构化执行的判定入口。
+	accessEngine atomic.Pointer[access.Engine]
 }
 
 // 编译期检查：ExecTool 实现 AsyncExecutor，使后台命令完成时能通过
 // agent 的异步回调路径投递一次完成通知（无回调时静默执行）。
 var _ AsyncExecutor = (*ExecTool)(nil)
+
+// _ Tool = (*ExecProgramTool)(nil) 在文件末尾声明（构造器依赖 cfg）。
 
 var (
 	defaultDenyPatterns = []*regexp.Regexp{
@@ -218,7 +226,7 @@ func (t *ExecTool) Name() string {
 }
 
 func (t *ExecTool) Description() string {
-	return `执行 shell 命令并管理后台会话。读文件优先 read_file/grep；用工作区相对路径（勿绝对路径、勿用 awk/sed 的 /正则/）。后台运行 background=true；交互用 pty=true。用 list(status?)/poll(wait_seconds)/read(tail_lines,max_bytes)/write/send-keys/kill 管理后台会话；完成会投递一次通知，无需轮询。同步 timeout 秒（0=不超时）。缓冲 1MB，会话 30 分钟后清理。`
+	return `执行 shell 命令并管理后台会话；仅工作区脚本/内建命令。读文件用 read_file/grep。background=true 后台；pty=true 交互。用 list/poll/read/write/send-keys/kill 管理会话。timeout=同步超时秒。缓冲 1MB，会话 30 分钟后清理。`
 }
 
 //nolint:dupl // 工具参数 schema 有意使用相似的 JSON-schema map 字面量。
@@ -229,40 +237,49 @@ func (t *ExecTool) Parameters() map[string]any {
 			"action": map[string]any{
 				"type":        "string",
 				"enum":        []string{"run", "list", "poll", "read", "write", "kill", "send-keys"},
-				"description": "run/list/poll/read/write/kill/send-keys；仅 command 时可省略，默认 run。",
+				"description": "run/list/poll/read/write/kill/send-keys；仅 command 时省略=run。",
 			},
 			"command": map[string]any{
 				"type":        "string",
-				"description": "run 必填；用相对路径，勿绝对路径、勿用 awk/sed 的 /正则/ 读文件。",
+				"description": "run 必填（shell，仅工作区脚本/内建命令）；用相对路径，勿用 /正则/ 读文件。",
+			},
+			"program": map[string]any{
+				"type":        "string",
+				"description": "结构化程序模式（等价 exec_program）：程序路径/PATH 名；提供后忽略 command，无 shell。",
+			},
+			"args": map[string]any{
+				"type":        "array",
+				"items":       map[string]any{"type": "string"},
+				"description": "结构化模式参数数组（逐个原样传递）。",
 			},
 			"sessionId": map[string]any{
 				"type":        "string",
-				"description": "会话 ID（poll/read/write/kill/send-keys 必填）",
+				"description": "会话 ID（poll/read/write/kill 必填）",
 			},
 			"keys": map[string]any{
 				"type":        "string",
-				"description": "按键名：up/down/left/right/enter/tab/escape/backspace/ctrl-c/ctrl-d/home/end/pageup/pagedown/f1-f12",
+				"description": "按键名：up/down/left/right/enter/tab/escape/backspace/ctrl-c/home/end/f1-f12",
 			},
 			"data": map[string]any{
 				"type":        "string",
-				"description": "写入 stdin 的数据（write 时必填）",
+				"description": "写入 stdin 的数据（write 必填）",
 			},
 			"background": map[string]any{
 				"type":        "boolean",
-				"description": "后台运行；true 时立即返回 sessionId。",
+				"description": "true 时后台运行并返回 sessionId。",
 			},
 			"pty": map[string]any{
 				"type":        "boolean",
-				"description": "PTY 运行（交互式命令），可与 background 组合。",
+				"description": "PTY 运行，可与 background 组合。",
 			},
 			"cwd": map[string]any{
 				"type":        "string",
-				"description": "命令的工作目录",
+				"description": "工作目录（须在工作区内）",
 			},
 			"timeout": map[string]any{
 				"type":        "integer",
 				"minimum":     0,
-				"description": "同步执行超时秒数；0=不超时；缺省用配置；background 忽略。",
+				"description": "同步超时秒数；0=不超时；background 忽略。",
 			},
 			"status": map[string]any{
 				"type":        "string",
@@ -272,18 +289,18 @@ func (t *ExecTool) Parameters() map[string]any {
 				"type":        "integer",
 				"minimum":     0,
 				"maximum":     maxExecTailLines,
-				"description": "read 只返回最后 N 行（≤5000），会消费缓冲。",
+				"description": "read 返回最后 N 行（≤5000）。",
 			},
 			"max_bytes": map[string]any{
 				"type":        "integer",
 				"minimum":     1,
 				"maximum":     maxExecReadMaxBytes,
-				"description": "read 最多字节数（默认 64KiB，上限 1MiB）。",
+				"description": "read 最多字节（默认 64KiB）。",
 			},
 			"wait_seconds": map[string]any{
 				"type":        "integer",
 				"minimum":     0,
-				"description": "poll/read 等待完成或新输出；上限配置超时（默认 30s）。",
+				"description": "poll/read 等待完成或新输出（默认 30s 上限）。",
 			},
 		},
 	}
@@ -295,7 +312,8 @@ func resolveExecAction(args map[string]any) (string, error) {
 	action := strings.ToLower(strings.TrimSpace(raw))
 	if action == "" {
 		command, _ := args["command"].(string)
-		if strings.TrimSpace(command) != "" {
+		program, _ := args["program"].(string)
+		if strings.TrimSpace(command) != "" || strings.TrimSpace(program) != "" {
 			return "run", nil
 		}
 		return "", fmt.Errorf("action 参数必填；仅执行命令时可省略 action 并默认 run")
@@ -384,6 +402,10 @@ func getIntArg(args map[string]any, key string) (int, bool, error) {
 }
 
 func (t *ExecTool) executeRun(ctx context.Context, args map[string]any, completion AsyncCallback) *ToolResult {
+	// T31-083：结构化 program 模式（等价 exec_program，无 shell）。
+	if _, isProgramMode := programModeArgs(args); isProgramMode {
+		return t.executeProgramMode(ctx, args)
+	}
 	command, ok := args["command"].(string)
 	if !ok {
 		return ErrorResult("command 参数必填")
@@ -420,6 +442,13 @@ func (t *ExecTool) executeRun(ctx context.Context, args map[string]any, completi
 
 	if guardError := t.guardCommand(command, cwd); guardError != "" {
 		return ErrorResult(guardError)
+	}
+
+	// T31-083：enforce 模式下 exec 仅允许工作区内脚本与 shell 内建命令；
+	// 外部程序统一走 exec_program（默认 deny/ask，授权后允许）。
+	ctx = t.withCall(ctx, args)
+	if denied := t.checkShellExecution(ctx, args, command, cwd); denied != "" {
+		return ErrorResult(denied)
 	}
 
 	// 执行前立即重新解析符号链接，以缩短校验与赋值
@@ -487,6 +516,27 @@ func (t *ExecTool) resolveTimeout(args map[string]any) (time.Duration, error) {
 }
 
 func (t *ExecTool) runSync(ctx context.Context, command, cwd string, timeout time.Duration) *ToolResult {
+	return t.runCommand(ctx, timeout, func(cmdCtx context.Context) *exec.Cmd {
+		var cmd *exec.Cmd
+		if runtime.GOOS == "windows" {
+			cmd = exec.CommandContext(cmdCtx, "powershell", "-NoProfile", "-NonInteractive", "-Command", command)
+		} else {
+			cmd = exec.CommandContext(cmdCtx, "sh", "-c", command)
+		}
+		if cwd != "" {
+			cmd.Dir = cwd
+		}
+		return cmd
+	})
+}
+
+// runCommand 是同步执行公共骨架：超时/进程组/孤儿看护/输出收集与错误文案。
+// T31-083 的 exec_program（结构化 argv）复用该骨架，保证超时与进程树语义一致。
+func (t *ExecTool) runCommand(
+	ctx context.Context,
+	timeout time.Duration,
+	build func(cmdCtx context.Context) *exec.Cmd,
+) *ToolResult {
 	// timeout == 0 表示不超时
 	var cmdCtx context.Context
 	var cancel context.CancelFunc
@@ -497,15 +547,7 @@ func (t *ExecTool) runSync(ctx context.Context, command, cwd string, timeout tim
 	}
 	defer cancel()
 
-	var cmd *exec.Cmd
-	if runtime.GOOS == "windows" {
-		cmd = exec.CommandContext(cmdCtx, "powershell", "-NoProfile", "-NonInteractive", "-Command", command)
-	} else {
-		cmd = exec.CommandContext(cmdCtx, "sh", "-c", command)
-	}
-	if cwd != "" {
-		cmd.Dir = cwd
-	}
+	cmd := build(cmdCtx)
 
 	prepareCommandForTermination(cmd)
 
@@ -1705,4 +1747,810 @@ func (t *ExecTool) SetAllowPatterns(patterns []string) error {
 		t.allowPatterns = append(t.allowPatterns, re)
 	}
 	return nil
+}
+
+// ============================================================================
+// T31-083：exec 工作区化与 exec_program 结构化 argv
+// ============================================================================
+//
+// 拆分语义（与 WS5 契约 §3、设计文档 §10.2 一致）：
+//   - exec：仍保留 shell 语义（既有工具名/参数兼容），但只允许工作区内脚本与
+//     shell 内建命令；enforce 模式下任何外部程序一律拒绝并提示改用 exec_program；
+//   - exec_program：外部程序唯一入口，结构化 argv、不经过 shell、程序白名单由
+//     security.exec.* / security.grants 判定（默认 deny/ask，租约/授权后允许）。
+//
+// 兼容性：shadow（默认）下 exec 完全沿用旧行为（只审计不拦截，见 T31-081 的
+// agent 层 Gate）；强制迁移（T31-085）后再切换 enforce。exec_program 为新增入口，
+// 提供 NewExecProgramTool 构造器；同时 exec 支持 program/args 参数走同一实现，
+// 使模型在工具注册尚未扩展时也能使用结构化执行。
+
+const execProgramToolName = "exec_program"
+
+// shellBuiltins 是 POSIX shell 内建命令（不启动外部程序）。
+var shellBuiltins = map[string]struct{}{
+	":": {}, "true": {}, "false": {}, "echo": {}, "printf": {}, "test": {}, "[": {},
+	"cd": {}, "pwd": {}, "export": {}, "unset": {}, "set": {}, "read": {},
+	"exit": {}, "return": {}, "shift": {}, "umask": {}, "wait": {}, "trap": {},
+	"type": {}, "hash": {}, "jobs": {}, "fg": {}, "bg": {}, "times": {},
+	"ulimit": {}, "getopts": {}, "local": {}, "let": {},
+}
+
+// 编译期检查：exec_program 实现工具接口。
+var _ Tool = (*ExecProgramTool)(nil)
+
+// execAccessCall 构造 exec 系列工具的判定元数据。
+func (t *ExecTool) withCall(ctx context.Context, args map[string]any) context.Context {
+	call := access.ToolCall{
+		Tool:       t.Name(),
+		Args:       args,
+		Workspace:  t.workingDir,
+		AgentID:    toolshared.ToolAgentID(ctx),
+		SessionKey: toolshared.ToolSessionKey(ctx),
+		Channel:    toolshared.ToolChannel(ctx),
+		ChatID:     toolshared.ToolChatID(ctx),
+		ArgsDigest: access.ArgsDigest(args),
+	}
+	// 复用调用方预先写入的判定身份（测试/嵌入式按 agent 层同样的元数据调用）。
+	if existing, ok := access.ToolCallFromContext(ctx); ok {
+		if call.AgentID == "" {
+			call.AgentID = existing.AgentID
+		}
+		if call.SessionKey == "" {
+			call.SessionKey = existing.SessionKey
+		}
+		if call.TurnID == "" {
+			call.TurnID = existing.TurnID
+		}
+		if call.Channel == "" {
+			call.Channel = existing.Channel
+		}
+		if call.ChatID == "" {
+			call.ChatID = existing.ChatID
+		}
+	}
+	return access.WithToolCallContext(ctx, call)
+}
+
+// engineOrProcess 返回生效的访问控制引擎（显式注入优先，其次进程级注册）。
+func (t *ExecTool) engineOrProcess() *access.Engine {
+	if t == nil {
+		return nil
+	}
+	if engine := t.accessEngine.Load(); engine != nil {
+		return engine
+	}
+	return access.ProcessEngine()
+}
+
+// SetAccessEngine 显式注入访问控制引擎（测试/嵌入式用法）。
+func (t *ExecTool) SetAccessEngine(engine *access.Engine) {
+	if t == nil {
+		return
+	}
+	t.accessEngine.Store(engine)
+}
+
+// programModeArgs 报告本次调用是否为 exec_program 结构化模式。
+func programModeArgs(args map[string]any) (string, bool) {
+	program, _ := args["program"].(string)
+	program = strings.TrimSpace(program)
+	return program, program != ""
+}
+
+// executeProgramMode 在 exec 工具上分派结构化 program 模式。
+func (t *ExecTool) executeProgramMode(ctx context.Context, args map[string]any) *ToolResult {
+	if getBoolArg(args, "background") || getBoolArg(args, "pty") {
+		return ErrorResult("exec_program 模式不支持 background/pty；请使用同步结构化执行")
+	}
+	return t.runProgram(ctx, args)
+}
+
+// runProgram 执行结构化 argv 程序（无 shell）。
+func (t *ExecTool) runProgram(ctx context.Context, args map[string]any) *ToolResult {
+	ctx = t.withCall(ctx, args)
+	rawProgram, _ := args["program"].(string)
+	program, err := resolveProgramPath(strings.TrimSpace(rawProgram), t.workingDir)
+	if err != nil {
+		return ErrorResult(err.Error())
+	}
+	argv, err := parseProgramArgs(args["args"])
+	if err != nil {
+		return ErrorResult(err.Error())
+	}
+	cwd, err := t.resolveProgramCwd(args)
+	if err != nil {
+		return ErrorResult(err.Error())
+	}
+	accessibleArgs, err := t.validateProgramArgs(ctx, argv, cwd)
+	if err != nil {
+		return ErrorResult(err.Error())
+	}
+	// 访问控制：外部程序默认 deny/ask，命中授权/租约后放行。
+	if denied := t.gateProgram(ctx, program); denied != "" {
+		return ErrorResult(denied)
+	}
+	timeout, err := t.resolveTimeout(args)
+	if err != nil {
+		return ErrorResult(err.Error())
+	}
+	logger.InfoCF("shell", "exec_program 执行", map[string]any{
+		"program":        program,
+		"argc":           len(accessibleArgs),
+		"cwd":            cwd,
+		"timeout_second": timeout.Seconds(),
+	})
+	return t.runCommand(ctx, timeout, func(cmdCtx context.Context) *exec.Cmd {
+		cmd := exec.CommandContext(cmdCtx, program, accessibleArgs...)
+		if cwd != "" {
+			cmd.Dir = cwd
+		}
+		return cmd
+	})
+}
+
+// gateProgram 对结构化执行做访问控制判定；返回空串表示放行。
+func (t *ExecTool) gateProgram(ctx context.Context, program string) string {
+	engine := t.engineOrProcess()
+	if engine == nil {
+		// 访问控制未初始化（配置编译失败/嵌入式测试）：保持既有无护栏行为，
+		// 但显式告警，避免静默误以为已受控。
+		logger.WarnCF("shell", "访问控制未初始化，exec_program 未做授权判定", map[string]any{
+			"program": program,
+		})
+		return ""
+	}
+	call, ok := access.ToolCallFromContext(ctx)
+	if !ok {
+		call = access.ToolCall{Tool: t.Name(), Workspace: t.workingDir}
+	}
+	decision, _, err := engine.CheckProcTool(ctx, call, program)
+	if err != nil {
+		return access.ToolDeniedMessage(decision, err)
+	}
+	if !decision.Allowed() {
+		return access.ToolDeniedMessage(decision, nil)
+	}
+	return ""
+}
+
+// checkShellExecution 在 enforce 模式下静态校验 shell 命令：
+// 仅允许 shell 内建命令与工作区内脚本，任何外部程序一律拒绝并提示 exec_program。
+// shadow/off/无引擎时返回空串（完全沿用旧行为）。
+func (t *ExecTool) checkShellExecution(ctx context.Context, args map[string]any, command, cwd string) string {
+	engine := t.engineOrProcess()
+	if engine == nil || engine.Mode() != access.ModeEnforce {
+		return ""
+	}
+	workspace := strings.TrimSpace(t.workingDir)
+	if workspace == "" {
+		return ""
+	}
+	workspaceReal := workspace
+	if resolved, err := filepath.EvalSymlinks(workspace); err == nil {
+		workspaceReal = resolved
+	}
+	programs, denied := analyzeWorkspaceShellCommand(command, cwd, workspaceReal)
+	if denied != "" {
+		t.recordShellDenyEvent(ctx, command, denied)
+		return denied
+	}
+	call, ok := access.ToolCallFromContext(ctx)
+	if !ok {
+		call = access.ToolCall{Tool: t.Name(), Workspace: t.workingDir}
+	}
+	for _, program := range programs {
+		decision, _, err := engine.CheckProcTool(ctx, call, program)
+		if err != nil {
+			return access.ToolDeniedMessage(decision, err)
+		}
+		if !decision.Allowed() {
+			return access.ToolDeniedMessage(decision, nil)
+		}
+	}
+	return ""
+}
+
+// recordShellDenyEvent 为“未进入引擎判定”的静态拒绝补写审计（审计完整性）。
+func (t *ExecTool) recordShellDenyEvent(ctx context.Context, command, reason string) {
+	engine := t.engineOrProcess()
+	if engine == nil {
+		return
+	}
+	audit := engine.Audit()
+	if audit == nil {
+		return
+	}
+	call, ok := access.ToolCallFromContext(ctx)
+	if !ok {
+		call = access.ToolCall{Tool: t.Name(), Workspace: t.workingDir}
+	}
+	audit.Record(access.Event{
+		EventType:  access.EventDeny,
+		Mode:       string(engine.Mode()),
+		AgentID:    call.AgentID,
+		SessionKey: call.SessionKey,
+		TurnID:     call.TurnID,
+		Tool:       t.Name(),
+		ToolCallID: call.ToolCallID,
+		Resource:   &access.Resource{Kind: access.KindProc, Program: firstCommandToken(command)},
+		Ops:        []access.Op{access.OpExec},
+		Decision:   string(access.DecisionDeny),
+		Reason:     reason,
+		ArgsDigest: call.ArgsDigest,
+		Risk:       string(access.RiskHigh),
+	})
+}
+
+// firstCommandToken 返回命令首个 token（审计展示用，截断过长内容）。
+func firstCommandToken(command string) string {
+	fields := strings.Fields(command)
+	if len(fields) == 0 {
+		return ""
+	}
+	token := fields[0]
+	if len(token) > 120 {
+		token = token[:120]
+	}
+	return token
+}
+
+// analyzeWorkspaceShellCommand 静态分析 shell 命令：返回需要判定审计的工作区
+// 脚本列表；发现外部程序/越界 cd/无法静态校验的语法时返回拒绝文案。
+func analyzeWorkspaceShellCommand(command, cwd, workspaceReal string) ([]string, string) {
+	command = strings.TrimSpace(command)
+	if command == "" {
+		return nil, "command 参数必填"
+	}
+	// 变量展开/命令替换会让静态分析失效（可能隐藏外部程序），enforce 下直接拒绝。
+	if strings.ContainsAny(command, "`") || strings.Contains(command, "$") {
+		return nil, "命令被安全护栏拦截：enforce 模式下不允许变量展开或命令替换；如需运行外部程序请使用 exec_program 并申请授权"
+	}
+	segments := splitShellSegments(command)
+	if len(segments) == 0 {
+		return nil, "command 参数必填"
+	}
+	var programs []string
+	currentDir := cwd
+	if currentDir == "" {
+		currentDir = workspaceReal
+	}
+	for _, segment := range segments {
+		fields := splitShellWords(segment)
+		if len(fields) == 0 {
+			continue
+		}
+		// 跳过前置环境变量赋值（VAR=value）。
+		for len(fields) > 0 && isEnvAssignment(fields[0]) {
+			fields = fields[1:]
+		}
+		if len(fields) == 0 {
+			continue
+		}
+		token := fields[0]
+		// 绕过内建前缀包装（exec/command/builtin）后取真实命令。
+		for {
+			lower := strings.ToLower(token)
+			if lower == "exec" || lower == "command" || lower == "builtin" {
+				if len(fields) < 2 {
+					break
+				}
+				fields = fields[1:]
+				token = fields[0]
+				continue
+			}
+			break
+		}
+		if token == "" {
+			continue
+		}
+		lower := strings.ToLower(token)
+		switch lower {
+		case "cd":
+			target := ""
+			if len(fields) > 1 {
+				target = strings.Trim(strings.TrimSpace(fields[1]), `"'`)
+			}
+			resolved, denied := resolveCdTarget(target, currentDir, workspaceReal)
+			if denied != "" {
+				return nil, denied
+			}
+			currentDir = resolved
+			continue
+		case "source", ".":
+			if len(fields) < 2 {
+				return nil, "命令被安全护栏拦截：source/. 缺少脚本路径"
+			}
+			if _, denied := resolveWorkspaceScript(fields[1], currentDir, workspaceReal); denied != "" {
+				return nil, denied
+			}
+			continue
+		case "eval":
+			return nil, "命令被安全护栏拦截：enforce 模式下不允许 eval"
+		}
+		if _, ok := shellBuiltins[lower]; ok {
+			continue
+		}
+		script, denied := resolveWorkspaceScript(token, currentDir, workspaceReal)
+		if denied != "" {
+			if filepath.IsAbs(token) || strings.HasPrefix(token, ".") {
+				return nil, denied
+			}
+			// 裸命令名：按 PATH 解析，仍不在工作区内 → 外部程序拒绝。
+			if looked, lookErr := exec.LookPath(token); lookErr == nil {
+				_ = looked
+				return nil, externalProgramDeniedMessage(token, workspaceReal)
+			}
+			return nil, denied
+		}
+		programs = append(programs, script)
+	}
+	return programs, ""
+}
+
+// externalProgramDeniedMessage 生成“exec 仅工作区，外部程序走 exec_program”文案。
+func externalProgramDeniedMessage(program, workspace string) string {
+	_ = workspace
+	return "命令被安全护栏拦截：exec 仅允许工作区内脚本与 shell 内建命令，外部程序 " +
+		program + " 需要改用 exec_program 结构化执行并申请授权（security.exec.allow_programs / 审批租约）"
+}
+
+// resolveWorkspaceScript 解析命令/脚本 token，要求落在工作区内且（若存在）是
+// 普通文件；返回规范化绝对路径。
+func resolveWorkspaceScript(token, cwd, workspaceReal string) (string, string) {
+	token = strings.Trim(strings.TrimSpace(token), `"'`)
+	if token == "" {
+		return "", "命令被安全护栏拦截：存在空命令名"
+	}
+	if strings.ContainsRune(token, 0) {
+		return "", "命令被安全护栏拦截：命令含非法 NUL 字符"
+	}
+	target := token
+	if !filepath.IsAbs(target) {
+		if !strings.ContainsRune(target, filepath.Separator) && !strings.HasPrefix(target, ".") {
+			// 裸命令名：交给调用方按 PATH 解析。
+			return "", externalProgramDeniedMessage(token, workspaceReal)
+		}
+		target = filepath.Join(cwd, target)
+	}
+	target = filepath.Clean(target)
+	targetReal, err := filepath.EvalSymlinks(target)
+	if err != nil {
+		if os.IsNotExist(err) {
+			// 脚本不存在：仍按路径边界判定，避免用“不存在”探测越界路径。
+			targetReal = target
+		} else {
+			return "", "命令被安全护栏拦截（路径解析失败：" + err.Error() + "）"
+		}
+	}
+	if !isWithinWorkspacePath(targetReal, workspaceReal) && !isWithinWorkspacePath(target, workspaceReal) {
+		return "", "命令被安全护栏拦截：脚本 " + token + " 位于工作区之外；如需运行外部程序请使用 exec_program 并申请授权"
+	}
+	if info, statErr := os.Stat(target); statErr == nil && info.IsDir() {
+		return "", "命令被安全护栏拦截：目标是目录而非脚本：" + token
+	}
+	return targetReal, ""
+}
+
+// resolveCdTarget 校验 cd 目标并返回新的当前目录。
+func resolveCdTarget(target, cwd, workspaceReal string) (string, string) {
+	if target == "" || target == "-" {
+		return "", "命令被安全护栏拦截：enforce 模式下 cd 必须显式指定工作区内目录（禁止 cd 到 HOME/上一条目录）"
+	}
+	if target == "~" || strings.HasPrefix(target, "~/") || strings.Contains(target, "$") {
+		return "", "命令被安全护栏拦截：enforce 模式下禁止 cd 到工作区外（HOME/变量展开）"
+	}
+	targetPath := target
+	if !filepath.IsAbs(targetPath) {
+		targetPath = filepath.Join(cwd, targetPath)
+	}
+	targetPath = filepath.Clean(targetPath)
+	resolved := targetPath
+	if real, err := filepath.EvalSymlinks(targetPath); err == nil {
+		resolved = real
+	}
+	if !isWithinWorkspacePath(resolved, workspaceReal) && !isWithinWorkspacePath(targetPath, workspaceReal) {
+		return "", "命令被安全护栏拦截：cd 目标 " + target + " 位于工作区之外"
+	}
+	return resolved, ""
+}
+
+// isWithinWorkspacePath 判断路径是否位于工作区（含符号链接规范化后的路径）。
+func isWithinWorkspacePath(candidate, workspaceReal string) bool {
+	candidate = filepath.Clean(candidate)
+	workspaceReal = filepath.Clean(workspaceReal)
+	if candidate == workspaceReal {
+		return true
+	}
+	rel, err := filepath.Rel(workspaceReal, candidate)
+	if err != nil {
+		return false
+	}
+	return rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))
+}
+
+// isEnvAssignment 判断 token 是否为 VAR=value 形式的环境变量赋值。
+func isEnvAssignment(token string) bool {
+	index := strings.IndexByte(token, '=')
+	if index <= 0 {
+		return false
+	}
+	name := token[:index]
+	for i, r := range name {
+		if r == '_' || (r >= 'A' && r <= 'Z') || (r >= 'a' && r <= 'z') {
+			continue
+		}
+		if i > 0 && r >= '0' && r <= '9' {
+			continue
+		}
+		return false
+	}
+	return true
+}
+
+// splitShellSegments 按 shell 命令分隔符切分（; & | && || 换行），忽略引号内内容。
+func splitShellSegments(command string) []string {
+	var segments []string
+	var current strings.Builder
+	var quote rune
+	runes := []rune(command)
+	for i := 0; i < len(runes); i++ {
+		r := runes[i]
+		if quote != 0 {
+			current.WriteRune(r)
+			if r == quote {
+				quote = 0
+			}
+			continue
+		}
+		if r == '\'' || r == '"' {
+			quote = r
+			current.WriteRune(r)
+			continue
+		}
+		switch r {
+		case ';', '&', '|', '\n':
+			segments = append(segments, current.String())
+			current.Reset()
+		default:
+			current.WriteRune(r)
+		}
+	}
+	segments = append(segments, current.String())
+	return segments
+}
+
+// splitShellWords 按空白切分命令片段（忽略引号内空白，保留引号内容）。
+func splitShellWords(segment string) []string {
+	var words []string
+	var current strings.Builder
+	var quote rune
+	flushed := false
+	flush := func() {
+		if current.Len() > 0 || flushed {
+			words = append(words, current.String())
+		}
+		current.Reset()
+		flushed = false
+	}
+	for _, r := range segment {
+		if quote != 0 {
+			current.WriteRune(r)
+			if r == quote {
+				quote = 0
+			}
+			continue
+		}
+		if r == '\'' || r == '"' {
+			quote = r
+			current.WriteRune(r)
+			continue
+		}
+		if r == ' ' || r == '\t' || r == '\r' {
+			if current.Len() > 0 {
+				flush()
+			}
+			continue
+		}
+		current.WriteRune(r)
+	}
+	if current.Len() > 0 {
+		flush()
+	}
+	return words
+}
+
+// parseProgramArgs 解析 exec_program 的 args（JSON 数组，元素必须为字符串）。
+func parseProgramArgs(raw any) ([]string, error) {
+	if raw == nil {
+		return nil, nil
+	}
+	items, ok := raw.([]any)
+	if !ok {
+		if typed, okString := raw.([]string); okString {
+			return append([]string(nil), typed...), nil
+		}
+		return nil, fmt.Errorf("args 参数必须是字符串数组")
+	}
+	argv := make([]string, 0, len(items))
+	for i, item := range items {
+		value, okString := item.(string)
+		if !okString {
+			return nil, fmt.Errorf("args[%d] 必须是字符串", i)
+		}
+		if strings.ContainsRune(value, 0) {
+			return nil, fmt.Errorf("args[%d] 含非法 NUL 字符", i)
+		}
+		argv = append(argv, value)
+	}
+	return argv, nil
+}
+
+// resolveProgramPath 解析并校验程序路径：PATH 名 → 绝对路径 → realpath；
+// 必须是存在的普通可执行文件；拒绝带 shell 元字符的“伪程序”。
+func resolveProgramPath(program, workspace string) (string, error) {
+	program = strings.TrimSpace(program)
+	if program == "" {
+		return "", fmt.Errorf("program 参数必填")
+	}
+	if strings.ContainsRune(program, 0) {
+		return "", fmt.Errorf("program 含非法 NUL 字符")
+	}
+	if strings.ContainsAny(program, "|&;<>()`$*?[]{} \t\n\"'\\") {
+		return "", fmt.Errorf("program 必须是单个可执行文件路径（不允许 shell 元字符/参数混写）：%q", program)
+	}
+	var resolved string
+	switch {
+	case filepath.IsAbs(program):
+		resolved = program
+	case strings.HasPrefix(program, "."+string(filepath.Separator)) || strings.HasPrefix(program, ".."+string(filepath.Separator)):
+		base := strings.TrimSpace(workspace)
+		if base == "" {
+			base, _ = os.Getwd()
+		}
+		resolved = filepath.Join(base, program)
+	default:
+		looked, err := exec.LookPath(program)
+		if err != nil {
+			return "", fmt.Errorf("程序不存在或不在 PATH 中：%s", program)
+		}
+		resolved = looked
+	}
+	abs, err := filepath.Abs(resolved)
+	if err != nil {
+		return "", fmt.Errorf("程序路径解析失败：%w", err)
+	}
+	real, err := filepath.EvalSymlinks(abs)
+	if err != nil {
+		return "", fmt.Errorf("程序不存在：%s", program)
+	}
+	info, err := os.Stat(real)
+	if err != nil {
+		return "", fmt.Errorf("程序不存在：%s", program)
+	}
+	if !info.Mode().IsRegular() {
+		return "", fmt.Errorf("程序不是普通文件：%s", program)
+	}
+	if info.Mode()&0o111 == 0 {
+		return "", fmt.Errorf("程序没有可执行权限：%s", program)
+	}
+	return real, nil
+}
+
+// resolveProgramCwd 解析结构化执行的 cwd（缺省工作区；显式值必须通过旧边界
+// 校验且符号链接解析后不逃逸工作区）。
+func (t *ExecTool) resolveProgramCwd(args map[string]any) (string, error) {
+	cwd := t.workingDir
+	raw, hasCwd := args["cwd"].(string)
+	if hasCwd && strings.TrimSpace(raw) != "" {
+		resolved, err := validatePathWithAllowPaths(strings.TrimSpace(raw), t.workingDir, t.restrictToWorkspace, t.allowedPathPatterns)
+		if err != nil {
+			return "", fmt.Errorf("命令被安全护栏拦截（cwd 无效：%v）", err)
+		}
+		cwd = resolved
+	}
+	if cwd == "" {
+		if wd, err := os.Getwd(); err == nil {
+			cwd = wd
+		}
+	}
+	if cwd == "" {
+		return "", fmt.Errorf("无法确定工作目录")
+	}
+	resolved, err := filepath.EvalSymlinks(cwd)
+	if err != nil {
+		return "", fmt.Errorf("命令被安全护栏拦截（cwd 解析失败：%v）", err)
+	}
+	if t.restrictToWorkspace && strings.TrimSpace(t.workingDir) != "" {
+		workspaceReal := t.workingDir
+		if realWS, wsErr := filepath.EvalSymlinks(t.workingDir); wsErr == nil {
+			workspaceReal = realWS
+		}
+		if isAllowedPath(resolved, t.allowedPathPatterns) {
+			return resolved, nil
+		}
+		if !isWithinWorkspacePath(resolved, workspaceReal) {
+			return "", fmt.Errorf("命令被安全护栏拦截（工作目录逃逸工作区）")
+		}
+	}
+	return resolved, nil
+}
+
+// validateProgramArgs 逐个校验 argv：路径型参数做边界/授权判定，拒绝 .. 穿越。
+func (t *ExecTool) validateProgramArgs(ctx context.Context, argv []string, cwd string) ([]string, error) {
+	engine := t.engineOrProcess()
+	workspace := strings.TrimSpace(t.workingDir)
+	workspaceReal := workspace
+	if workspace != "" {
+		if realWS, err := filepath.EvalSymlinks(workspace); err == nil {
+			workspaceReal = realWS
+		}
+	}
+	call, ok := access.ToolCallFromContext(ctx)
+	if !ok {
+		call = access.ToolCall{Tool: t.Name(), Workspace: t.workingDir}
+	}
+	for i, arg := range argv {
+		if strings.ContainsRune(arg, 0) {
+			return nil, fmt.Errorf("args[%d] 含非法 NUL 字符", i)
+		}
+		for _, candidate := range pathCandidatesInArg(arg) {
+			if hasParentSegment(candidate) {
+				return nil, fmt.Errorf("args[%d] 含路径穿越（..）：%s", i, arg)
+			}
+			abs := candidate
+			if !filepath.IsAbs(abs) {
+				abs = filepath.Join(cwd, abs)
+			}
+			abs = filepath.Clean(abs)
+			resolved := abs
+			if real, err := filepath.EvalSymlinks(abs); err == nil {
+				resolved = real
+			}
+			if workspaceReal != "" && (isWithinWorkspacePath(abs, workspaceReal) || isWithinWorkspacePath(resolved, workspaceReal)) {
+				continue
+			}
+			if isAllowedPath(resolved, t.allowedPathPatterns) || isAllowedPath(abs, t.allowedPathPatterns) {
+				continue
+			}
+			if engine == nil {
+				continue
+			}
+			// 外部路径参数按读操作判定（授权/审批后允许）。
+			gate := access.NewFSGate(engine)
+			decision, _, err := gate.Check(ctx, call, abs, []access.Op{access.OpRead})
+			if err != nil {
+				return nil, fmt.Errorf("%s", access.ToolDeniedMessage(decision, err))
+			}
+			if !decision.Allowed() {
+				return nil, fmt.Errorf("%s", access.ToolDeniedMessage(decision, nil))
+			}
+		}
+	}
+	return argv, nil
+}
+
+// pathCandidatesInArg 提取参数中看起来像路径的部分（整体、= 后、flag 后）。
+func pathCandidatesInArg(arg string) []string {
+	var candidates []string
+	add := func(value string) {
+		value = strings.TrimSpace(value)
+		if value == "" {
+			return
+		}
+		if !(filepath.IsAbs(value) || strings.HasPrefix(value, "."+string(filepath.Separator)) ||
+			strings.HasPrefix(value, ".."+string(filepath.Separator)) || strings.ContainsRune(value, filepath.Separator)) {
+			return
+		}
+		if value == "/" || value == "." {
+			return
+		}
+		// 明显是 URL/正则/选项值时跳过，避免误报。
+		if strings.Contains(value, "://") {
+			return
+		}
+		candidates = append(candidates, value)
+	}
+	add(arg)
+	if index := strings.IndexByte(arg, '='); index >= 0 {
+		add(arg[index+1:])
+	}
+	return candidates
+}
+
+// hasParentSegment 判断路径是否含 .. 段。
+func hasParentSegment(path string) bool {
+	for _, segment := range strings.FieldsFunc(path, func(r rune) bool {
+		return r == '/' || r == '\\'
+	}) {
+		if segment == ".." {
+			return true
+		}
+	}
+	return false
+}
+
+// ExecProgramTool 是结构化外部程序执行工具（exec_program）。
+//
+// 内部复用 ExecTool 的完整执行/超时/进程树/孤儿处理能力；程序白名单/审批由
+// security.exec.*、security.grants 与 pkg/access 判定（默认 deny/ask）。
+type ExecProgramTool struct {
+	inner *ExecTool
+}
+
+// NewExecProgramTool 创建 exec_program 工具。
+func NewExecProgramTool(
+	workingDir string,
+	restrict bool,
+	cfg *config.Config,
+	allowPaths ...[]*regexp.Regexp,
+) (*ExecProgramTool, error) {
+	inner, err := NewExecToolWithConfig(workingDir, restrict, cfg, allowPaths...)
+	if err != nil {
+		return nil, err
+	}
+	return &ExecProgramTool{inner: inner}, nil
+}
+
+// Name 实现 Tool。
+func (t *ExecProgramTool) Name() string { return execProgramToolName }
+
+// Description 实现 Tool。
+func (t *ExecProgramTool) Description() string {
+	return "结构化执行外部程序（argv，不经过 shell）。program 必须是可执行文件路径或 PATH 中的名字；args 为字符串数组。" +
+		"外部程序默认拒绝或需审批，命中 security.exec.allow_programs / 授权租约后允许；工作区内程序默认允许。" +
+		"cwd 缺省为工作区；timeout 为同步超时秒数（0=不超时，框架仍有默认上限）。"
+}
+
+// Parameters 实现 Tool。
+func (t *ExecProgramTool) Parameters() map[string]any {
+	return map[string]any{
+		"type": "object",
+		"properties": map[string]any{
+			"program": map[string]any{
+				"type":        "string",
+				"description": "可执行程序（绝对路径或 PATH 中的名字）。",
+			},
+			"args": map[string]any{
+				"type":        "array",
+				"items":       map[string]any{"type": "string"},
+				"description": "参数数组（逐个原样传给程序，不经过 shell 解释）。",
+			},
+			"cwd": map[string]any{
+				"type":        "string",
+				"description": "工作目录（缺省为 agent 工作区；不得逃逸工作区）。",
+			},
+			"timeout": map[string]any{
+				"type":        "integer",
+				"minimum":     0,
+				"description": "同步超时秒数；0=不超时；缺省用配置。",
+			},
+		},
+		"required": []string{"program"},
+	}
+}
+
+// Execute 实现 Tool。
+func (t *ExecProgramTool) Execute(ctx context.Context, args map[string]any) *ToolResult {
+	if t == nil || t.inner == nil {
+		return ErrorResult("exec_program 未初始化")
+	}
+	ctx = access.WithToolCallContext(ctx, access.ToolCall{
+		Tool:       execProgramToolName,
+		Args:       args,
+		Workspace:  t.inner.workingDir,
+		AgentID:    toolshared.ToolAgentID(ctx),
+		SessionKey: toolshared.ToolSessionKey(ctx),
+		Channel:    toolshared.ToolChannel(ctx),
+		ChatID:     toolshared.ToolChatID(ctx),
+		ArgsDigest: access.ArgsDigest(args),
+	})
+	return t.inner.runProgram(ctx, args)
+}
+
+// SetAccessEngine 显式注入访问控制引擎。
+func (t *ExecProgramTool) SetAccessEngine(engine *access.Engine) {
+	if t == nil || t.inner == nil {
+		return
+	}
+	t.inner.SetAccessEngine(engine)
 }

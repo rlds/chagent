@@ -288,6 +288,11 @@ type PicoChannel struct {
 	writeQueueDrops    atomic.Uint64
 	slowConsumerCloses atomic.Uint64
 	writeErrors        atomic.Uint64
+
+	// accessFrameMu/accessFrameHandler 持有下行访问控制帧（access.decision/
+	// access.cancel）的处理器；由 agent 层在通道管理器就绪后注入。
+	accessFrameMu      sync.RWMutex
+	accessFrameHandler accessFrameHandler
 }
 
 // PicoChannelOption 是 NewPicoChannel 的可选注入项，保持原有调用签名兼容。
@@ -1477,6 +1482,8 @@ func (c *PicoChannel) matchedSubprotocol(r *http.Request) string {
 func (c *PicoChannel) readLoop(pc *picoConn) {
 	defer func() {
 		pc.close()
+		// 承载审批的会话连接断开：取消该会话全部 pending 审批（失败关闭）。
+		c.dispatchAccessChannelClosed(pc.sessionID)
 		if removed := c.removeConnection(pc.id); removed != nil {
 			logger.InfoCF("pico", "WebSocket client disconnected", map[string]any{
 				"conn_id":    removed.id,
@@ -1570,6 +1577,10 @@ func (c *PicoChannel) handleMessage(pc *picoConn, msg PicoMessage) {
 
 	case TypeMediaSend:
 		c.handleMessageSend(pc, msg)
+
+	case TypeAccessDecision, TypeAccessCancel:
+		// 访问控制控制帧：只转交处理器（审批 broker），不进入消息流水线。
+		c.handleAccessFrame(pc, msg)
 
 	default:
 		errMsg := newError("unknown_type", fmt.Sprintf("unknown message type: %s", msg.Type))

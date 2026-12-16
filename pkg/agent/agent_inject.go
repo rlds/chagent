@@ -21,6 +21,10 @@ func (al *AgentLoop) RegisterTool(tool tools.Tool) {
 
 func (al *AgentLoop) SetChannelManager(cm *channels.Manager) {
 	al.channelManager = cm
+	// 审批帧路由使用原子快照，避免与启动/重载期写入产生 data race；
+	// 同时把下行 access.decision/access.cancel 处理器注册到通道。
+	al.accessChannelManager.Store(cm)
+	al.wireAccessFrameHandlers(cm)
 }
 
 func (al *AgentLoop) GetRegistry() *AgentRegistry {

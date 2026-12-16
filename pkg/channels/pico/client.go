@@ -27,6 +27,10 @@ type PicoClientChannel struct {
 	mu     sync.Mutex
 	ctx    context.Context
 	cancel context.CancelFunc
+
+	// accessFrameMu/accessFrameHandler 持有下行访问控制帧的处理器。
+	accessFrameMu      sync.RWMutex
+	accessFrameHandler accessFrameHandler
 }
 
 // NewPicoClientChannel 创建一个新的 Pico Protocol 客户端 channel。
@@ -154,6 +158,7 @@ func (c *PicoClientChannel) reconnectLoop() {
 
 func (c *PicoClientChannel) readLoop(connCtx context.Context, pc *picoConn) {
 	defer pc.close()
+	defer c.dispatchAccessChannelClosed(pc.sessionID)
 
 	readTimeout := time.Duration(c.config.ReadTimeout) * time.Second
 	if readTimeout <= 0 {
@@ -237,6 +242,9 @@ func (c *PicoClientChannel) handleInbound(pc *picoConn, msg PicoMessage) {
 		c.handleServerMessage(pc, msg)
 	case TypeMediaCreate:
 		c.handleServerMessage(pc, msg)
+	case TypeAccessDecision, TypeAccessCancel:
+		// 访问控制控制帧：只转交处理器（审批 broker），不进入消息流水线。
+		c.handleAccessFrame(pc, msg)
 	default:
 		logger.DebugCF("pico_client", "Ignoring message type", map[string]any{
 			"type": msg.Type,

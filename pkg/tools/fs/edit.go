@@ -14,7 +14,7 @@ import (
 // EditFileTool 通过把 old_text 替换为 new_text 来编辑文件。
 // old_text 必须与文件中的内容完全一致。
 type EditFileTool struct {
-	fs        fileSystem
+	access    *accessGuard
 	workspace string
 }
 
@@ -24,7 +24,10 @@ func NewEditFileTool(workspace string, restrict bool, allowPaths ...[]*regexp.Re
 	if len(allowPaths) > 0 {
 		patterns = allowPaths[0]
 	}
-	return &EditFileTool{fs: buildFs(workspace, restrict, patterns), workspace: workspace}
+	return &EditFileTool{
+		access:    newAccessGuard("edit_file", workspace, restrict, patterns).asWriteFamily(),
+		workspace: workspace,
+	}
 }
 
 func (t *EditFileTool) Name() string {
@@ -71,6 +74,7 @@ func (t *EditFileTool) Parameters() map[string]any {
 }
 
 func (t *EditFileTool) Execute(ctx context.Context, args map[string]any) *ToolResult {
+	ctx = t.access.withCall(ctx, args)
 	mode := ""
 	if raw, exists := args["mode"]; exists && raw != nil {
 		value, ok := raw.(string)
@@ -103,14 +107,14 @@ func (t *EditFileTool) Execute(ctx context.Context, args map[string]any) *ToolRe
 	case "replace":
 		return t.executeReplace(ctx, args)
 	case "patch":
-		return t.executePatch(args)
+		return t.executePatch(ctx, args)
 	default:
 		return ErrorResult("mode 参数必须是 replace 或 patch")
 	}
 }
 
 // executePatch 执行多文件/多 hunk 文本补丁（T-AUTO-04）。
-func (t *EditFileTool) executePatch(args map[string]any) *ToolResult {
+func (t *EditFileTool) executePatch(ctx context.Context, args map[string]any) *ToolResult {
 	raw, ok := args["patch"].(string)
 	if !ok || strings.TrimSpace(raw) == "" {
 		return ErrorResult("patch 模式需要非空 patch 参数")
@@ -119,7 +123,9 @@ func (t *EditFileTool) executePatch(args map[string]any) *ToolResult {
 	if err != nil {
 		return ErrorResult(err.Error())
 	}
-	results, err := applyPatchOps(t.fs, t.workspace, ops)
+	fsys := t.access.newCallFS(ctx)
+	defer fsys.Close()
+	results, err := applyPatchOps(fsys, t.workspace, ops)
 	if err != nil {
 		return ErrorResult(err.Error())
 	}
@@ -156,7 +162,9 @@ func (t *EditFileTool) executeReplace(ctx context.Context, args map[string]any) 
 		return DiffResult(path, beforeContent, afterContent)
 	}
 
-	beforeContent, afterContent, err := editFile(t.fs, path, oldText, newText)
+	fsys := t.access.newCallFS(ctx)
+	defer fsys.Close()
+	beforeContent, afterContent, err := editFile(fsys, path, oldText, newText)
 	if err != nil {
 		return ErrorResult(err.Error())
 	}
@@ -164,7 +172,7 @@ func (t *EditFileTool) executeReplace(ctx context.Context, args map[string]any) 
 }
 
 type AppendFileTool struct {
-	fs        fileSystem
+	access    *accessGuard
 	workspace string
 }
 
@@ -173,7 +181,10 @@ func NewAppendFileTool(workspace string, restrict bool, allowPaths ...[]*regexp.
 	if len(allowPaths) > 0 {
 		patterns = allowPaths[0]
 	}
-	return &AppendFileTool{fs: buildFs(workspace, restrict, patterns), workspace: workspace}
+	return &AppendFileTool{
+		access:    newAccessGuard("append_file", workspace, restrict, patterns).asWriteFamily(),
+		workspace: workspace,
+	}
 }
 
 func (t *AppendFileTool) Name() string {
@@ -202,6 +213,7 @@ func (t *AppendFileTool) Parameters() map[string]any {
 }
 
 func (t *AppendFileTool) Execute(ctx context.Context, args map[string]any) *ToolResult {
+	ctx = t.access.withCall(ctx, args)
 	path, ok := args["path"].(string)
 	if !ok {
 		return ErrorResult("path 参数必填")
@@ -224,7 +236,9 @@ func (t *AppendFileTool) Execute(ctx context.Context, args map[string]any) *Tool
 		return SilentResult(fmt.Sprintf("已追加到 %s", path))
 	}
 
-	if err := appendFile(t.fs, path, content); err != nil {
+	fsys := t.access.newCallFS(ctx)
+	defer fsys.Close()
+	if err := appendFile(fsys, path, content); err != nil {
 		return ErrorResult(err.Error())
 	}
 	return SilentResult(fmt.Sprintf("已追加到 %s", path))

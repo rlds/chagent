@@ -277,7 +277,7 @@ const (
 )
 
 type ReadFileTool struct {
-	fs          fileSystem
+	access      *accessGuard
 	maxSize     int64
 	defaultMode string
 }
@@ -320,7 +320,7 @@ func NewReadFileToolWithMode(
 	}
 
 	return &ReadFileTool{
-		fs:          buildFs(workspace, restrict, patterns),
+		access:      newAccessGuard("read_file", workspace, restrict, patterns),
 		maxSize:     maxSize,
 		defaultMode: defaultMode,
 	}
@@ -420,6 +420,7 @@ func (t *ReadFileTool) inferMode(args map[string]any) (string, error) {
 }
 
 func (t *ReadFileTool) Execute(ctx context.Context, args map[string]any) *ToolResult {
+	ctx = t.access.withCall(ctx, args)
 	mode, err := t.resolveMode(args)
 	if err != nil {
 		return ErrorResult(err.Error())
@@ -493,7 +494,9 @@ func (t *ReadFileTool) executeBytes(ctx context.Context, args map[string]any) *T
 		length = t.maxSize
 	}
 
-	file, err := t.fs.Open(path)
+	fsys := t.access.newCallFS(ctx)
+	defer fsys.Close()
+	file, err := fsys.Open(path)
 	if err != nil {
 		return ErrorResult(err.Error())
 	}
@@ -640,7 +643,9 @@ func (t *ReadFileTool) executeLines(ctx context.Context, args map[string]any) *T
 		}
 	}
 
-	file, err := t.fs.Open(path)
+	fsys := t.access.newCallFS(ctx)
+	defer fsys.Close()
+	file, err := fsys.Open(path)
 	if err != nil {
 		return ErrorResult(err.Error())
 	}
@@ -934,7 +939,7 @@ func getInt64Arg(args map[string]any, key string, defaultVal int64) (int64, erro
 }
 
 type WriteFileTool struct {
-	fs        fileSystem
+	access    *accessGuard
 	workspace string
 }
 
@@ -947,7 +952,10 @@ func NewWriteFileTool(
 	if len(allowPaths) > 0 {
 		patterns = allowPaths[0]
 	}
-	return &WriteFileTool{fs: buildFs(workspace, restrict, patterns), workspace: workspace}
+	return &WriteFileTool{
+		access:    newAccessGuard("write_file", workspace, restrict, patterns).asWriteFamily(),
+		workspace: workspace,
+	}
 }
 
 func (t *WriteFileTool) Name() string {
@@ -981,6 +989,7 @@ func (t *WriteFileTool) Parameters() map[string]any {
 }
 
 func (t *WriteFileTool) Execute(ctx context.Context, args map[string]any) *ToolResult {
+	ctx = t.access.withCall(ctx, args)
 	path, ok := args["path"].(string)
 	if !ok {
 		return ErrorResult("path 参数必填")
@@ -1001,7 +1010,7 @@ func (t *WriteFileTool) Execute(ctx context.Context, args map[string]any) *ToolR
 	}
 	if isMemory {
 		if !overwrite {
-			if _, err := t.fs.Open(memoryPath); err == nil {
+			if _, err := t.access.legacyFS().Open(memoryPath); err == nil {
 				return ErrorResult(
 					fmt.Sprintf("文件 %s 已存在。如需覆盖请设置 overwrite=true。", path),
 				)
@@ -1013,15 +1022,17 @@ func (t *WriteFileTool) Execute(ctx context.Context, args map[string]any) *ToolR
 		return SilentResult(fmt.Sprintf("文件已写入：%s", path))
 	}
 
+	fsys := t.access.newCallFS(ctx)
+	defer fsys.Close()
 	if !overwrite {
-		if _, err := t.fs.Open(path); err == nil {
+		if _, err := fsys.Open(path); err == nil {
 			return ErrorResult(
 				fmt.Sprintf("文件 %s 已存在。如需覆盖请设置 overwrite=true。", path),
 			)
 		}
 	}
 
-	if err := t.fs.WriteFile(path, []byte(content)); err != nil {
+	if err := fsys.WriteFile(path, []byte(content)); err != nil {
 		return ErrorResult(err.Error())
 	}
 

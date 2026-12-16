@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/rlds/chagent/pkg/access"
 	"github.com/rlds/chagent/pkg/agent/workspacecontext"
 	"github.com/rlds/chagent/pkg/config"
 	"github.com/rlds/chagent/pkg/isolation"
@@ -76,6 +77,11 @@ type AgentInstance struct {
 
 	// MemoryStore 是该 agent 的长期记忆存储（运行期维护/索引重建使用）。
 	MemoryStore *MemoryStore
+
+	// AccessEngine 是外部访问控制引擎（WS5 / T31-081）。
+	// 文件工具（T31-082 VFS）与 exec_program（T31-083）可直接用它做工具层判定；
+	// 为 nil 表示访问控制未启用（例如配置编译失败或测试直接构造实例）。
+	AccessEngine *access.Engine
 
 	// registry 指回创建该实例的 AgentRegistry（见 NewAgentRegistry 设置）。
 	// 用于热重载时登记在途回合租约，使旧 registry 延迟到最后一个回合结束后
