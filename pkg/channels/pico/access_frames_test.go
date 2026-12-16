@@ -2,6 +2,7 @@ package pico
 
 import (
 	"context"
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -230,4 +231,25 @@ func waitForAccess(t *testing.T, condition func() bool) {
 		time.Sleep(5 * time.Millisecond)
 	}
 	t.Fatal("等待条件超时")
+}
+
+// TestDecodePicoMessagePreservesLargeInt64 验证 UseNumber：租约 revision 为
+// int64（约 1.67e18）时，pico 解码不得转成 float64 丢精度，否则 HMAC 验签失败。
+func TestDecodePicoMessagePreservesLargeInt64(t *testing.T) {
+	raw := []byte(`{"type":"access.decision","payload":{"lease":{"revision":1679540864065304486}}}`)
+	var msg PicoMessage
+	if err := decodePicoMessage(raw, &msg); err != nil {
+		t.Fatalf("decodePicoMessage() error = %v", err)
+	}
+	lease, ok := msg.Payload["lease"].(map[string]any)
+	if !ok {
+		t.Fatalf("lease payload type = %T", msg.Payload["lease"])
+	}
+	num, ok := lease["revision"].(json.Number)
+	if !ok {
+		t.Fatalf("revision type = %T, want json.Number", lease["revision"])
+	}
+	if num.String() != "1679540864065304486" {
+		t.Fatalf("revision = %s, want exact int64", num.String())
+	}
 }

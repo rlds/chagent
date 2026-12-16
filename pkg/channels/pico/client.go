@@ -2,7 +2,6 @@ package pico
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"net/http"
 	"strings"
@@ -200,7 +199,7 @@ func (c *PicoClientChannel) readLoop(connCtx context.Context, pc *picoConn) {
 		_ = pc.conn.SetReadDeadline(time.Now().Add(readTimeout))
 
 		var msg PicoMessage
-		if err := json.Unmarshal(raw, &msg); err != nil {
+		if err := decodePicoMessage(raw, &msg); err != nil {
 			continue
 		}
 

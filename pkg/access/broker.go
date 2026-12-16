@@ -7,11 +7,14 @@ package access
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/rlds/chagent/pkg/logger"
 )
 
 // FrameRouter 把访问控制帧路由到具体通道（pico/pico_client）。
@@ -373,6 +376,9 @@ func (b *Broker) handleDecisionFrame(frame Frame) {
 		return
 	}
 	lease := *payload.Lease
+	if raw, err := json.Marshal(lease); err == nil {
+		logger.InfoCF("access", "收到待安装租约", map[string]any{"lease": string(raw)})
+	}
 	if lease.RequestID != "" && lease.RequestID != requestID {
 		b.deliverLeaseInvalid(pending, requestID, "租约 request_id 与请求不一致")
 		return

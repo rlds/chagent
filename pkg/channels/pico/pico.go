@@ -1,6 +1,7 @@
 package pico
 
 import (
+	"bytes"
 	"context"
 	"encoding/base64"
 	"encoding/json"
@@ -1531,7 +1532,7 @@ func (c *PicoChannel) readLoop(pc *picoConn) {
 		_ = pc.conn.SetReadDeadline(time.Now().Add(readTimeout))
 
 		var msg PicoMessage
-		if err := json.Unmarshal(rawMsg, &msg); err != nil {
+		if err := decodePicoMessage(rawMsg, &msg); err != nil {
 			errMsg := newError("invalid_message", "failed to parse message")
 			_ = pc.enqueue(errMsg, nil)
 			continue
@@ -1984,4 +1985,12 @@ func (c *PicoChannel) editMessagePayload(
 	setContextUsagePayload(normalized, contextUsage)
 	outMsg := newMessage(TypeMessageUpdate, normalized)
 	return c.broadcastToSession(chatID, outMsg)
+}
+
+// decodePicoMessage 使用 UseNumber 解码 pico 帧，避免 int64（如租约 revision）
+// 被 float64 截断导致 HMAC 签名载荷变化。
+func decodePicoMessage(raw []byte, v any) error {
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec.UseNumber()
+	return dec.Decode(v)
 }
