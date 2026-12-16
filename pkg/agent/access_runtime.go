@@ -7,6 +7,8 @@ package agent
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"strings"
 
 	"github.com/rlds/chagent/pkg/access"
@@ -184,6 +186,8 @@ func (al *AgentLoop) initAccessRuntime(cfg *config.Config) {
 	if warnings := engine.PolicySnapshot().Warnings(); len(warnings) > 0 {
 		fields["warnings"] = warnings
 	}
+	fields["revision"] = engine.PolicySnapshot().Revision()
+	fields["lease_key_fp"] = leaseKeyFingerprint(engine.PolicySnapshot().LeaseKey())
 	if engine.Mode() == access.ModeShadow {
 		fields["note"] = "shadow 模式：只审计不拦截，存量行为不变"
 	}
@@ -221,6 +225,14 @@ func (al *AgentLoop) reloadAccessRuntime(cfg *config.Config) {
 	if err := engine.UpdateConfig(cfg); err != nil {
 		logger.ErrorCF("agent", "访问控制策略重载失败，保留旧策略",
 			map[string]any{"error": err.Error()})
+	} else {
+		snapshot := engine.PolicySnapshot()
+		logger.InfoCF("agent", "访问控制策略已重载", map[string]any{
+			"mode":         string(engine.Mode()),
+			"grants":       snapshot.GrantCount(),
+			"revision":     snapshot.Revision(),
+			"lease_key_fp": leaseKeyFingerprint(snapshot.LeaseKey()),
+		})
 	}
 	// registry 已替换：把引擎重新绑定到新 AgentInstance，供工具层读取。
 	al.bindAccessEngineToAgents(engine)
@@ -381,4 +393,13 @@ func (al *AgentLoop) checkToolAccess(
 		ToolCallID: toolCallID,
 	}
 	return checker.CheckToolAccess(ctx, call)
+}
+
+// leaseKeyFingerprint 返回租约密钥指纹（只用于诊断，不泄露密钥）。
+func leaseKeyFingerprint(key []byte) string {
+	if len(key) == 0 {
+		return ""
+	}
+	sum := sha256.Sum256(key)
+	return hex.EncodeToString(sum[:8])
 }
