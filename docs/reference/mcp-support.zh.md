@@ -3,7 +3,7 @@
 > 适用范围：Chagent（chess 基础 agent）的 MCP 客户端能力、协议版本、传输、Skills Beta 扩展与配置字段。
 > 关键代码路径：`pkg/mcp/manager.go`、`pkg/mcp/extensions/skills/`、`pkg/tools/integration/mcp_tool.go`、`pkg/config/config.go`（`MCPConfig`）、`pkg/config/access_security.go`（`SecurityConfig`）、`pkg/access/`（WS5 执行点）。
 > SDK：官方 `github.com/modelcontextprotocol/go-sdk v1.9.1`（**无 fork、无本地 replace**；T31-020 已移除 `third_party/mcp-go-sdk`）。
-> 核对日期：2026-12-16（chagent HEAD `ff741cc`；WS5 执行点 `pkg/access`、fs/shell 接入为**工作树未提交**状态）。
+> 核对日期：2026-12-16（chagent HEAD `f3f77c3`：`ff741cc` MCP/Dual-era/Skills/宽松化 → `b1fab95` WS5 `pkg/access`+VFS+结构化 exec → `cfb9db2` 独立 exec_program 注册 → `f3f77c3` 回退独立工具，统一 `exec` 单工具结构化模式）。
 > 配置权威（B11）：`config.json` 的唯一权威在 Server。Server 生成完整 artifact；Client 只下载→校验 hash→原子覆盖→`/reload`，**不在本地生成/合并/编辑配置**。本文中的配置片段只说明字段语义，实际字段由 Server 按 Agent 版本投影下发。
 
 ## 1. 协议版本与 Dual-era 协商
@@ -211,7 +211,7 @@
 
 ## 8. 安全访问（WS5）与 MCP 工具调用
 
-> 状态（2026-12-16）：`pkg/access` 引擎/租约/审批 Broker/审计/pico 帧**已实现但工作树未提交**（T31-081）；`pkg/tools/fs` 的 VFS/grant roots 与 `pkg/tools/shell.go` 的 `exec`/`exec_program` 拆分**正在接线（T31-082/083，未提交）**。默认 `shadow` 下不改变既有行为。
+> 状态（2026-12-16）：`pkg/access` 引擎/租约/审批 Broker/审计/pico 帧（T31-081）、`pkg/tools/fs` 的 VFS/grant roots（T31-082）、`pkg/tools/shell.go` 的 `exec` 工作区化 + `program`/`args` 结构化模式（T31-083）均**已实现并提交**（chagent `b1fab95`/`f3f77c3`）。**未新增独立 `exec_program` 工具**（用户要求“能不加工具就不加”，`cfb9db2` 的注册已由 `f3f77c3` 回退），默认工具契约保持 23/投影 22。默认 `shadow` 下不改变既有行为；`enforce` 与旧配置迁移回归仍待 T31-085。
 > 契约：`agent/docs/contracts/access-control-ws5.md`；审批 UI：Web `/access`；Client 转发：`client/internal/connection/access_forwarder.go`。
 
 | 环节 | 行为 |
@@ -221,7 +221,7 @@
 | 租约 | canonical JSON + HMAC-SHA256 + base64；绑定 agent/session/turn/resource/ops/参数摘要；TTL/once/max_uses/revision；Server 与 chagent 使用同一规范与每 Agent 派生密钥。 |
 | 审批链路 | chagent `access.request` → Client（pico→HTTP/WS 转发）→ Server 审批中心（Web `/access`）→ `access.decision`/`access.revoke` → chagent Broker → 放行/失败关闭；超时/断连/撤销一律失败关闭。 |
 | 审计 | 本地 `<ws>/state/access/audit-YYYYMM.jsonl`（0600、按月轮转）；Server 账本由审批/决策/撤销链路写入；跨进程审计上传接口待后续接线。 |
-| 文件/执行 | 工作区 + grant roots 使用 `os.Root`（T31-082 进行中）；`exec` 仅工作区，`exec_program` 使用结构化 argv/程序白名单/无 shell（T31-083 进行中）；越界需 grant/租约/审批。 |
+| 文件/执行 | 工作区 + grant roots 使用 `os.Root`（T31-082 已提交）；`exec` 在 enforce 下仅工作区，并支持 `program`/`args` 结构化模式（argv、无 shell、程序白名单、默认 deny/ask，命中 grant/租约/审批后允许，T31-083 已提交）；**不新增独立工具**；越界需 grant/租约/审批。 |
 | 配置来源 | `security.*` 由 Server artifact 投影（版本感知）；Client 只下载覆盖（B11）。 |
 
 ## 9. 已知限制汇总（按优先级）
@@ -236,7 +236,7 @@
 5. **Modern 无 keepalive**：协议移除 ping，长连接失活依赖传输错误/请求超时；前端 UI 不应假设有 30s ping。
 6. **SSE 只支持 Legacy**：`type=sse` 的 auto 模式固定按 `legacy` 处理；Modern 必须 `type=http` + Stateless 服务端（或 stdio）。
 7. **Skills Beta 限制**：仅 Modern + 服务端声明扩展时可用；Server `directoryRead=false`；附件暂无模型可见读取工具；`require_approval=true` 在 WS5 审批接线前等价禁止加载；审批/审计跨仓对账（T31-033）未完成。
-8. **WS5 执行点未完成**：`pkg/access` 已实现但未提交；VFS/grant roots 与 `exec_program` 接线进行中（T31-082/083）；`enforce` 与旧配置迁移验收未执行（T31-085），生产保持 `shadow`。
+8. **WS5 enforce 未验收**：`pkg/access`、VFS/grant roots、`exec` 工作区化/结构化模式已实现并提交（T31-081/082/083）；未新增独立 `exec_program` 工具（`f3f77c3` 回退，保持默认工具数量不变）；但 `enforce` 与旧 allow/exec 配置迁移、存量回归未执行（T31-085），生产保持 `shadow`；无法字面量化的旧正则白名单在 `enforce` 下显式拒绝（失败关闭）而非静默放行。
 9. **stdio 子进程生命周期**（已修复，保留说明）：实现曾用请求 ctx 作为 `exec.CommandContext`
    的 context，导致 `/reload` 或回合结束后 stdio MCP server 被误杀。现改为 session 绑定：
    `context.WithoutCancel` + transport.Close 显式 cancel/回收；回归测试 `pkg/mcp/stdio_lifecycle_test.go`。
@@ -260,7 +260,7 @@
 (cd chagent && go test -count=1 ./pkg/mcp/extensions/skills ./pkg/skills ./pkg/config)
 (cd chagent && go test -run TestManagerEndToEnd -v ./pkg/mcp/extensions/skills)
 
-# WS5 访问控制（工作树；默认 shadow 零行为变化）
+# WS5 访问控制（默认 shadow 零行为变化；enforce 需 T31-085 后再开）
 (cd chagent && go test -count=1 ./pkg/access ./pkg/config ./pkg/channels/pico ./pkg/agent)
 (cd chagent && go test -race -count=1 ./pkg/agent ./pkg/access)
 
