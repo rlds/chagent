@@ -33,16 +33,16 @@ func registeredToolNames(t *testing.T, al *AgentLoop) []string {
 }
 
 // TestDefaultToolContract 锁定默认工具集合（24 个合并后集合减去 ask：
-// ask_user_question 默认关闭，不注册；T31-083 新增 exec_program）。
+// ask_user_question 默认关闭，不注册）。
 func TestDefaultToolContract(t *testing.T) {
 	al := newContractAgent(t, nil)
 	names := registeredToolNames(t, al)
 
-	if len(names) != 24 {
-		t.Fatalf("default tool count = %d (%v), want 24", len(names), names)
+	if len(names) != 23 {
+		t.Fatalf("default tool count = %d (%v), want 23", len(names), names)
 	}
 	want := []string{
-		"append_file", "edit_file", "exec", "exec_program", "glob", "goal", "grep",
+		"append_file", "edit_file", "exec", "glob", "goal", "grep",
 		"interrupt_agent", "json_query", "list_agents", "load_image",
 		"memory_edit", "memory_search", "read_file", "send_file",
 		"session_search", "session_trace", "skill", "subagent",
@@ -55,31 +55,31 @@ func TestDefaultToolContract(t *testing.T) {
 }
 
 // TestChessProjectionToolContract 锁定 chess 投影下的运行期可见集合：
-// 默认 24 减去 web_fetch = 23（json_query/memory_* 恒注册）。
+// 默认 23 减去 web_fetch = 22（json_query/memory_* 恒注册）。
 func TestChessProjectionToolContract(t *testing.T) {
 	al := newContractAgent(t, func(cfg *config.Config) {
 		cfg.Tools.WebFetch.Enabled = false
 	})
 	names := registeredToolNames(t, al)
-	if len(names) != 23 {
-		t.Fatalf("chess projection tool count = %d (%v), want 23", len(names), names)
+	if len(names) != 22 {
+		t.Fatalf("chess projection tool count = %d (%v), want 22", len(names), names)
 	}
 }
 
-// TestToolDefinitionTokenBudget 锁定工具定义的 token 预算（T31-083 exec_program 后实测校准）。
+// TestToolDefinitionTokenBudget 锁定工具定义的 token 预算（实测校准：合并 + add_fact 后 7176）。
 func TestToolDefinitionTokenBudget(t *testing.T) {
 	al := newContractAgent(t, nil)
 	defs := al.registry.GetDefaultAgent().Tools.ToProviderDefs()
 	tokens := tokenizer.EstimateToolDefsTokens(defs)
-	if tokens > 7850 {
-		t.Fatalf("tool definition tokens = %d, want <= 7850", tokens)
+	if tokens > 7250 {
+		t.Fatalf("tool definition tokens = %d, want <= 7250", tokens)
 	}
 	t.Logf("tool definitions: %d tools, %d tokens", len(defs), tokens)
 
 	// 固定开销（静态系统提示词 + 工具定义）实测校准上限。
 	systemTokens := al.registry.GetDefaultAgent().ContextBuilder.EstimateSystemTokens("", nil)
-	if fixed := systemTokens + tokens; fixed > 11950 {
-		t.Fatalf("fixed request overhead = %d tokens (system %d + tools %d), want <= 11950", fixed, systemTokens, tokens)
+	if fixed := systemTokens + tokens; fixed > 11400 {
+		t.Fatalf("fixed request overhead = %d tokens (system %d + tools %d), want <= 11400", fixed, systemTokens, tokens)
 	}
 }
 
@@ -125,11 +125,11 @@ func TestAskUserQuestionOptInContract(t *testing.T) {
 	if !found {
 		t.Fatal("ask_user_question must be registered when enabled")
 	}
-	if len(names) != 25 {
-		t.Fatalf("enabled tool count = %d (%v), want 25", len(names), names)
+	if len(names) != 24 {
+		t.Fatalf("enabled tool count = %d (%v), want 24", len(names), names)
 	}
 	tokens := tokenizer.EstimateToolDefsTokens(on.registry.GetDefaultAgent().Tools.ToProviderDefs())
-	if tokens > 8250 {
-		t.Fatalf("enabled tool definition tokens = %d, want <= 8250", tokens)
+	if tokens > 7750 {
+		t.Fatalf("enabled tool definition tokens = %d, want <= 7750", tokens)
 	}
 }

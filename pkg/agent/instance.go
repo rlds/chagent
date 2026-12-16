@@ -123,7 +123,6 @@ func NewAgentInstance(
 		agentToolAllowlist,
 		cfg.Tools.IsToolEnabled(integrationtools.AskUserQuestionToolName),
 	)
-	agentToolAllowlist = withExecProgramCompanion(agentToolAllowlist)
 	agentMCPServerAllowlist := resolveAgentMCPServerAllowlist(definition)
 
 	toolsRegistry := tools.NewToolRegistry()
@@ -162,15 +161,6 @@ func NewAgentInstance(
 				map[string]any{"error": err.Error()})
 		} else {
 			toolsRegistry.Register(execTool)
-		}
-		// T31-083：结构化外部程序执行工具；与 exec 共用同一执行/审计实现，
-		// 无 shell、argv 白名单、受 WS5 Gate 约束。开关沿用 tools.exec。
-		execProgramTool, progErr := tools.NewExecProgramTool(workspace, restrict, cfg, allowReadPaths)
-		if progErr != nil {
-			logger.ErrorCF("agent", "Failed to initialize exec_program tool; continuing without exec_program",
-				map[string]any{"error": progErr.Error()})
-		} else {
-			toolsRegistry.Register(execProgramTool)
 		}
 	}
 
