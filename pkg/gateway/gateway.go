@@ -187,6 +187,11 @@ func runGateway(
 
 	msgBus := bus.NewMessageBus()
 	agentLoop := agent.NewAgentLoop(cfg, msgBus, provider)
+	// T31-082/083：这些工具已在工具层完成 WS5 Gate，Agent 层不得重复判定/重复申请。
+	agentLoop.MarkToolAccessGatedAtToolLayer(
+		"read_file", "write_file", "edit_file", "append_file", "patch",
+		"send_file", "load_image", "glob", "grep", "exec",
+	)
 	msgBus.SetEventPublisher(agentLoop.RuntimeEventBus())
 	publishGatewayEvent(agentLoop, runtimeevents.KindGatewayStart, startedAt, nil)
 

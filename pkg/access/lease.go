@@ -440,7 +440,11 @@ func leaseMatchesRequest(lease *Lease, req Request) bool {
 		return false
 	}
 	if lease.AgentID != "" && req.AgentID != "" && lease.AgentID != req.AgentID {
-		return false
+		// 多 Server 部署下运行名带 server-key 前缀（如 online_<nickname>），
+		// Server 租约使用纯昵称；仅接受“下划线后缀”等价，避免任意放宽。
+		if !strings.HasSuffix(req.AgentID, "_"+lease.AgentID) {
+			return false
+		}
 	}
 	if lease.SessionKey != "" && req.SessionKey != "" && lease.SessionKey != req.SessionKey {
 		return false
