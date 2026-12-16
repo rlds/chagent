@@ -116,26 +116,49 @@ const (
 	plainBanner = "\r\n" + "CHAGENT" + "\r\n"
 )
 
+// isVersionInvocation 判断本次启动是否为机器可读的 version 子命令。
+// version --json 的 stdout 必须只有 JSON，不能被 banner/TZ 日志污染。
+func isVersionInvocation(args []string) bool {
+	for _, arg := range args {
+		if arg == "version" || arg == "v" {
+			return true
+		}
+		if !strings.HasPrefix(arg, "-") {
+			return false
+		}
+	}
+	return false
+}
+
 func main() {
 	// 在做其他任何事情之前，先初始化 Termux SSL 证书检测
 	initTermuxSSL()
 
-	if earlyColorDisabled() {
-		fmt.Print(plainBanner)
-	} else {
-		fmt.Printf("%s", banner)
+	machineOutput := isVersionInvocation(os.Args[1:])
+	if !machineOutput {
+		if earlyColorDisabled() {
+			fmt.Print(plainBanner)
+		} else {
+			fmt.Printf("%s", banner)
+		}
 	}
 
 	tzEnv := os.Getenv("TZ")
 	if tzEnv != "" {
-		fmt.Println("TZ environment:", tzEnv)
-		zoneinfoEnv := os.Getenv("ZONEINFO")
-		fmt.Println("ZONEINFO environment:", zoneinfoEnv)
+		if !machineOutput {
+			fmt.Println("TZ environment:", tzEnv)
+			zoneinfoEnv := os.Getenv("ZONEINFO")
+			fmt.Println("ZONEINFO environment:", zoneinfoEnv)
+		}
 		loc, err := time.LoadLocation(tzEnv)
 		if err != nil {
-			fmt.Println("加载时区失败：", err)
+			if !machineOutput {
+				fmt.Println("加载时区失败：", err)
+			}
 		} else {
-			fmt.Println("时区加载成功：", loc)
+			if !machineOutput {
+				fmt.Println("时区加载成功：", loc)
+			}
 			time.Local = loc //nolint:gosmopolitan // 我们有意根据 TZ 环境变量设置本地时区
 		}
 	}

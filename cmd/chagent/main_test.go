@@ -51,3 +51,21 @@ func TestNewChagentCommand(t *testing.T) {
 		assert.False(t, subcmd.Hidden)
 	}
 }
+
+func TestIsVersionInvocation(t *testing.T) {
+	cases := []struct {
+		args []string
+		want bool
+	}{
+		{[]string{"version"}, true},
+		{[]string{"version", "--json"}, true},
+		{[]string{"v"}, true},
+		{[]string{"--no-color", "version", "--json"}, true},
+		{[]string{"gateway", "--name", "x"}, false},
+		{[]string{"--no-color", "gateway"}, false},
+		{nil, false},
+	}
+	for _, tc := range cases {
+		assert.Equal(t, tc.want, isVersionInvocation(tc.args), "args=%v", tc.args)
+	}
+}
