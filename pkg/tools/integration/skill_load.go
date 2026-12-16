@@ -14,6 +14,12 @@ type SkillLoader interface {
 	LoadSkill(name string) (string, bool)
 }
 
+// ContextSkillLoader 是可选能力：远端技能审批需要工具调用上下文中的
+// channel/chatID/agentID/sessionKey（WS5 access.request 路由与租约绑定）。
+type ContextSkillLoader interface {
+	LoadSkillContext(ctx context.Context, name string) (string, bool)
+}
+
 // SkillLoadTool 按需加载技能的完整指令（渐进式披露）。技能目录本身作为
 // 上下文发布；本工具只返回所选中技能的主体内容。
 type SkillLoadTool struct {
@@ -44,7 +50,7 @@ func (t *SkillLoadTool) Parameters() map[string]any {
 	}
 }
 
-func (t *SkillLoadTool) Execute(_ context.Context, args map[string]any) *ToolResult {
+func (t *SkillLoadTool) Execute(ctx context.Context, args map[string]any) *ToolResult {
 	name, _ := args["name"].(string)
 	name = strings.TrimSpace(name)
 	if name == "" {
@@ -53,7 +59,15 @@ func (t *SkillLoadTool) Execute(_ context.Context, args map[string]any) *ToolRes
 	if t == nil || t.loader == nil {
 		return ErrorResult("错误：技能加载器不可用。")
 	}
-	body, ok := t.loader.LoadSkill(name)
+	var (
+		body string
+		ok   bool
+	)
+	if contextual, supported := t.loader.(ContextSkillLoader); supported {
+		body, ok = contextual.LoadSkillContext(ctx, name)
+	} else {
+		body, ok = t.loader.LoadSkill(name)
+	}
 	if !ok {
 		return ErrorResult(fmt.Sprintf("错误：未知技能 %q，或该技能已不可用。", name))
 	}

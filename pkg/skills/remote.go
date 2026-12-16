@@ -23,8 +23,10 @@ type RemoteSource interface {
 }
 
 // remoteSkillLoadTimeout 是加载远端技能正文的最长耗时兜底。
-// 远端实现自身还有更细的请求超时。
-const remoteSkillLoadTimeout = 30 * time.Second
+// 远端实现自身还有更细的网络请求超时（默认 15s/次）；审批等待由
+// security.approval.timeout_seconds 约束（默认 120s），因此这里只做
+// 进程级兜底，不能比审批超时更短，否则会把“等待人工审批”误判为超时。
+const remoteSkillLoadTimeout = 10 * time.Minute
 
 // SetRemoteSources 替换远端技能源。sources 为 nil 时清除（零行为变化）。
 // localFirst 为真（默认）时本地技能优先；否则远端技能排在前面。
@@ -186,10 +188,22 @@ func (sl *SkillsLoader) ListSkills() []SkillInfo {
 
 // LoadSkill 按名称加载技能正文。本地名（不含 ":"）优先走本地目录；
 // 未命中时再向远端来源加载（远端名形如 "<server>:<skill>"）。
+// 该入口不携带调用上下文，远端审批类操作会因缺少会话信息失败关闭；
+// 工具调用路径应使用 LoadSkillContext。
 func (sl *SkillsLoader) LoadSkill(name string) (string, bool) {
+	return sl.LoadSkillContext(context.Background(), name)
+}
+
+// LoadSkillContext 是 LoadSkill 的带上下文版本：工具执行路径通过它把
+// channel/chatID/agentID/sessionKey 等轮次信息传给远端来源，供 WS5 审批
+// （access.request 路由与租约绑定）使用。ctx 为 nil 时等价 Background。
+func (sl *SkillsLoader) LoadSkillContext(ctx context.Context, name string) (string, bool) {
 	name = strings.TrimSpace(name)
 	if name == "" {
 		return "", false
+	}
+	if ctx == nil {
+		ctx = context.Background()
 	}
 
 	sources, remoteFirst := sl.remoteSnapshot()
@@ -203,12 +217,17 @@ func (sl *SkillsLoader) LoadSkill(name string) (string, bool) {
 		if len(sources) == 0 {
 			return "", false
 		}
-		base := context.Background()
+		base := ctx
 		if caller := sl.remoteCallerLabel(); caller != "" {
 			base = WithRemoteCaller(base, caller)
 		}
-		ctx, cancel := context.WithTimeout(base, remoteSkillLoadTimeout)
-		defer cancel()
+		var cancel context.CancelFunc
+		if _, hasDeadline := base.Deadline(); hasDeadline {
+			ctx = base
+		} else {
+			ctx, cancel = context.WithTimeout(base, remoteSkillLoadTimeout)
+			defer cancel()
+		}
 		for _, source := range sources {
 			if body, ok := source.LoadSkill(ctx, name); ok {
 				return body, true

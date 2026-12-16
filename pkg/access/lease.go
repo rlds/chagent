@@ -322,6 +322,44 @@ func (s *LeaseStore) CheckAndUse(req Request) (*Lease, error) {
 	return &result, nil
 }
 
+// VerifyForRequest 重新校验一条已完成审批的租约（签名/策略版本/有效期/
+// agent/session/资源/操作/参数摘要绑定），但不消耗使用次数。
+//
+// 用途：Broker 在交付 approve 决策时已完成 Install+CheckAndUse；调用方
+// （如 T31-033 技能审批）在内容进入上下文前再独立复核一次，防止实现差异
+// 或状态变化导致的“审批通过但租约已不适用”。
+func (s *LeaseStore) VerifyForRequest(lease *Lease, req Request) error {
+	if s == nil || lease == nil {
+		return fmt.Errorf("%w：租约存储或租约为空", ErrLeaseInvalid)
+	}
+	s.mu.Lock()
+	key := append([]byte(nil), s.key...)
+	revision := s.revision
+	maxTTL := s.maxTTL
+	now := s.now()
+	s.mu.Unlock()
+
+	if len(key) == 0 {
+		return fmt.Errorf("%w：未配置 security.approval.lease_key", ErrLeaseInvalid)
+	}
+	if err := VerifyLease(lease, key); err != nil {
+		return err
+	}
+	if lease.ExpiresAt.IsZero() || !now.Before(lease.ExpiresAt) {
+		return fmt.Errorf("%w：租约已过期", ErrLeaseInvalid)
+	}
+	if revision != 0 && lease.Revision != 0 && lease.Revision != revision {
+		return fmt.Errorf("%w：租约策略版本与当前版本不一致", ErrLeaseInvalid)
+	}
+	if maxTTL > 0 && lease.ExpiresAt.Sub(now) > maxTTL {
+		return fmt.Errorf("%w：租约时长超过上限 %s", ErrLeaseInvalid, maxTTL)
+	}
+	if !leaseMatchesRequest(lease, req) {
+		return fmt.Errorf("%w：租约与请求资源/操作/参数摘要不匹配", ErrLeaseInvalid)
+	}
+	return nil
+}
+
 // Get 返回指定租约的副本（不存在时返回 nil），用于判定后回溯资源/审计。
 func (s *LeaseStore) Get(id string) *Lease {
 	if s == nil {

@@ -68,6 +68,11 @@ func NewClients(manager *chmcp.Manager, cfg config.MCPClientSkillsConfig) map[st
 		RequireApproval: cfg.RequireApproval,
 		Caller:          "chagent",
 	}
+	if cfg.RequireApproval {
+		// T31-033：require_approval=true 时注入 WS5 审批器，技能加载前经
+		// access.Broker 审批并校验租约；引擎未初始化/审批不可用即失败关闭。
+		opts.Approver = NewAccessApprover()
+	}
 
 	var (
 		mu      sync.Mutex

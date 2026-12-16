@@ -1141,8 +1141,9 @@ type MCPClientSkillsConfig struct {
 	// 请求的超时（秒）；默认 15 秒，非法值回退默认。
 	RequestTimeoutSeconds int `json:"request_timeout_seconds,omitempty"`
 	// RequireApproval 为 true 时，技能正文进入上下文前必须由审批钩子明确放行；
-	// WS5 审批未接入时等价于禁止加载远端技能（失败关闭）。默认 false：
-	// T31-032 阶段先审计后放行，审批接口预留，WS5 接入后由上层注入审批实现。
+	// T31-033 起由 pkg/access 的 WS5 审批（access.Broker/租约）承担，审批内容
+	// 绑定技能 URI+SKILL.md digest+完整文件清单；访问控制未初始化、审批拒绝/
+	// 超时/断连、租约无效一律失败关闭。默认 false：仅审计后放行（零行为变化）。
 	RequireApproval bool `json:"require_approval,omitempty"`
 }
 

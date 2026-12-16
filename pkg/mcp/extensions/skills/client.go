@@ -153,8 +153,11 @@ func (c *Client) LoadSkill(ctx context.Context, name string) (string, bool) {
 	if c == nil {
 		return "", false
 	}
-	ctx, cancel := context.WithTimeout(ctx, c.opts.requestTimeout())
-	defer cancel()
+	// 注意：不要在此处对整体加载套 requestTimeout——审批需要等待人工决策，
+	// 网络请求由 Get/ReadResource 内部按 requestTimeout 单独限时。
+	if ctx == nil {
+		ctx = context.Background()
+	}
 
 	item, ok := c.lookup(name)
 	if !ok {
@@ -176,8 +179,9 @@ func (c *Client) LoadSkillByURI(ctx context.Context, uri string) (string, bool) 
 	if c == nil || strings.TrimSpace(uri) == "" {
 		return "", false
 	}
-	ctx, cancel := context.WithTimeout(ctx, c.opts.requestTimeout())
-	defer cancel()
+	if ctx == nil {
+		ctx = context.Background()
+	}
 
 	entry, err := c.Get(ctx, uri)
 	if err != nil || entry == nil {
@@ -230,11 +234,14 @@ func (c *Client) loadEntry(ctx context.Context, item catalogEntry) (string, bool
 		})
 		return "", false
 	}
-	if err := c.approve(ctx, caller, entry, item.displayName); err != nil {
+	approval, approvalErr := c.approve(ctx, caller, entry, item.displayName)
+	if approvalErr != nil {
 		c.audit.Record(AuditEvent{
 			Event: AuditEventDenied, Server: c.serverName, Caller: caller,
 			URI: entry.URI, Skill: item.displayName, Outcome: AuditOutcomeDenied,
-			Error: err.Error(), DurationMS: sinceMS(start, c.opts.now()),
+			ApprovalID: approval.ApprovalID, LeaseID: approval.LeaseID,
+			AccessDecision: string(accessDecisionDeny),
+			Error:          approvalErr.Error(), DurationMS: sinceMS(start, c.opts.now()),
 		})
 		return "", false
 	}
@@ -276,7 +283,9 @@ func (c *Client) loadEntry(ctx context.Context, item catalogEntry) (string, bool
 	c.audit.Record(AuditEvent{
 		Event: AuditEventLoad, Server: c.serverName, Caller: caller,
 		URI: entry.URI, Skill: item.displayName, Digest: digest,
-		Outcome: AuditOutcomeOK, DurationMS: sinceMS(start, c.opts.now()),
+		ApprovalID: approval.ApprovalID, LeaseID: approval.LeaseID,
+		AccessDecision: string(accessDecisionAllow),
+		Outcome:        AuditOutcomeOK, DurationMS: sinceMS(start, c.opts.now()),
 	})
 	return originTag(c.serverName, entry.URI, item.displayName) + string(body), true
 }
@@ -633,30 +642,39 @@ func (c *Client) ensureCustomMethods(client *sdkmcp.Client) error {
 	return nil
 }
 
-func (c *Client) approve(ctx context.Context, caller string, entry SkillEntry, displayName string) error {
+// approve 在技能正文进入上下文前执行 WS5 审批（require_approval=true 时）。
+// 返回 ApprovalOutcome 供审计对齐审批/租约 ID；任何错误都必须按拒绝处理。
+func (c *Client) approve(
+	ctx context.Context,
+	caller string,
+	entry SkillEntry,
+	displayName string,
+) (ApprovalOutcome, error) {
 	approver := c.opts.Approver
 	if approver == nil {
 		if c.opts.RequireApproval {
-			return errors.New("未配置审批钩子且 require_approval=true，按失败关闭处理")
+			return ApprovalOutcome{}, errors.New("未配置审批钩子且 require_approval=true，按失败关闭处理")
 		}
-		// T31-032 阶段：WS5 审批未接入，仅审计后放行。
-		return nil
+		// require_approval=false（默认）：不引入审批依赖，保持 T31-032 的
+		// “仅审计”行为，零行为变化。
+		return ApprovalOutcome{Allowed: true}, nil
 	}
-	approved, err := approver.Approve(ctx, ApprovalRequest{
+	outcome, err := approver.Approve(ctx, ApprovalRequest{
 		Server:      c.serverName,
 		Caller:      caller,
 		URI:         entry.URI,
 		Name:        displayName,
 		Description: entry.Frontmatter.Description,
+		Digest:      resourceDigest(&entry, entry.URI),
 		Resources:   entry.Resources.Entries,
 	})
 	if err != nil {
-		return fmt.Errorf("审批不可用: %w", err)
+		return outcome, fmt.Errorf("审批不可用: %w", err)
 	}
-	if !approved {
-		return errors.New("审批被拒绝")
+	if !outcome.Allowed {
+		return outcome, errors.New("审批被拒绝")
 	}
-	return nil
+	return outcome, nil
 }
 
 func (c *Client) readVerifiedFile(

@@ -5,6 +5,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/rlds/chagent/pkg/access"
 	"github.com/rlds/chagent/pkg/config"
 	chmcp "github.com/rlds/chagent/pkg/mcp"
 	localskills "github.com/rlds/chagent/pkg/skills"
@@ -133,5 +134,47 @@ func TestManagerEndToEndExtensionNotDeclared(t *testing.T) {
 	}
 	if clients := NewClients(manager, config.MCPClientSkillsConfig{Enabled: true}); len(clients) != 0 {
 		t.Fatalf("未声明扩展时不应创建客户端: %#v", clients)
+	}
+}
+
+// TestManagerEndToEndRequireApprovalFailsClosedWithoutEngine 验证
+// require_approval=true 但 WS5 引擎未装配时失败关闭（技能正文不进入上下文）。
+func TestManagerEndToEndRequireApprovalFailsClosedWithoutEngine(t *testing.T) {
+	access.SetProcessEngine(nil)
+	t.Cleanup(func() { access.SetProcessEngine(nil) })
+
+	entry, files := newTestSkill("needs-approval", "需要审批", nil, "# needs-approval\n", nil)
+	srv := &testSkillsServer{
+		entries:          []SkillEntry{entry},
+		files:            files,
+		declared:         true,
+		declareResources: true,
+	}
+	httpServer := srv.startHTTP(t)
+
+	manager := chmcp.NewManager()
+	t.Cleanup(func() { _ = manager.Close() })
+	mcpConfig := config.MCPConfig{
+		Servers: map[string]config.MCPServerConfig{
+			"chess-team": {Enabled: true, Type: "http", URL: httpServer.URL},
+		},
+	}
+	if err := manager.LoadFromMCPConfig(context.Background(), mcpConfig, ""); err != nil {
+		t.Fatalf("Manager 连接失败: %v", err)
+	}
+
+	clients := NewClients(manager, config.MCPClientSkillsConfig{
+		Enabled:         true,
+		RequireApproval: true,
+	})
+	client, ok := clients["chess-team"]
+	if !ok {
+		t.Fatal("声明扩展的 server 应创建技能客户端")
+	}
+	loader := localskills.NewSkillsLoader(t.TempDir(), "", "")
+	loader.SetRemoteSources([]localskills.RemoteSource{client}, true)
+	_ = loader.ListSkills() // 列表不触发审批，不应 panic
+	if _, ok := loader.LoadSkill("chess-team:needs-approval"); ok {
+		t.Fatal("WS5 引擎未装配时 require_approval 必须失败关闭")
 	}
 }

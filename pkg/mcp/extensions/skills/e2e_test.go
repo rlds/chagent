@@ -711,8 +711,83 @@ func TestClientListFailureFallsBackToLocal(t *testing.T) {
 // denyApprover 始终拒绝。
 type denyApprover struct{}
 
-func (denyApprover) Approve(context.Context, ApprovalRequest) (bool, error) {
-	return false, nil
+func (denyApprover) Approve(context.Context, ApprovalRequest) (ApprovalOutcome, error) {
+	return ApprovalOutcome{Allowed: false, Reason: "测试拒绝"}, nil
+}
+
+// recordingApprover 记录审批请求并返回固定审批/租约 ID（用于审计对齐测试）。
+type recordingApprover struct {
+	mu      sync.Mutex
+	request ApprovalRequest
+}
+
+func (a *recordingApprover) Approve(_ context.Context, req ApprovalRequest) (ApprovalOutcome, error) {
+	a.mu.Lock()
+	a.request = req
+	a.mu.Unlock()
+	return ApprovalOutcome{
+		Allowed:    true,
+		ApprovalID: "approval-1",
+		LeaseID:    "lease-1",
+		Reason:     "测试放行",
+	}, nil
+}
+
+// TestClientApprovalAllowedAudit 覆盖 require_approval=true 的放行路径：
+// 审批请求绑定 URI/digest/完整清单，加载审计带 approval_id/lease_id。
+func TestClientApprovalAllowedAudit(t *testing.T) {
+	entry, files := newTestSkill(
+		"approved-skill",
+		"审批放行技能",
+		nil,
+		"# Approved\n\nbody\n",
+		map[string]string{"references/note.md": "# note\n"},
+	)
+	srv := &testSkillsServer{
+		entries:          []SkillEntry{entry},
+		files:            files,
+		declared:         true,
+		declareResources: true,
+	}
+	audit := &recordingAudit{}
+	approver := &recordingApprover{}
+	client := newTestClient(t, srv, Options{
+		Audit:           audit,
+		RequireApproval: true,
+		Approver:        approver,
+		Caller:          "agent-workspace",
+	})
+	if err := client.Refresh(context.Background()); err != nil {
+		t.Fatalf("Refresh 失败: %v", err)
+	}
+	if _, ok := client.LoadSkill(context.Background(), "chess-team:approved-skill"); !ok {
+		t.Fatal("审批放行后应加载成功")
+	}
+
+	approver.mu.Lock()
+	request := approver.request
+	approver.mu.Unlock()
+	if request.URI != "skill://approved-skill/SKILL.md" {
+		t.Fatalf("审批请求 URI 错误: %q", request.URI)
+	}
+	if request.Digest == "" || request.Digest != entry.Resources.Entries[0].Digest {
+		t.Fatalf("审批请求未绑定 SKILL.md digest: %q", request.Digest)
+	}
+	if len(request.Resources) != 2 {
+		t.Fatalf("审批请求应绑定完整文件清单，实际 %d 项", len(request.Resources))
+	}
+	if request.Name != "chess-team:approved-skill" {
+		t.Fatalf("审批请求技能名错误: %q", request.Name)
+	}
+
+	loadEvent, ok := audit.find(AuditEventLoad, AuditOutcomeOK)
+	if !ok {
+		t.Fatal("缺少加载成功审计")
+	}
+	if loadEvent.ApprovalID != "approval-1" || loadEvent.LeaseID != "lease-1" ||
+		loadEvent.AccessDecision != accessDecisionAllow {
+		t.Fatalf("加载审计未与 WS5 审批/租约对齐: %#v", loadEvent)
+	}
 }
 
 // writeLocalSkill 在工作区写一个最小的本地技能（用于验证与本地 Skills 合并）。
