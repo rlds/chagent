@@ -167,7 +167,11 @@ CHAGENT_WORKSPACE=/path/workspace \
 - 配置了 `tools.mcp.servers` 即自动启用 MCP，无需 `tools.mcp.enabled`；
 - MCP 协议协商默认 `auto`（Modern 2026-07-28 优先、失败自动回退 Legacy）；可显式设
   `tools.mcp.protocol` 为 `modern`（仅 Modern，不回退）或 `legacy`（直接 Legacy）；
-- `tools.mcp.skills.enabled` 是 MCP Skills（Beta）扩展占位开关，默认关闭（T31-032）；
+- `tools.mcp.skills` 是 MCP Skills（Beta）扩展（已实现、默认关闭）：`enabled`、`cache_ttl_seconds`、
+  `local_first`、`request_timeout_seconds`、`require_approval`；关闭时不发起 `skills/*` 请求；
+- WS5 安全访问（`security.*`，默认 `shadow` 只审计）由 Server 版本感知投影下发，旧 `allow_read_paths`/
+  `allow_write_paths`/`restrict_to_workspace`/`exec` 配置仍可加载并迁移；详见
+  [MCP 支持矩阵](../reference/mcp-support.zh.md) §6.2/§8；
 - 默认工具清单与依赖见 [工具参考](../reference/tools.zh.md)。
 
 ### 并发、心跳与关闭

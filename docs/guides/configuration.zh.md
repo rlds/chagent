@@ -134,10 +134,15 @@ MCP 协议协商为可选配置（缺省值不会写回磁盘）：
 | 配置 | 默认 | 说明 |
 |---|---|---|
 | `tools.mcp.protocol` | `auto`（缺省） | `auto`=Modern（2026-07-28）优先、对端不支持时自动回退 Legacy；`modern`=仅 Modern、不回退；`legacy`=直接 Legacy initialize。注意：`type=sse` 固定 Legacy（`auto` 会降级为 legacy，`modern` 为非法组合） |
-| `tools.mcp.skills.enabled` | false | MCP Skills（Beta）扩展占位开关，T31-032 消费；关闭时零行为变化 |
+| `tools.mcp.skills` | 关闭 | MCP Skills（Beta）扩展（已实现，默认关闭）：`enabled`、`cache_ttl_seconds`、`local_first`、`request_timeout_seconds`、`require_approval`；关闭时不发起任何 `skills/*` 请求、零行为变化 |
 
 MCP 协议版本、传输与最新协议特性（`structuredContent` 透传、roots、list_changed、
 elicitation、tasks）的支持矩阵详见 [MCP 支持矩阵](../reference/mcp-support.zh.md)。
+
+WS5 安全访问（`security.*`：`access_control.mode`、`grants`、`fs.deny_paths`、`exec`、
+`approval`、`audit`、`revision`）由 Server 按 Agent 版本投影下发，**默认 `shadow` 只审计不拦截**；
+Client 只下载覆盖、不在本地生成/编辑。字段语义与已知限制见
+[MCP 支持矩阵](../reference/mcp-support.zh.md) §6.2/§8，契约见 `agent/docs/contracts/access-control-ws5.md`。
 Hook 不配置时不生效，默认超时值内置；
 需要扩展时写 `hooks.builtins` / `hooks.processes`。详见 [工具参考](../reference/tools.zh.md)。
 

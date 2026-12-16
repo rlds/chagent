@@ -237,3 +237,25 @@ func frontmatterParseFailed(definition AgentContextDefinition) bool {
 	}
 	return strings.TrimSpace(definition.Agent.FrontmatterErr) != ""
 }
+
+// withExecProgramCompanion 在显式工具 allowlist 含 exec 时补充 exec_program。
+// 存量 AGENT.md 只列 exec；exec_program 是 T31-083 的结构化外部程序执行工具，
+// 与 exec 同受 WS5 Gate 约束，不应要求用户改 AGENT.md 才能使用。
+func withExecProgramCompanion(names []string) []string {
+	if len(names) == 0 {
+		return names
+	}
+	for _, name := range names {
+		if strings.EqualFold(strings.TrimSpace(name), "exec_program") {
+			return names
+		}
+	}
+	for _, name := range names {
+		if strings.EqualFold(strings.TrimSpace(name), "exec") {
+			out := append(append([]string(nil), names...), "exec_program")
+			sort.Strings(out)
+			return out
+		}
+	}
+	return names
+}
