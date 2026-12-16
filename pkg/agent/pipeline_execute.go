@@ -603,7 +603,7 @@ toolLoop:
 		)
 		execCtx = tools.WithToolSessionContext(
 			execCtx,
-			ts.agent.ID,
+			executionReportAgentNickname(ts.agent),
 			ts.sessionKey,
 			ts.opts.Dispatch.SessionScope,
 		)
@@ -1469,7 +1469,7 @@ func (p *Pipeline) executeToolCallForBatch(
 	)
 	execCtx = tools.WithToolSessionContext(
 		execCtx,
-		ts.agent.ID,
+		executionReportAgentNickname(ts.agent),
 		ts.sessionKey,
 		ts.opts.Dispatch.SessionScope,
 	)

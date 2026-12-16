@@ -372,7 +372,7 @@ func (al *AgentLoop) checkToolAccess(
 	call := access.ToolCall{
 		Tool:       toolName,
 		Args:       toolArgs,
-		AgentID:    ts.agent.ID,
+		AgentID:    executionReportAgentNickname(ts.agent),
 		Workspace:  ts.agent.Workspace,
 		SessionKey: ts.sessionKey,
 		TurnID:     ts.turnID,

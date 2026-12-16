@@ -60,6 +60,11 @@ func (c *PicoChannel) SendAccessFrame(ctx context.Context, chatID string, frame 
 		Payload:   frame.Payload,
 	}
 	targets := c.sessionConnectionsSnapshot(sessionID)
+	if len(targets) == 0 && sessionID != MonitorSessionID {
+		// 多路复用模式：Client 只保持 __pico_monitor__ 连接，由帧内 SessionID
+		// 路由到具体会话；审批帧必须经该可信连接转发，否则审批通道不可用。
+		targets = c.sessionConnectionsSnapshot(MonitorSessionID)
+	}
 	if len(targets) == 0 {
 		return channels.ErrSendFailed
 	}
