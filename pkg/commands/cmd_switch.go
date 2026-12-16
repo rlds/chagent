@@ -30,13 +30,6 @@ func switchCommand() Definition {
 					return req.Reply(fmt.Sprintf("模型已从 %s 切换为 %s", oldModel, value))
 				},
 			},
-			{
-				Name:        "channel",
-				Description: "已迁移到 /check channel",
-				Handler: func(_ context.Context, req Request, _ *Runtime) error {
-					return req.Reply("该命令已迁移，请使用：/check channel <name>")
-				},
-			},
 		},
 	}
 }

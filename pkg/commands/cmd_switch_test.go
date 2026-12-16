@@ -3,6 +3,7 @@ package commands
 import (
 	"context"
 	"fmt"
+	"strings"
 	"testing"
 )
 
@@ -119,26 +120,6 @@ func TestSwitchModel_NilDep(t *testing.T) {
 	}
 	if reply != "当前上下文不可用该命令。" {
 		t.Fatalf("reply=%q, want unavailable message", reply)
-	}
-}
-
-func TestSwitchChannel_Redirect(t *testing.T) {
-	ex := NewExecutor(NewRegistry(BuiltinDefinitions()), &Runtime{})
-
-	var reply string
-	res := ex.Execute(context.Background(), Request{
-		Text: "/switch channel to telegram",
-		Reply: func(text string) error {
-			reply = text
-			return nil
-		},
-	})
-	if res.Outcome != OutcomeHandled {
-		t.Fatalf("outcome=%v, want=%v", res.Outcome, OutcomeHandled)
-	}
-	want := "该命令已迁移，请使用：/check channel <name>"
-	if reply != want {
-		t.Fatalf("reply=%q, want=%q", reply, want)
 	}
 }
 
@@ -275,5 +256,24 @@ func TestSwitch_NoSubCommand(t *testing.T) {
 	// Should get usage message from executor's sub-command routing
 	if reply == "" {
 		t.Fatal("expected usage reply for bare /switch")
+	}
+}
+
+func TestSwitchDefinitionDoesNotExposeDeprecatedChannel(t *testing.T) {
+	var def Definition
+	for _, item := range BuiltinDefinitions() {
+		if item.Name == "switch" {
+			def = item
+			break
+		}
+	}
+	if def.Name == "" {
+		t.Fatal("switch definition not found")
+	}
+	if got := def.EffectiveUsage(); strings.Contains(got, "channel") {
+		t.Fatalf("deprecated /switch channel still exposed: %s", got)
+	}
+	if len(def.SubCommands) != 1 || def.SubCommands[0].Name != "model" {
+		t.Fatalf("unexpected switch subcommands: %+v", def.SubCommands)
 	}
 }
