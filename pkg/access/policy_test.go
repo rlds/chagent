@@ -473,25 +473,40 @@ func TestPolicyExecAllowlistAndDefaultDeny(t *testing.T) {
 	}
 }
 
-func TestPolicyMCPDefaultAuditOnly(t *testing.T) {
+func TestPolicyMCPUsesExternalDefault(t *testing.T) {
 	cfg := newTestConfig(t)
 	cfg.Security.AccessControl.Mode = config.AccessModeEnforce
+	cfg.Security.ExternalAccess.Default = config.ExternalAccessAsk
+	cfg.Security.Approval.Mode = config.ApprovalModeServer
 	engine := newEngine(t, cfg, access.Dependencies{})
-	decision, _, err := engine.Check(context.Background(), access.Request{
+	engine.SetRouter(respondRouter(t, engine, func(req access.AccessRequestPayload) (bool, *access.Lease) {
+		lease := signedLease(t, func(l *access.Lease) {
+			l.Resource = access.Resource{Kind: access.KindMCP, Server: "github", Tool: "create_issue"}
+			l.Ops = []access.Op{access.OpCall}
+			l.SessionKey = "s"
+			l.RequestID = req.RequestID
+			l.ArgsDigest = ""
+		})
+		return true, &lease
+	}))
+	decision, lease, err := engine.Check(context.Background(), access.Request{
 		AgentID: "agent-a", Workspace: cfg.WorkspacePath(), SessionKey: "s", Tool: "mcp_github_create_issue",
-		Resource: access.Resource{Kind: access.KindMCP, Tool: "mcp_github_create_issue"}, Ops: []access.Op{access.OpCall},
+		Resource: access.Resource{Kind: access.KindMCP, Server: "github", Tool: "create_issue"}, Ops: []access.Op{access.OpCall},
 	})
 	if err != nil || !decision.Allowed() {
-		t.Fatalf("MCP 默认仅审计应放行：%+v err=%v", decision, err)
+		t.Fatalf("MCP 审批通过后应放行：%+v err=%v", decision, err)
+	}
+	if lease == nil || lease.ID == "" {
+		t.Fatalf("MCP 审批通过后应返回租约")
 	}
 	// 显式 deny 仍生效。
 	cfg.Security.Grants = []config.AccessGrantConfig{
-		{ID: "deny-mcp", Kind: config.AccessResourceMCP, Tool: "mcp_github_create_issue", Ops: []string{"call"}, Mode: "deny"},
+		{ID: "deny-mcp", Kind: config.AccessResourceMCP, Server: "github", Tool: "create_issue", Ops: []string{"call"}, Mode: "deny"},
 	}
 	engine2 := newEngine(t, cfg, access.Dependencies{})
 	decision, _, err = engine2.Check(context.Background(), access.Request{
 		AgentID: "agent-a", Workspace: cfg.WorkspacePath(), SessionKey: "s", Tool: "mcp_github_create_issue",
-		Resource: access.Resource{Kind: access.KindMCP, Tool: "mcp_github_create_issue"}, Ops: []access.Op{access.OpCall},
+		Resource: access.Resource{Kind: access.KindMCP, Server: "github", Tool: "create_issue"}, Ops: []access.Op{access.OpCall},
 	})
 	if err != nil {
 		t.Fatalf("Check() error = %v", err)

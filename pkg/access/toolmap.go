@@ -108,15 +108,31 @@ func RequestForTool(call ToolCall) (Request, bool) {
 		return request, true
 	}
 
-	// MCP 工具（注册名为 mcp_<server>_<tool>）：默认仅审计放行，
-	// 显式 deny grant 或要求审批时由策略决定。
+	// MCP 工具（注册名为 mcp_<server>_<tool>）：遵循 external_access 默认策略，
+	// 显式 deny/ask grant 优先。
 	if strings.HasPrefix(name, "mcp_") {
-		request.Resource = Resource{Kind: KindMCP, Tool: name}
+		// 工具注册名为 mcp_<server>_<tool>；拆出 server/tool 以匹配配置授权，
+		// 同时保留完整工具名用于审计与展示。
+		server, tool := splitMCPToolName(name)
+		request.Resource = Resource{Kind: KindMCP, Server: server, Tool: tool}
 		request.Ops = []Op{OpCall}
 		request.Risk = RiskMedium
 		return request, true
 	}
 	return Request{}, false
+}
+
+// splitMCPToolName 拆分 mcp_<server>_<tool>；server 名可能含连字符，
+// 以第一个下划线作为 server/tool 分隔，无法拆分时保留完整名称作为 Tool。
+func splitMCPToolName(name string) (string, string) {
+	rest := strings.TrimPrefix(name, "mcp_")
+	if rest == "" {
+		return "", name
+	}
+	if idx := strings.Index(rest, "_"); idx > 0 && idx < len(rest)-1 {
+		return rest[:idx], rest[idx+1:]
+	}
+	return "", rest
 }
 
 // CheckTool 是工具调用前的便捷判定入口：返回 (decision, lease, governed, err)。

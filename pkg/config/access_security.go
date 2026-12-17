@@ -128,7 +128,7 @@ type SecurityConfig struct {
 	Audit AuditConfig `json:"audit,omitzero"`
 	// Desktop 是电脑操作能力的配置占位（T31-086；本任务不实现 GUI）。
 	Desktop DesktopSecurityConfig `json:"desktop,omitzero"`
-	// MCPTools 是 MCP 工具调用的策略占位（默认仅审计）。
+	// MCPTools 是 MCP 工具调用的策略占位（遵循 external_access 默认策略）。
 	MCPTools MCPToolSecurityConfig `json:"mcp_tools,omitzero"`
 	// ExternalTools 是外部工具（桌面/浏览器 MCP）的配置占位（T31-086）。
 	ExternalTools ExternalToolsConfig `json:"external_tools,omitzero"`
@@ -388,7 +388,7 @@ type DesktopSecurityConfig struct {
 	AllowActions []string `json:"allow_actions,omitempty"`
 }
 
-// MCPToolSecurityConfig 是 MCP 工具调用策略占位（默认仅审计）。
+// MCPToolSecurityConfig 是 MCP 工具调用策略占位（遵循 external_access 默认策略）。
 type MCPToolSecurityConfig struct {
 	// ReadAutoApprove 预留：只读 MCP 工具是否自动放行。
 	ReadAutoApprove *bool `json:"read_auto_approve,omitempty"`

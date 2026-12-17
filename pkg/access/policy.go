@@ -529,8 +529,8 @@ func (p *Policy) EvaluateDefault(ctx evalContext) *evaluation {
 	}
 	switch ctx.req.Resource.Kind {
 	case KindMCP:
-		// MCP 工具调用默认仅审计：未显式 deny 时放行。
-		return &evaluation{kind: DecisionAllow, reason: "MCP 工具默认仅审计"}
+		// MCP 私有资源遵循统一的外部访问默认策略；allow 时由 Gate 写审计。
+		return &evaluation{kind: p.externalDefault, reason: "MCP 工具默认策略"}
 	case KindProc:
 		if p.execMode == config.ExecModeAllowlist {
 			return &evaluation{kind: DecisionDeny, reason: "程序不在 allow_programs 白名单中"}
