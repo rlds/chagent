@@ -3,7 +3,7 @@
 > 适用范围：Chagent（chess 基础 agent）的 MCP 客户端能力、协议版本、传输、Skills Beta 扩展与配置字段。
 > 关键代码路径：`pkg/mcp/manager.go`、`pkg/mcp/extensions/skills/`、`pkg/tools/integration/mcp_tool.go`、`pkg/config/config.go`（`MCPConfig`）、`pkg/config/access_security.go`（`SecurityConfig`）、`pkg/access/`（WS5 执行点）。
 > SDK：官方 `github.com/modelcontextprotocol/go-sdk v1.9.1`（**无 fork、无本地 replace**；T31-020 已移除 `third_party/mcp-go-sdk`）。
-> 核对日期：2026-12-16（chagent HEAD `f3f77c3`：`ff741cc` MCP/Dual-era/Skills/宽松化 → `b1fab95` WS5 `pkg/access`+VFS+结构化 exec → `cfb9db2` 独立 exec_program 注册 → `f3f77c3` 回退独立工具，统一 `exec` 单工具结构化模式）。
+> 核对日期：2026-12-17（chagent HEAD `5fa3ad8`：WS5 审批链路已接入 Skills 与工具执行；`exec` 单工具结构化模式（`program`+`args`，无独立 `exec_program` 工具）；审批帧新增 `chat_id`，Server/Client/Web/Mole 已支持任务/项目/会话归属与隔离）。
 > 配置权威（B11）：`config.json` 的唯一权威在 Server。Server 生成完整 artifact；Client 只下载→校验 hash→原子覆盖→`/reload`，**不在本地生成/合并/编辑配置**。本文中的配置片段只说明字段语义，实际字段由 Server 按 Agent 版本投影下发。
 
 ## 1. 协议版本与 Dual-era 协商
@@ -102,7 +102,7 @@
 | 与本地 Skills 合并 | 远端名带 `<server>:` 前缀；默认本地优先（`local_first` 可配置）；同名冲突保留优先者、不静默丢弃；远端不可用/失败时静默回退本地。 |
 | 内容安全 | SKILL.md 正文前注入来源与“不可信、不得扩大权限/绕过策略”标注；内容只做内存缓存，**不写工作区/磁盘**；附件仅允许读取清单内 URI。 |
 | 审计 | 结构化审计事件 `mcp.skill.list/get/read/load/denied/fallback`（caller/server/uri/digest/结果/耗时/协议）；默认写结构化日志。 |
-| 审批 | 预留 `Approver` 接口：`require_approval=true` 时必须明确放行，否则失败关闭（内容不进入上下文）。**WS5 审批尚未接线（T31-033 待办）**，当前默认 `require_approval=false`（仅审计后放行）。 |
+| 审批 | `require_approval=true` 时，`NewClients` 注入 `NewAccessApprover()`：技能正文进入上下文前经 WS5 `ApproveSkillAccess` → 审批 Broker/租约/审计，明确放行才加载；拒绝、超时、无审批通道、租约无效一律失败关闭（内容不进入上下文）。默认 `require_approval=false`（仅审计后放行）。 |
 
 ### 5.3 配置字段（`tools.mcp.skills`，全部可选、零值不落盘）
 
@@ -112,7 +112,7 @@
 | `cache_ttl_seconds` | `0` | `0`=用服务端 `ttlMs`；`>0`=固定时长；`<0`=不缓存目录。 |
 | `local_first` | `true` | 与本地同名技能的优先级（远端始终带 `<server>:` 前缀，默认不遮蔽本地）。 |
 | `request_timeout_seconds` | `15` | 单次 `skills/list`/`skills/get`/`resources/read` 超时；非法值回退默认。 |
-| `require_approval` | `false` | 为 true 时必须有审批放行；WS5 审批未接线时等价“禁止加载远端技能”（失败关闭）。 |
+| `require_approval` | `false` | 为 true 时必须有 WS5 审批放行（绑定技能 URI、SKILL.md digest 与文件清单）；审批不可用/拒绝/超时/租约无效均失败关闭。 |
 
 ## 6. 配置字段
 
@@ -135,17 +135,17 @@
 | 字段 | 默认（未配置/旧配置） | 说明 |
 |---|---|---|
 | `access_control.mode` | `shadow` | `off`（恢复旧行为）/`shadow`（只审计不拦截）/`enforce`（按策略拦截）。 |
-| `external_access.default` | `deny` | 工作区外/外部程序/MCP 私有资源默认决策：`deny`/`ask`。 |
+| `external_access.default` | `deny` | 工作区外/外部程序默认决策：`deny`/`ask`（代码缺省 `deny`；当前 Server 投影配置为 `ask`）。MCP 工具已配置并启用时默认 `allow`（显式 deny 仍优先）。 |
 | `external_access.max_lease_ttl_seconds` | `3600` | 租约时长上限。 |
 | `grants[]` | 空 | 配置授权：`{id,kind(path/program/mcp),path/program/server/tool,ops,mode,source,expires_at,note}`；Server 投影的授权 `source=server`。 |
 | `fs.deny_paths[]` | 空 | 工作区敏感目录拒绝清单（由 Server 设置投影，默认空）。 |
 | `exec.mode` | 兼容旧语义 | `allowlist`/`deny`（有 `allow_programs` 时强制 allowlist）；旧 `exec` 护栏保留为 UX 层。 |
 | `exec.allow_programs[]` / `deny_programs[]` | 空 | 结构化程序白名单/黑名单（Server 策略投影）。 |
-| `approval.mode` | `chat` | `server`/`chat`/`off`；聊天降级为预留，当前实际以 Server 审批中心 + 失败关闭为主。 |
+| `approval.mode` | `chat` | `server`/`chat`/`off`；代码缺省 `chat`（聊天降级为预留），当前 Server 投影配置为 `server`，以 Server 审批中心 + 失败关闭为主。 |
 | `approval.timeout_seconds` | `120` | 审批阻塞超时。 |
 | `approval.lease_key` | 空（旧版本不投影） | Server 每 Agent 派生密钥（base64 32 字节）；用于校验审批租约。**chagent 必须使用 artifact 中的该值**，不得自行推导。 |
 | `approval.require_two_person` | `false` | 双人审批预留。 |
-| `audit.local` / `audit.server` | 本地开启 / 服务端上传待接线 | 本地 JSONL + Server 账本双写（Server 上传接口待 T31-033/后续接线）。 |
+| `audit.local` / `audit.server` | 本地开启 / 服务端上传需显式注入 | 本地 JSONL 默认开启；Server 已提供 `/api/v1/agent-access/events` 接收端点与审批/决策/租约账本写入；chagent 经 `WithAccessAuditUploader` 注入 Client 上报通道，当前默认未注入，不能视为已双写。 |
 | `revision` | `0` | Server 开关+策略的稳定哈希；revision 变化会使旧租约失效。 |
 | `desktop` / `mcp_tools` / `external_tools` | 占位 | 电脑操作（仅设计预留，**无 GUI 实现**）、MCP 工具策略、外部工具策略。 |
 
@@ -211,17 +211,17 @@
 
 ## 8. 安全访问（WS5）与 MCP 工具调用
 
-> 状态（2026-12-16）：`pkg/access` 引擎/租约/审批 Broker/审计/pico 帧（T31-081）、`pkg/tools/fs` 的 VFS/grant roots（T31-082）、`pkg/tools/shell.go` 的 `exec` 工作区化 + `program`/`args` 结构化模式（T31-083）均**已实现并提交**（chagent `b1fab95`/`f3f77c3`）。**未新增独立 `exec_program` 工具**（用户要求“能不加工具就不加”，`cfb9db2` 的注册已由 `f3f77c3` 回退），默认工具契约保持 23/投影 22。默认 `shadow` 下不改变既有行为；`enforce` 与旧配置迁移回归仍待 T31-085。
+> 状态（2026-12-17，chagent HEAD `5fa3ad8`）：WS5 引擎/租约/审批 Broker/审计/pico 帧、VFS/grant roots、`exec` 工作区化 + `program`/`args` 结构化模式均已实现并完成真实联调；审批链路（chagent → Client → Server → Web/Mole → Client → chagent）已贯通，支持按 `task_id` / `project_id` / `conversation_id` 归属与隔离。当前运行配置为 `enforce / server / ask`。**未新增独立 `exec_program` 工具**，仍统一为 `exec` 单工具结构化模式（工具名 `exec`，结构化参数 `program` + `args`）。
 > 契约：`agent/docs/contracts/access-control-ws5.md`；审批 UI：Web `/access`；Client 转发：`client/internal/connection/access_forwarder.go`。
 
 | 环节 | 行为 |
 |---|---|
-| 决策 | 工具执行前经 `pkg/access.Engine.Check`：优先级 `deny > lease > grant > default`；工作区内 `fs` 默认 `allow`，工作区外/外部程序/MCP 私有资源默认 `deny`（可 `ask`）；`off` 恢复旧行为，`shadow` 恒放行但写 `would_be` 审计。 |
+| 决策 | 工具执行前经 `pkg/access.Engine.Check`：优先级 `deny > lease > grant > default`；工作区内 `fs` 默认 `allow`，工作区外 `fs`/外部程序默认 `deny`（当前配置 `ask` 触发审批）；MCP 工具已配置并启用默认 `allow`（显式 `deny` 仍优先）；`off` 恢复旧行为，`shadow` 恒放行但写 `would_be` 审计。 |
 | 授权来源 | 配置 grant（Server 授权管理投影）、审批租约（Server 审批中心签发）、命令授权（`/allow` 预留）。 |
 | 租约 | canonical JSON + HMAC-SHA256 + base64；绑定 agent/session/turn/resource/ops/参数摘要；TTL/once/max_uses/revision；Server 与 chagent 使用同一规范与每 Agent 派生密钥。 |
-| 审批链路 | chagent `access.request` → Client（pico→HTTP/WS 转发）→ Server 审批中心（Web `/access`）→ `access.decision`/`access.revoke` → chagent Broker → 放行/失败关闭；超时/断连/撤销一律失败关闭。 |
-| 审计 | 本地 `<ws>/state/access/audit-YYYYMM.jsonl`（0600、按月轮转）；Server 账本由审批/决策/撤销链路写入；跨进程审计上传接口待后续接线。 |
-| 文件/执行 | 工作区 + grant roots 使用 `os.Root`（T31-082 已提交）；`exec` 在 enforce 下仅工作区，并支持 `program`/`args` 结构化模式（argv、无 shell、程序白名单、默认 deny/ask，命中 grant/租约/审批后允许，T31-083 已提交）；**不新增独立工具**；越界需 grant/租约/审批。 |
+| 审批链路 | chagent `access.request`（携带 `chat_id`、具体 `args`）→ Client 解析 `task_id`/`project_id`/`conversation_id` 并转发 → Server 审批中心（Web `/access`、Mole `/access` 与 `/chat`）→ `access.decision`/`access.revoke` → chagent Broker → 放行/失败关闭；超时/断连/撤销/租约无效一律失败关闭。审批人可看到程序与实际参数；任务详情仅展示本任务审批，Agent 直聊聚合展示全部并标归属。 |
+| 审计 | 本地 `<ws>/state/access/audit-YYYYMM.jsonl`（0600、按月轮转）；Server 账本由审批/决策/租约链路写入并可接收 `/agent-access/events`；chagent 跨进程上传需显式注入 `WithAccessAuditUploader`，当前默认未注入。 |
+| 文件/执行 | 工作区 + grant roots 使用 `os.Root`；`exec` 在 enforce 下仅工作区，并支持 `program`/`args` 结构化模式（argv、无 shell、程序白名单、默认 ask，命中 grant/租约/审批后允许）；**不新增独立工具**；越界需 grant/租约/审批。模型提示词明确：外部程序审批参数会展示给审批人，拒绝/超时/取消后不得重试、换工具或绕过。 |
 | 配置来源 | `security.*` 由 Server artifact 投影（版本感知）；Client 只下载覆盖（B11）。 |
 
 ## 9. 已知限制汇总（按优先级）
@@ -235,15 +235,15 @@
 4. **elicitation / sampling / prompts / tasks 不支持**：原因与后续见 §4，不假装支持。
 5. **Modern 无 keepalive**：协议移除 ping，长连接失活依赖传输错误/请求超时；前端 UI 不应假设有 30s ping。
 6. **SSE 只支持 Legacy**：`type=sse` 的 auto 模式固定按 `legacy` 处理；Modern 必须 `type=http` + Stateless 服务端（或 stdio）。
-7. **Skills Beta 限制**：仅 Modern + 服务端声明扩展时可用；Server `directoryRead=false`；附件暂无模型可见读取工具；`require_approval=true` 在 WS5 审批接线前等价禁止加载；审批/审计跨仓对账（T31-033）未完成。
-8. **WS5 enforce 未验收**：`pkg/access`、VFS/grant roots、`exec` 工作区化/结构化模式已实现并提交（T31-081/082/083）；未新增独立 `exec_program` 工具（`f3f77c3` 回退，保持默认工具数量不变）；但 `enforce` 与旧 allow/exec 配置迁移、存量回归未执行（T31-085），生产保持 `shadow`；无法字面量化的旧正则白名单在 `enforce` 下显式拒绝（失败关闭）而非静默放行。
+7. **Skills Beta 限制**：仅 Modern + 服务端声明扩展时可用；Server `directoryRead=false`；附件暂无模型可见读取工具；`require_approval=true` 已接入 WS5 审批（`NewAccessApprover`，绑定技能 URI/digest/文件清单，失败关闭）；默认 `require_approval=false` 仅审计放行。
+8. **WS5 enforce 注意事项**：`pkg/access`、VFS/grant roots、`exec` 工作区化/结构化模式已实现；未新增独立 `exec_program` 工具。当前配置 `enforce / server / ask`，真实任务、审批通过/拒绝/超时、MCP 公开/私有权限与跨端隔离已验证；无法字面量化的旧正则白名单在 `enforce` 下显式拒绝（失败关闭）而非静默放行；旧 `exec` 配置迁移仍需按环境核对。
 9. **stdio 子进程生命周期**（已修复，保留说明）：实现曾用请求 ctx 作为 `exec.CommandContext`
    的 context，导致 `/reload` 或回合结束后 stdio MCP server 被误杀。现改为 session 绑定：
    `context.WithoutCancel` + transport.Close 显式 cancel/回收；回归测试 `pkg/mcp/stdio_lifecycle_test.go`。
 10. **MCP 工具重名冲突**：不同 server/内核注册同名工具时保留既有注册并输出 WARN，后注册者
     不静默覆盖；同一 server 通过 `tools/list_changed` 更新自身工具时允许原位更新。
 11. **旧版本兼容依赖 Server 投影**：旧 v1.6 严格二进制不会收到 `tools.mcp.protocol`/`tools.mcp.skills`/`security`；若手工把新字段写进旧配置会启动失败（预期）。
-12. **真实环境整体测试暂停**：以上“已实现/已支持”均为构建+单测/契约级结论；真实 Server+MySQL+Client+chagent 进程联调、旧/新二进制矩阵、性能/混沌/安全测试待统一执行。
+12. **真实环境验证范围**：2026-12-17 已完成 Server+MySQL+Client+chagent+Web/Mole 真实联调（普通任务、审批通过/拒绝/超时、任务/项目归属隔离、MCP 公开/私有权限、5 端全量测试与 QA 全门禁）；旧/新二进制完整矩阵、性能/混沌/安全专项测试未在本轮范围内。
 
 ## 10. 测试与校验
 

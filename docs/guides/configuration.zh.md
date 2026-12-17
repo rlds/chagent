@@ -140,8 +140,8 @@ MCP 协议版本、传输与最新协议特性（`structuredContent` 透传、ro
 elicitation、tasks）的支持矩阵详见 [MCP 支持矩阵](../reference/mcp-support.zh.md)。
 
 WS5 安全访问（`security.*`：`access_control.mode`、`grants`、`fs.deny_paths`、`exec`、
-`approval`、`audit`、`revision`）由 Server 按 Agent 版本投影下发，**默认 `shadow` 只审计不拦截**；
-Client 只下载覆盖、不在本地生成/编辑。字段语义与已知限制见
+`approval`、`audit`、`revision`）由 Server 按 Agent 版本投影下发；**代码缺省为 `shadow`（只审计不拦截），但当前平台配置为 `enforce / server / ask`，以 Server 投影为准**；
+Client 只下载覆盖、不在本地生成/编辑。审批由 Server 审批中心处理，外部程序/工作区外访问需等待批准，拒绝、超时、取消均失败关闭；MCP 启用后默认放行（公开/私有权限由 MCP 代理控制）。字段语义与已知限制见
 [MCP 支持矩阵](../reference/mcp-support.zh.md) §6.2/§8，契约见 `agent/docs/contracts/access-control-ws5.md`。
 Hook 不配置时不生效，默认超时值内置；
 需要扩展时写 `hooks.builtins` / `hooks.processes`。详见 [工具参考](../reference/tools.zh.md)。

@@ -632,3 +632,47 @@ func TestWorkspaceSyncIgnorePromptRules(t *testing.T) {
 		}
 	}
 }
+
+func TestAccessApprovalPolicyPromptRules(t *testing.T) {
+	prompt := pathToolPolicyPrompt([]string{"exec", "read_file", "write_file"}, true, false, true)
+	assertPromptContains(t, prompt,
+		"## 外部访问与审批",
+		"exec 的结构化程序模式（program + args，无 shell）",
+		"审批人会看到程序与实际参数",
+		"不得通过 shell 拼接、解释器、脚本或其他工具绕过审批",
+		"access_approval_denied、access_approval_timeout、access_no_channel",
+		"不得重试、改参数重发、改用其他工具/路径或任何方式绕过",
+		"Agent 不能自批",
+		"只在授权租约范围内复用",
+		"MCP 工具在配置并启用后默认放行，不进入审批",
+	)
+
+	// 仅 MCP/只读 web 工具且没有受控工具时，不注入审批约束。
+	withoutControlled := pathToolPolicyPrompt([]string{"web_search"}, true, false, true)
+	if strings.Contains(withoutControlled, "## 外部访问与审批") {
+		t.Fatalf("审批约束不应在无受控工具时注入")
+	}
+	// 非 enforce（shadow/off，未显式开启）时保持默认提示词预算，不注入。
+	withoutGuidance := pathToolPolicyPrompt([]string{"exec", "read_file"}, true, false)
+	if strings.Contains(withoutGuidance, "## 外部访问与审批") {
+		t.Fatalf("未启用强制访问控制时不应注入审批约束")
+	}
+}
+
+func TestAccessApprovalGuidanceWiredOnlyWhenEnabled(t *testing.T) {
+	withGuidance := newPolicyTestBuilder(t).WithAccessApprovalGuidanceEnabled(true)
+	prompt := renderPromptPartsLegacy(withGuidance.buildSystemPromptParts(systemPromptBuildOptions{
+		IncludeToolUseRule: true,
+		AllowedTools:       []string{"exec", "read_file", "write_file"},
+	}))
+	assertPromptContains(t, prompt, "## 外部访问与审批", "access_approval_denied")
+
+	withoutGuidance := newPolicyTestBuilder(t)
+	prompt = renderPromptPartsLegacy(withoutGuidance.buildSystemPromptParts(systemPromptBuildOptions{
+		IncludeToolUseRule: true,
+		AllowedTools:       []string{"exec", "read_file", "write_file"},
+	}))
+	if strings.Contains(prompt, "## 外部访问与审批") {
+		t.Fatalf("未启用审批约束开关时不应注入提示")
+	}
+}

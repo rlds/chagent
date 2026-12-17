@@ -226,7 +226,7 @@ func (t *ExecTool) Name() string {
 }
 
 func (t *ExecTool) Description() string {
-	return `执行 shell 命令并管理后台会话；仅工作区脚本/内建命令。读文件用 read_file/grep。background=true 后台；pty=true 交互。用 list/poll/read/write/send-keys/kill 管理会话。timeout=同步超时秒。缓冲 1MB，会话 30 分钟后清理。`
+	return `执行 shell 命令并管理后台会话；仅工作区脚本/内建命令。外部程序用 program+args（无 shell，需审批；拒绝/超时/取消后勿重试或绕过）。读文件用 read_file/grep。background=true 后台；pty=true 交互。用 list/poll/read/write/send-keys/kill 管理会话。timeout=同步超时秒。缓冲 1MB，会话 30 分钟后清理。`
 }
 
 //nolint:dupl // 工具参数 schema 有意使用相似的 JSON-schema map 字面量。
@@ -245,7 +245,7 @@ func (t *ExecTool) Parameters() map[string]any {
 			},
 			"program": map[string]any{
 				"type":        "string",
-				"description": "结构化程序模式（等价 exec_program）：程序路径/PATH 名；提供后忽略 command，无 shell。",
+				"description": "结构化程序模式（等价 exec_program）：程序路径/PATH 名；提供后忽略 command，无 shell；需审批。",
 			},
 			"args": map[string]any{
 				"type":        "array",
@@ -2003,7 +2003,7 @@ func analyzeWorkspaceShellCommand(command, cwd, workspaceReal string) ([]string,
 	}
 	// 变量展开/命令替换会让静态分析失效（可能隐藏外部程序），enforce 下直接拒绝。
 	if strings.ContainsAny(command, "`") || strings.Contains(command, "$") {
-		return nil, "命令被安全护栏拦截：enforce 模式下不允许变量展开或命令替换；如需运行外部程序请使用 exec_program 并申请授权"
+		return nil, "命令被安全护栏拦截：enforce 模式下不允许变量展开或命令替换；如需运行外部程序请使用 exec 的结构化程序模式（program/args，等价 exec_program）并申请授权"
 	}
 	segments := splitShellSegments(command)
 	if len(segments) == 0 {
@@ -2091,7 +2091,7 @@ func analyzeWorkspaceShellCommand(command, cwd, workspaceReal string) ([]string,
 func externalProgramDeniedMessage(program, workspace string) string {
 	_ = workspace
 	return "命令被安全护栏拦截：exec 仅允许工作区内脚本与 shell 内建命令，外部程序 " +
-		program + " 需要改用 exec_program 结构化执行并申请授权（security.exec.allow_programs / 审批租约）"
+		program + " 需要改用 exec 的结构化程序模式（program/args，等价 exec_program）并申请授权（security.exec.allow_programs / 审批租约）"
 }
 
 // resolveWorkspaceScript 解析命令/脚本 token，要求落在工作区内且（若存在）是
@@ -2123,7 +2123,7 @@ func resolveWorkspaceScript(token, cwd, workspaceReal string) (string, string) {
 		}
 	}
 	if !isWithinWorkspacePath(targetReal, workspaceReal) && !isWithinWorkspacePath(target, workspaceReal) {
-		return "", "命令被安全护栏拦截：脚本 " + token + " 位于工作区之外；如需运行外部程序请使用 exec_program 并申请授权"
+		return "", "命令被安全护栏拦截：脚本 " + token + " 位于工作区之外；如需运行外部程序请使用 exec 的结构化程序模式（program/args，等价 exec_program）并申请授权"
 	}
 	if info, statErr := os.Stat(target); statErr == nil && info.IsDir() {
 		return "", "命令被安全护栏拦截：目标是目录而非脚本：" + token
@@ -2498,6 +2498,7 @@ func (t *ExecProgramTool) Name() string { return execProgramToolName }
 func (t *ExecProgramTool) Description() string {
 	return "结构化执行外部程序（argv，不经过 shell）。program 必须是可执行文件路径或 PATH 中的名字；args 为字符串数组。" +
 		"外部程序默认拒绝或需审批，命中 security.exec.allow_programs / 授权租约后允许；工作区内程序默认允许。" +
+		"被拒绝/超时/取消后不要重试或绕过。" +
 		"cwd 缺省为工作区；timeout 为同步超时秒数（0=不超时，框架仍有默认上限）。"
 }
 

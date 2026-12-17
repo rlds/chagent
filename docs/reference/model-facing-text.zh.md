@@ -37,6 +37,7 @@
 | 上下文摘要说明 | ✅ 中文 | `pkg/agent/context.go:213` |
 | 运行时事实（snapshot 模式） | ✅ 中文 | `pkg/agent/runtime_context.go:19-45`（当前时间/平台/工作区/会话/发送者，中文标签） |
 | 策略 Prompt P-01 / P-02 / P-11 | ✅ 中文 | `pkg/agent/prompt_policy.go:12-30` |
+| 策略 Prompt “外部访问与审批” | ✅ 中文 | `pkg/agent/prompt_policy.go`（`approvalPolicyPrompt`，仅 `security.access_control.mode=enforce` 且存在受控工具时注入） |
 | 策略 Prompt P-21 / P-22（任务判定/记录、记忆维护） | ✅ 中文 | `pkg/agent/prompt_policy.go`（`taskPolicyPrompt` / `memoryPolicyPrompt`），文件工具可用时默认注入 |
 | 策略 Prompt P-23（角色判定与履职） | ✅ 中文 | `pkg/agent/prompt_policy.go`（`rolePolicyPrompt`），默认始终注入 |
 | 工具发现 / MCP / agent 发现 contributor | ✅ 中文 | `pkg/agent/prompt_contributors.go:100` 起（MCP 中文文案；测试 `TestModelVisibleContributorPromptsAreChinese` 锁定） |

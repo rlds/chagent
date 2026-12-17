@@ -66,13 +66,13 @@ func TestChessProjectionToolContract(t *testing.T) {
 	}
 }
 
-// TestToolDefinitionTokenBudget 锁定工具定义的 token 预算（实测校准：合并 + add_fact 后 7176）。
+// TestToolDefinitionTokenBudget 锁定工具定义的 token 预算（实测校准：合并 + add_fact 后 7176；审批安全提示补充后上调）。
 func TestToolDefinitionTokenBudget(t *testing.T) {
 	al := newContractAgent(t, nil)
 	defs := al.registry.GetDefaultAgent().Tools.ToProviderDefs()
 	tokens := tokenizer.EstimateToolDefsTokens(defs)
-	if tokens > 7250 {
-		t.Fatalf("tool definition tokens = %d, want <= 7250", tokens)
+	if tokens > 7320 {
+		t.Fatalf("tool definition tokens = %d, want <= 7320", tokens)
 	}
 	t.Logf("tool definitions: %d tools, %d tokens", len(defs), tokens)
 
@@ -129,7 +129,7 @@ func TestAskUserQuestionOptInContract(t *testing.T) {
 		t.Fatalf("enabled tool count = %d (%v), want 24", len(names), names)
 	}
 	tokens := tokenizer.EstimateToolDefsTokens(on.registry.GetDefaultAgent().Tools.ToProviderDefs())
-	if tokens > 7750 {
-		t.Fatalf("enabled tool definition tokens = %d, want <= 7750", tokens)
+	if tokens > 7820 {
+		t.Fatalf("enabled tool definition tokens = %d, want <= 7820", tokens)
 	}
 }

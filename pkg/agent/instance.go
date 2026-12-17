@@ -223,6 +223,7 @@ func NewAgentInstance(
 	contextBuilder := NewContextBuilder(workspace).
 		WithToolDiscovery(mcpDiscoveryActive).
 		WithAskUserQuestionEnabled(cfg != nil && cfg.Tools.AskUserQuestion.Enabled).
+		WithAccessApprovalGuidanceEnabled(cfg != nil && cfg.Security.AccessControl.EffectiveMode() == config.AccessModeEnforce).
 		WithSplitOnMarker(cfg.Agents.Defaults.SplitOnMarker).
 		WithRuntimeContextMode(defaults.RuntimeContext.Mode).
 		WithPolicyPrompts(defaults.Autonomy.Enabled, defaults.WorkspaceContext.Enabled).

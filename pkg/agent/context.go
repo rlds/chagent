@@ -34,6 +34,9 @@ type ContextBuilder struct {
 	// askUserQuestionEnabled 控制 system prompt 是否提及 ask_user_question。
 	// 该工具默认关闭；只有显式启用时才允许在 prompt 中引用（避免模型调用不存在工具）。
 	askUserQuestionEnabled bool
+	// accessApprovalGuidanceEnabled 控制是否注入外部访问/审批约束。
+	// 仅在 enforce 模式下注入；shadow/off 不产生审批提示，保持默认提示词预算不变。
+	accessApprovalGuidanceEnabled bool
 
 	// skillCatalogMode 选择技能目录投递方式（T4.3）："context"
 	// （默认；持久上下文消息 + `skill` 工具）或 "system"（遗留 system prompt 片段）。
@@ -125,6 +128,20 @@ func (cb *ContextBuilder) WithAskUserQuestionEnabled(enabled bool) *ContextBuild
 		return cb
 	}
 	cb.askUserQuestionEnabled = enabled
+	cb.InvalidateCache()
+	return cb
+}
+
+// WithAccessApprovalGuidanceEnabled 告诉 prompt 构建器当前是否启用强制访问控制/审批；
+// 仅 enforce 时注入“外部访问与审批”约束，避免 shadow/off 场景增加固定提示词开销。
+func (cb *ContextBuilder) WithAccessApprovalGuidanceEnabled(enabled bool) *ContextBuilder {
+	if cb == nil {
+		return cb
+	}
+	if cb.accessApprovalGuidanceEnabled == enabled {
+		return cb
+	}
+	cb.accessApprovalGuidanceEnabled = enabled
 	cb.InvalidateCache()
 	return cb
 }
@@ -335,7 +352,7 @@ func (cb *ContextBuilder) buildSystemPromptParts(opts systemPromptBuildOptions) 
 		Slot:    PromptSlotPolicy,
 		Source:  PromptSource{ID: PromptSourcePathToolPolicy, Name: string(PromptSourcePathToolPolicy)},
 		Title:   "path tool policy",
-		Content: pathToolPolicyPrompt(opts.AllowedTools, opts.IncludeToolUseRule, cb.askUserQuestionEnabled),
+		Content: pathToolPolicyPrompt(opts.AllowedTools, opts.IncludeToolUseRule, cb.askUserQuestionEnabled, cb.accessApprovalGuidanceEnabled),
 		Stable:  true,
 		Cache:   PromptCacheEphemeral,
 	})
