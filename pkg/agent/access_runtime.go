@@ -392,6 +392,11 @@ func (al *AgentLoop) checkToolAccess(
 		ChatID:     ts.chatID,
 		ToolCallID: toolCallID,
 	}
+	// MCP 工具名是扁平化后的 mcp_<server>_<tool>，不能可靠反解；
+	// 从注册的 MCPTool 读取真实来源，供审批资源/授权精确匹配。
+	if strings.HasPrefix(strings.ToLower(toolName), "mcp_") {
+		call.MCPServer, call.MCPTool = resolveMCPOrigin(ts.agent, al.cfg, toolName)
+	}
 	return checker.CheckToolAccess(ctx, call)
 }
 

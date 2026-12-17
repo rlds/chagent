@@ -26,6 +26,10 @@ type ToolCall struct {
 	// ArgsDigest 是参数摘要（sha256:<hex>），用于判定交接与租约绑定；
 	// 工具层调用方可用 access.ArgsDigest(args) 计算。
 	ArgsDigest string
+	// MCPServer/MCPTool 是 MCP 工具的真实来源名；由 Agent 从 MCP 包装器读取，
+	// 避免仅凭扁平化工具名拆分（server/tool 均可含下划线，无法可靠反解）。
+	MCPServer string
+	MCPTool   string
 }
 
 // 受访问控制管辖的文件工具与其操作映射。
@@ -111,9 +115,11 @@ func RequestForTool(call ToolCall) (Request, bool) {
 	// MCP 工具（注册名为 mcp_<server>_<tool>）：遵循 external_access 默认策略，
 	// 显式 deny/ask grant 优先。
 	if strings.HasPrefix(name, "mcp_") {
-		// 工具注册名为 mcp_<server>_<tool>；拆出 server/tool 以匹配配置授权，
-		// 同时保留完整工具名用于审计与展示。
-		server, tool := splitMCPToolName(name)
+		server, tool := call.MCPServer, call.MCPTool
+		if server == "" && tool == "" {
+			// 兼容旧调用方：仅凭扁平化名称拆分，存在下划线歧义时保留原名称。
+			server, tool = splitMCPToolName(name)
+		}
 		request.Resource = Resource{Kind: KindMCP, Server: server, Tool: tool}
 		request.Ops = []Op{OpCall}
 		request.Risk = RiskMedium
