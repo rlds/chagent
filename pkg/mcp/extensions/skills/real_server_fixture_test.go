@@ -28,6 +28,9 @@ import (
 //	  CHAGENT_SKILLS_FIXTURE_ATTACHMENT=references/schema.json \
 //	  go test -run TestRealServerFixture -v ./pkg/mcp/extensions/skills
 //
+// 私有 MCP Proxy 需再传 CHAGENT_SKILLS_FIXTURE_AGENT_ASSERTION（真实 Agent 配置
+// 由 Server 自动注入 X-MCP-Agent-Assertion；这里用于测试直连私有代理）。
+//
 // 未设置环境变量时自动 SKIP，不影响常规测试。
 func TestRealServerFixture(t *testing.T) {
 	url := strings.TrimSpace(os.Getenv("CHAGENT_SKILLS_FIXTURE_URL"))
@@ -42,13 +45,19 @@ func TestRealServerFixture(t *testing.T) {
 
 	manager := chmcp.NewManager()
 	t.Cleanup(func() { _ = manager.Close() })
+	headers := map[string]string{"Authorization": "Bearer " + token}
+	// 私有 MCP Proxy 需要服务端可验证的 Agent 断言；真实 Agent 配置由 Server
+	// InjectMCPAgentAssertions 自动注入，测试可用该环境变量显式传入同一断言。
+	if assertion := strings.TrimSpace(os.Getenv("CHAGENT_SKILLS_FIXTURE_AGENT_ASSERTION")); assertion != "" {
+		headers["X-MCP-Agent-Assertion"] = assertion
+	}
 	mcpConfig := config.MCPConfig{
 		Servers: map[string]config.MCPServerConfig{
 			"chess-skills": {
 				Enabled: true,
 				Type:    "http",
 				URL:     url,
-				Headers: map[string]string{"Authorization": "Bearer " + token},
+				Headers: headers,
 			},
 		},
 	}

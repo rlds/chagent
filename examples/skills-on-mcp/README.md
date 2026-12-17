@@ -116,3 +116,25 @@ go test ./pkg/mcp/extensions/skills -run TestRealServerFixture -v -count=1
 原 `/mcp` 页面保持“MCP 服务”工具目录、调用调试、导出不变；新增“Skills on MCP（内置 MCP 扩展）”面板：
 - 展示内置 MCP 端点、Skills 扩展声明与目录（仅内置接口技能）；
 - 支持搜索、详情、读取 `SKILL.md`/附件与复制接入示例。
+
+## 5. 私有 MCP Proxy 场景
+
+若通过 **私有** MCP Proxy 暴露 Skills on MCP：
+
+1. MCP Server 的 `visibility=private`，配置 `allowed_list`（允许的 `users` / `agents`）；`public` 仅校验 MCP `access_token`。
+2. Agent 配置指向 `/api/v1/mcp-proxy/<name>/mcp`，`Authorization` 填 MCP Proxy 的 `access_token`；
+3. Server 投影 Agent 配置时会自动为平台代理 URL 注入 `X-MCP-Agent-Assertion`（绑定 Agent 昵称与所属用户），无需手写；
+4. `A-agentname` / `A-username` 自报头不参与授权；仅有 MCP token 没有可验证身份会被 403 拒绝。
+
+真实客户端直连私有代理测试（显式传入与 Server 投影等价的断言）：
+
+```bash
+CHAGENT_SKILLS_FIXTURE_URL=http://127.0.0.1:8081/api/v1/mcp-proxy/<name>/mcp \
+CHAGENT_SKILLS_FIXTURE_TOKEN="<mcp access_token>" \
+CHAGENT_SKILLS_FIXTURE_AGENT_ASSERTION="<v1.Agent断言>" \
+CHAGENT_SKILLS_FIXTURE_SKILL=agent-list \
+CHAGENT_SKILLS_FIXTURE_ATTACHMENT=references/schema.json \
+go test ./pkg/mcp/extensions/skills -run TestRealServerFixture -v -count=1
+```
+
+不带断言时同一私有代理会失败关闭（Forbidden），用于验证私有权限控制生效。
