@@ -87,12 +87,14 @@ func (f Frame) Validate() error {
 
 // AccessRequestPayload 是 access.request 的载荷。
 type AccessRequestPayload struct {
-	RequestID      string         `json:"request_id"`
-	AgentID        string         `json:"agent_id,omitempty"`
-	SessionKey     string         `json:"session_key,omitempty"`
-	TurnID         string         `json:"turn_id,omitempty"`
-	Tool           string         `json:"tool,omitempty"`
-	ToolCallID     string         `json:"tool_call_id,omitempty"`
+	RequestID  string `json:"request_id"`
+	AgentID    string `json:"agent_id,omitempty"`
+	SessionKey string `json:"session_key,omitempty"`
+	TurnID     string `json:"turn_id,omitempty"`
+	Tool       string `json:"tool,omitempty"`
+	ToolCallID string `json:"tool_call_id,omitempty"`
+	// ChatID 是触发该工具调用的 Pico 会话，可据此归属任务/会话。
+	ChatID         string         `json:"chat_id,omitempty"`
 	Resource       Resource       `json:"resource"`
 	Ops            []Op           `json:"ops"`
 	ArgsDigest     string         `json:"args_digest,omitempty"`
@@ -137,6 +139,7 @@ func NewAccessRequestFrame(req Request, ttlHintSeconds int) (Frame, error) {
 		TurnID:         req.TurnID,
 		Tool:           req.Tool,
 		ToolCallID:     req.ToolCallID,
+		ChatID:         req.ChatID,
 		Resource:       req.Resource,
 		Ops:            append([]Op(nil), req.Ops...),
 		ArgsDigest:     req.ArgsDigest,
