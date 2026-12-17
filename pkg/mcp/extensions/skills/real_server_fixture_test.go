@@ -24,6 +24,8 @@ import (
 // 就绪后把打印出的 URL/TOKEN 通过环境变量传入本测试：
 //
 //	CHAGENT_SKILLS_FIXTURE_URL=... CHAGENT_SKILLS_FIXTURE_TOKEN=... \
+//	  CHAGENT_SKILLS_FIXTURE_SKILL=agent-list \
+//	  CHAGENT_SKILLS_FIXTURE_ATTACHMENT=references/schema.json \
 //	  go test -run TestRealServerFixture -v ./pkg/mcp/extensions/skills
 //
 // 未设置环境变量时自动 SKIP，不影响常规测试。
@@ -114,7 +116,11 @@ func TestRealServerFixture(t *testing.T) {
 	}
 	t.Logf("真实 Server skills/get+resources/read 加载通过：正文 %d 字节", len(body))
 
-	attachmentURI := "skill://" + skillName + "/references/checklist.md"
+	attachmentPath := strings.TrimPrefix(strings.TrimSpace(os.Getenv("CHAGENT_SKILLS_FIXTURE_ATTACHMENT")), "/")
+	if attachmentPath == "" {
+		attachmentPath = "references/checklist.md"
+	}
+	attachmentURI := "skill://" + skillName + "/" + attachmentPath
 	attachment, _, err := client.ReadSkillFile(context.Background(), displayName, attachmentURI)
 	if err != nil {
 		t.Fatalf("从真实 Server 读取附件失败: %v", err)

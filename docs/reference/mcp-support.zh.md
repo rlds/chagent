@@ -102,7 +102,7 @@
 | 与本地 Skills 合并 | 远端名带 `<server>:` 前缀；默认本地优先（`local_first` 可配置）；同名冲突保留优先者、不静默丢弃；远端不可用/失败时静默回退本地。 |
 | 内容安全 | SKILL.md 正文前注入来源与“不可信、不得扩大权限/绕过策略”标注；内容只做内存缓存，**不写工作区/磁盘**；附件仅允许读取清单内 URI。 |
 | 审计 | 结构化审计事件 `mcp.skill.list/get/read/load/denied/fallback`（caller/server/uri/digest/结果/耗时/协议）；默认写结构化日志。 |
-| 内置 MCP 接入 | Server 启动时若 `mcp.skills.enabled` 与 `mcp.skills.service.enabled` 同时开启，`skills.AttachRuntime` 会把 Skills 扩展增量挂载到原内置 MCP 全局 `/api/v1/mcp` 与分类 `/api/v2/:type/mcp` Runtime：原工具、协议、权限不变，额外声明 `io.modelcontextprotocol/skills` 并提供 `skills/list`/`skills/get`/`resources/read`；独立服务 `/api/v2/skills/mcp` 保留兼容。Web `/mcp` 保留原工具管理并新增 Skills 面板。 |
+| 内置 MCP 接入 | Server 启动时若 `mcp.skills.enabled` 与 `mcp.skills.service.enabled` 同时开启，`skills.AttachRuntime` 会把 Skills 扩展增量挂载到原内置 MCP 全局 `/api/v1/mcp` 与分类 `/api/v2/:type/mcp` Runtime：原工具、协议、权限不变，额外声明 `io.modelcontextprotocol/skills` 并提供 `skills/list`/`skills/get`/`resources/read`。技能只由**原内置 MCP 工具接口**自动生成（每个工具一个 `agent-list` 形式的 SKILL.md + `references/schema.json`；分类端点只含本分类工具技能），不混入 SkillHub 外部技能；独立服务 `/api/v2/skills/mcp` 保留用于 SkillHub 外部技能。Web `/mcp` 保留原工具管理并新增内置接口 Skills 面板。 |
 | 审批 | `require_approval=true` 时，`NewClients` 注入 `NewAccessApprover()`：技能正文进入上下文前经 WS5 `ApproveSkillAccess` → 审批 Broker/租约/审计，明确放行才加载；拒绝、超时、无审批通道、租约无效一律失败关闭（内容不进入上下文）。默认 `require_approval=false`（仅审计后放行）。 |
 
 ### 5.3 配置字段（`tools.mcp.skills`，全部可选、零值不落盘）
@@ -214,7 +214,7 @@
 
 > 状态（2026-12-17，chagent HEAD `5fa3ad8`）：WS5 引擎/租约/审批 Broker/审计/pico 帧、VFS/grant roots、`exec` 工作区化 + `program`/`args` 结构化模式均已实现并完成真实联调；审批链路（chagent → Client → Server → Web/Mole → Client → chagent）已贯通，支持按 `task_id` / `project_id` / `conversation_id` 归属与隔离。当前运行配置为 `enforce / server / ask`。**未新增独立 `exec_program` 工具**，仍统一为 `exec` 单工具结构化模式（工具名 `exec`，结构化参数 `program` + `args`）。
 > 契约：`agent/docs/contracts/access-control-ws5.md`；审批 UI：Web `/access`；Client 转发：`client/internal/connection/access_forwarder.go`。
-> Skills on MCP 真实示例与联调命令见 `examples/skills-on-mcp/README.md`（`skills-on-mcp-demo`；2026-12-17 真实 Server 验证：原内置 `/api/v1/mcp` 同时返回 172 个原工具 + Skills 扩展，分类 `/api/v2/agent/mcp` 返回 22 个工具 + 扩展；skills/list 共 114 个技能 / 3 页；chagent 真实 Manager 直连内置 `/api/v1/mcp` 加载 SKILL.md 与 `references/checklist.md` 通过）。
+> 内置接口 Skills 示例与联调命令见 `examples/skills-on-mcp/README.md`（`agent-list` 对应原 `agent_list`；2026-12-17 真实 Server 验证：原内置 `/api/v1/mcp` 同时返回 172 个原工具 + 172 个内置接口技能，分类 `/api/v2/agent/mcp` 返回 22 个工具 + 22 个本分类技能；技能目录不含 SkillHub 外部技能；chagent 真实 Manager 直连内置 `/api/v1/mcp` 加载 `agent-list` 的 SKILL.md 与 `references/schema.json` 通过）。
 
 | 环节 | 行为 |
 |---|---|
