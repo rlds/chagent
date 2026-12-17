@@ -384,6 +384,7 @@ func requestFromCall(call ToolCall, resource Resource, ops []Op) Request {
 		Resource:   resource,
 		Ops:        append([]Op(nil), ops...),
 		ArgsDigest: digest,
+		Args:       args,
 		Risk:       RiskForOps(ops),
 	}
 }

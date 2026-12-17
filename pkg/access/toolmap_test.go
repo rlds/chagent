@@ -118,3 +118,17 @@ func TestRiskForOps(t *testing.T) {
 		t.Fatalf("exec risk = %q", got)
 	}
 }
+
+func TestRequestForToolPreservesConcreteArgs(t *testing.T) {
+	args := map[string]any{"program": "/bin/echo", "args": []any{"concrete-param"}}
+	request, governed := access.RequestForTool(access.ToolCall{Tool: "exec_program", Args: args})
+	if !governed {
+		t.Fatal("exec_program 应受访问控制管辖")
+	}
+	if got := request.Args["program"]; got != "/bin/echo" {
+		t.Fatalf("具体参数 program = %v", got)
+	}
+	if request.ArgsDigest == "" {
+		t.Fatal("参数摘要仍必须保留用于租约校验")
+	}
+}

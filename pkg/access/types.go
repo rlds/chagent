@@ -225,6 +225,9 @@ type Request struct {
 	Ops      []Op     `json:"ops"`
 	// ArgsDigest 是参数摘要（sha256:<hex>），绑定审批内容，防参数替换。
 	ArgsDigest string `json:"args_digest,omitempty"`
+	// Args 是本次工具调用的具体参数，供审批人查看实际执行内容。
+	// 摘要仍用于租约绑定校验，Args 不参与授权判定。
+	Args map[string]any `json:"args,omitempty"`
 	// Risk 是风险等级。
 	Risk Risk `json:"risk,omitempty"`
 	// Reason 是模型给出的申请理由（不可信，仅展示）。

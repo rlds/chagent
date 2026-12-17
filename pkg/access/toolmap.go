@@ -69,6 +69,7 @@ func RequestForTool(call ToolCall) (Request, bool) {
 		Tool:       name,
 		ToolCallID: call.ToolCallID,
 		ArgsDigest: ArgsDigest(args),
+		Args:       args,
 	}
 
 	if spec, ok := fsToolOps[name]; ok {
@@ -112,8 +113,8 @@ func RequestForTool(call ToolCall) (Request, bool) {
 		return request, true
 	}
 
-	// MCP 工具（注册名为 mcp_<server>_<tool>）：遵循 external_access 默认策略，
-	// 显式 deny/ask grant 优先。
+	// MCP 工具（注册名为 mcp_<server>_<tool>）：已配置且启用即默认可用，
+	// 不进入审批；显式 deny grant 仍优先。
 	if strings.HasPrefix(name, "mcp_") {
 		server, tool := call.MCPServer, call.MCPTool
 		if server == "" && tool == "" {

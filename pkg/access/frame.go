@@ -87,18 +87,19 @@ func (f Frame) Validate() error {
 
 // AccessRequestPayload 是 access.request 的载荷。
 type AccessRequestPayload struct {
-	RequestID      string   `json:"request_id"`
-	AgentID        string   `json:"agent_id,omitempty"`
-	SessionKey     string   `json:"session_key,omitempty"`
-	TurnID         string   `json:"turn_id,omitempty"`
-	Tool           string   `json:"tool,omitempty"`
-	ToolCallID     string   `json:"tool_call_id,omitempty"`
-	Resource       Resource `json:"resource"`
-	Ops            []Op     `json:"ops"`
-	ArgsDigest     string   `json:"args_digest,omitempty"`
-	Risk           string   `json:"risk,omitempty"`
-	Reason         string   `json:"reason,omitempty"`
-	TTLHintSeconds int      `json:"ttl_hint_seconds,omitempty"`
+	RequestID      string         `json:"request_id"`
+	AgentID        string         `json:"agent_id,omitempty"`
+	SessionKey     string         `json:"session_key,omitempty"`
+	TurnID         string         `json:"turn_id,omitempty"`
+	Tool           string         `json:"tool,omitempty"`
+	ToolCallID     string         `json:"tool_call_id,omitempty"`
+	Resource       Resource       `json:"resource"`
+	Ops            []Op           `json:"ops"`
+	ArgsDigest     string         `json:"args_digest,omitempty"`
+	Args           map[string]any `json:"args,omitempty"`
+	Risk           string         `json:"risk,omitempty"`
+	Reason         string         `json:"reason,omitempty"`
+	TTLHintSeconds int            `json:"ttl_hint_seconds,omitempty"`
 }
 
 // AccessDecisionPayload 是 access.decision 的载荷。
@@ -139,6 +140,7 @@ func NewAccessRequestFrame(req Request, ttlHintSeconds int) (Frame, error) {
 		Resource:       req.Resource,
 		Ops:            append([]Op(nil), req.Ops...),
 		ArgsDigest:     req.ArgsDigest,
+		Args:           req.Args,
 		Risk:           string(req.Risk),
 		Reason:         req.Reason,
 		TTLHintSeconds: ttlHintSeconds,

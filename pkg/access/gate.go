@@ -407,7 +407,7 @@ func (e *Engine) Check(ctx context.Context, req Request) (Decision, *Lease, erro
 	// 6) 默认策略。
 	def := policy.EvaluateDefault(ctxEval)
 	if def.kind == DecisionAllow {
-		// default=allow 时（含显式允许的 MCP）放行并写审计。
+		// MCP 默认放行；其他 default=allow 场景放行并写审计。
 		if audit != nil {
 			audit.Record(Event{
 				EventType:  EventUse,
