@@ -213,6 +213,7 @@
 
 > 状态（2026-12-17，chagent HEAD `5fa3ad8`）：WS5 引擎/租约/审批 Broker/审计/pico 帧、VFS/grant roots、`exec` 工作区化 + `program`/`args` 结构化模式均已实现并完成真实联调；审批链路（chagent → Client → Server → Web/Mole → Client → chagent）已贯通，支持按 `task_id` / `project_id` / `conversation_id` 归属与隔离。当前运行配置为 `enforce / server / ask`。**未新增独立 `exec_program` 工具**，仍统一为 `exec` 单工具结构化模式（工具名 `exec`，结构化参数 `program` + `args`）。
 > 契约：`agent/docs/contracts/access-control-ws5.md`；审批 UI：Web `/access`；Client 转发：`client/internal/connection/access_forwarder.go`。
+> Skills on MCP 真实示例与联调命令见 `examples/skills-on-mcp/README.md`（`skills-on-mcp-demo`；2026-12-17 真实 Server 验证：discover 声明 Skills 扩展/resources，skills/list 共 114 个技能 / 3 页，chagent 真实 Manager 加载 SKILL.md 与 `references/checklist.md` 通过）。
 
 | 环节 | 行为 |
 |---|---|
