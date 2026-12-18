@@ -819,6 +819,10 @@ type WebToolsConfig struct {
 	FetchLimitBytes      int64               `yaml:"-" json:"fetch_limit_bytes,omitempty"`
 	Format               string              `yaml:"-" json:"format,omitempty"`
 	PrivateHostWhitelist FlexibleStringSlice `yaml:"-" json:"private_host_whitelist,omitempty"`
+	// PrivateHostGuardEnabled 控制是否启用回环/私网/链路本地/云元数据目标校验（SSRF 基线）。
+	// 默认 false：关闭域名/私网白名单校验，允许任意 http/https 目标请求通过、不拦截；
+	// 设为 true 时才恢复原有基线：仅放行 private_host_whitelist 与 pico allowed_hosts 中的 IP/CIDR。
+	PrivateHostGuardEnabled bool `yaml:"-" json:"private_host_guard_enabled,omitempty"`
 }
 
 // WebSearchConfig 定义 web_search 工具本身：chagent 不内置搜索引擎，

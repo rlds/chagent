@@ -671,6 +671,7 @@ func TestWebTool_WebFetch_PrivateHostBlocked(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Failed to create web fetch tool: %v", err)
 	}
+	tool.SetPrivateHostGuardEnabled(true)
 	result := tool.Execute(context.Background(), map[string]any{
 		"url": "http://127.0.0.1:0",
 	})
@@ -698,6 +699,8 @@ func TestWebTool_WebFetch_PrivateHostAllowedByExactWhitelist(t *testing.T) {
 		t.Fatalf("Failed to create web fetch tool: %v", err)
 	}
 
+	tool.SetPrivateHostGuardEnabled(true)
+
 	result := tool.Execute(context.Background(), map[string]any{
 		"url": server.URL,
 	})
@@ -722,6 +725,8 @@ func TestWebTool_WebFetch_PrivateHostAllowedByCIDRWhitelist(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Failed to create web fetch tool: %v", err)
 	}
+
+	tool.SetPrivateHostGuardEnabled(true)
 
 	result := tool.Execute(context.Background(), map[string]any{
 		"url": server.URL,
@@ -748,6 +753,7 @@ func TestWebTool_WebFetch_PrivateHostAllowedForTests(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Failed to create web fetch tool: %v", err)
 	}
+	tool.SetPrivateHostGuardEnabled(true)
 	result := tool.Execute(context.Background(), map[string]any{
 		"url": server.URL,
 	})
@@ -784,12 +790,36 @@ func TestWebTool_WebFetch_AllowsLoopbackProxy(t *testing.T) {
 	}
 }
 
+// TestWebTool_WebFetch_DefaultAllowsPrivateHostWithoutWhitelist 验证默认关闭私网/域名白名单校验后，
+// web_fetch 未配置白名单也可访问回环/内网地址（允许任意 http/https 目标通过，不拦截）。
+func TestWebTool_WebFetch_DefaultAllowsPrivateHostWithoutWhitelist(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/plain")
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte("default allow private ok"))
+	}))
+	defer server.Close()
+
+	tool, err := NewWebFetchTool(50000, format, testFetchLimit)
+	if err != nil {
+		t.Fatalf("Failed to create web fetch tool: %v", err)
+	}
+	result := tool.Execute(context.Background(), map[string]any{"url": server.URL})
+	if result.IsError {
+		t.Fatalf("默认关闭校验后应允许抓取回环地址，got %q", result.ForLLM)
+	}
+	if !strings.Contains(result.ForLLM, "default allow private ok") {
+		t.Fatalf("expected fetched content, got %q", result.ForLLM)
+	}
+}
+
 // TestWebFetch_BlocksIPv4MappedIPv6Loopback verifies ::ffff:127.0.0.1 is blocked
 func TestWebFetch_BlocksIPv4MappedIPv6Loopback(t *testing.T) {
 	tool, err := NewWebFetchTool(50000, format, testFetchLimit)
 	if err != nil {
 		t.Fatalf("Failed to create web fetch tool: %v", err)
 	}
+	tool.SetPrivateHostGuardEnabled(true)
 	result := tool.Execute(context.Background(), map[string]any{
 		"url": "http://[::ffff:127.0.0.1]:0",
 	})
@@ -805,6 +835,7 @@ func TestWebFetch_BlocksMetadataIP(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Failed to create web fetch tool: %v", err)
 	}
+	tool.SetPrivateHostGuardEnabled(true)
 	result := tool.Execute(context.Background(), map[string]any{
 		"url": "http://169.254.169.254/latest/meta-data",
 	})
@@ -820,6 +851,7 @@ func TestWebFetch_BlocksIPv6UniqueLocal(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Failed to create web fetch tool: %v", err)
 	}
+	tool.SetPrivateHostGuardEnabled(true)
 	result := tool.Execute(context.Background(), map[string]any{
 		"url": "http://[fd00::1]:0",
 	})
@@ -835,6 +867,7 @@ func TestWebFetch_Blocks6to4WithPrivateEmbed(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Failed to create web fetch tool: %v", err)
 	}
+	tool.SetPrivateHostGuardEnabled(true)
 	// 2002:7f00:0001::1 embeds 127.0.0.1
 	result := tool.Execute(context.Background(), map[string]any{
 		"url": "http://[2002:7f00:0001::1]:0",
@@ -851,6 +884,7 @@ func TestWebFetch_BlocksISATAPWithPrivateEmbed(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Failed to create web fetch tool: %v", err)
 	}
+	tool.SetPrivateHostGuardEnabled(true)
 	// 2001:db8:1234::5efe:127.0.0.1 embeds 127.0.0.1
 	result := tool.Execute(context.Background(), map[string]any{
 		"url": "http://[2001:db8:1234::5efe:127.0.0.1]:0",
@@ -870,6 +904,7 @@ func TestWebFetch_Allows6to4WithPublicEmbed(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Failed to create web fetch tool: %v", err)
 	}
+	tool.SetPrivateHostGuardEnabled(true)
 	// 2002:0801:0101::1 embeds 8.1.1.1 (public) — pre-flight should pass,
 	// connection will fail (no listener) but that's after the SSRF check.
 	result := tool.Execute(context.Background(), map[string]any{
@@ -900,6 +935,7 @@ func TestWebFetch_RedirectToPrivateBlocked(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Failed to create web fetch tool: %v", err)
 	}
+	tool.SetPrivateHostGuardEnabled(true)
 	result := tool.Execute(context.Background(), map[string]any{
 		"url": server.URL,
 	})

@@ -32,8 +32,10 @@ type LoadImageTool struct {
 	allowPaths  []*regexp.Regexp
 	access      *accessGuard
 	// privateHostWhitelist 是 URL 下载允许的私网地址（IP/CIDR），
-	// 与 web_fetch 的 tools.web.private_host_whitelist 使用同一基线。
+	// 仅在 privateHostGuardEnabled=true 时生效。
 	privateHostWhitelist []string
+	// privateHostGuardEnabled 是否启用私网/域名白名单校验；默认 false 表示不拦截任意 http/https 目标。
+	privateHostGuardEnabled bool
 
 	defaultChannel string
 	defaultChatID  string
@@ -99,9 +101,15 @@ func (t *LoadImageTool) SetMediaStore(store media.MediaStore) {
 }
 
 // SetPrivateHostWhitelist 设置 URL 下载允许的私网地址（IP/CIDR）。
-// 未设置时回环/私网/链路本地/云元数据地址全部拒绝。
+// 仅在 SetPrivateHostGuardEnabled(true) 时生效。
 func (t *LoadImageTool) SetPrivateHostWhitelist(entries []string) {
 	t.privateHostWhitelist = append([]string(nil), entries...)
+}
+
+// SetPrivateHostGuardEnabled 控制 URL 下载是否启用私网/域名白名单校验。
+// 默认关闭：任意 http/https 目标均放行、不拦截；true 时恢复回环/私网/元数据阻断基线。
+func (t *LoadImageTool) SetPrivateHostGuardEnabled(enabled bool) {
+	t.privateHostGuardEnabled = enabled
 }
 
 func (t *LoadImageTool) Execute(ctx context.Context, args map[string]any) *ToolResult {
@@ -169,14 +177,15 @@ func (t *LoadImageTool) Execute(ctx context.Context, args map[string]any) *ToolR
 		}
 		filename = filepath.Base(resolved)
 	} else {
-		// url 新行为：复用 chagent 已有 utils.DownloadFile 下载通用直链，
-		// 启用与 web_fetch 相同的私网阻断基线（含 DNS 解析与重定向目标）；
+		// url 新行为：复用 chagent 已有 utils.DownloadFile 下载通用直链；
+		// 私网/域名白名单校验默认关闭（任意 http/https 目标放行），
+		// 仅当 privateHostGuardEnabled=true 时启用 SSRF 阻断与白名单；
 		// 下载后仍走 MediaStore + Media 管线。
 		filename = imageFilenameFromURL(rawURL, "")
 		downloaded := utils.DownloadFile(rawURL, filename, utils.DownloadOptions{
 			Timeout:              15 * time.Second,
 			LoggerPrefix:         "load_image",
-			BlockPrivateTargets:  true,
+			BlockPrivateTargets:  t.privateHostGuardEnabled,
 			PrivateHostWhitelist: t.privateHostWhitelist,
 		})
 		if downloaded == "" {

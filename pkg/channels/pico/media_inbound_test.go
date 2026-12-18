@@ -412,7 +412,7 @@ func TestHandleMessageSend_DownloadsTextLinkFile(t *testing.T) {
 	}
 }
 
-// newMediaGuardTestChannel 构造用于 SSRF 测试的 pico 渠道。
+// newMediaGuardTestChannel 构造显式开启私网/域名白名单校验的 pico 渠道，用于验证选择性启用后的 SSRF 基线。
 func newMediaGuardTestChannel(t *testing.T, mediaCfg config.PicoMediaDownloadConfig, whitelist []string) *PicoChannel {
 	t.Helper()
 	bc := &config.Channel{Type: config.ChannelPico, Enabled: true}
@@ -422,6 +422,7 @@ func newMediaGuardTestChannel(t *testing.T, mediaCfg config.PicoMediaDownloadCon
 		bc, cfg, bus.NewMessageBus(),
 		WithWorkspace(t.TempDir()),
 		WithPrivateHostWhitelist(whitelist),
+		WithPrivateHostGuardEnabled(true),
 	)
 	if err != nil {
 		t.Fatalf("NewPicoChannel: %v", err)
@@ -515,6 +516,75 @@ func TestPrepareInboundMedia_AllowsWhitelistedLoopback(t *testing.T) {
 	})
 	if err != nil {
 		t.Fatalf("whitelisted loopback must succeed: %v", err)
+	}
+	if len(media) != 1 || !strings.HasPrefix(media[0], "data:image/png;base64,") {
+		t.Fatalf("media = %#v, want png data URL", media)
+	}
+}
+
+// TestPrepareInboundMedia_DefaultAllowsLoopbackWithoutWhitelist 验证默认关闭私网/域名白名单校验后，
+// 未配置白名单也可下载回环/内网地址（允许任意 http/https 目标通过，不拦截）。
+func TestPrepareInboundMedia_DefaultAllowsLoopbackWithoutWhitelist(t *testing.T) {
+	var hits atomic.Int64
+	png := testPNGBytes(t)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits.Add(1)
+		w.Header().Set("Content-Type", "image/png")
+		_, _ = w.Write(png)
+	}))
+	defer srv.Close()
+
+	bc := &config.Channel{Type: config.ChannelPico, Enabled: true}
+	cfg := &config.PicoSettings{}
+	cfg.SetToken("test-token")
+	ch, err := NewPicoChannel(bc, cfg, bus.NewMessageBus(), WithWorkspace(t.TempDir()))
+	if err != nil {
+		t.Fatalf("NewPicoChannel: %v", err)
+	}
+	ch.ctx = context.Background()
+
+	media, _, err := ch.prepareInboundMedia(context.Background(), map[string]any{
+		"media": []any{srv.URL + "/image.png"},
+	})
+	if err != nil {
+		t.Fatalf("默认关闭校验后回环图片应可下载: %v", err)
+	}
+	if hits.Load() == 0 {
+		t.Fatal("应实际向回环目标发起下载请求")
+	}
+	if len(media) != 1 || !strings.HasPrefix(media[0], "data:image/png;base64,") {
+		t.Fatalf("media = %#v, want png data URL", media)
+	}
+}
+
+// TestPrepareInboundTextLinks_DefaultAllowsLoopbackWithoutWhitelist 验证 Pico 正文附件直链下载
+// 默认不拦截内网/回环地址，直接放行任意 http/https 链接。
+func TestPrepareInboundTextLinks_DefaultAllowsLoopbackWithoutWhitelist(t *testing.T) {
+	var hits atomic.Int64
+	png := testPNGBytes(t)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits.Add(1)
+		w.Header().Set("Content-Type", "image/png")
+		_, _ = w.Write(png)
+	}))
+	defer srv.Close()
+
+	bc := &config.Channel{Type: config.ChannelPico, Enabled: true}
+	cfg := &config.PicoSettings{}
+	cfg.SetToken("test-token")
+	ch, err := NewPicoChannel(bc, cfg, bus.NewMessageBus(), WithWorkspace(t.TempDir()))
+	if err != nil {
+		t.Fatalf("NewPicoChannel: %v", err)
+	}
+	ch.ctx = context.Background()
+
+	content := "[图片1] " + srv.URL + "/image.png"
+	_, media, err := ch.prepareInboundTextLinks(context.Background(), content)
+	if err != nil {
+		t.Fatalf("默认关闭校验后正文图片直链应可下载: %v", err)
+	}
+	if hits.Load() == 0 {
+		t.Fatal("应实际向回环目标发起下载请求")
 	}
 	if len(media) != 1 || !strings.HasPrefix(media[0], "data:image/png;base64,") {
 		t.Fatalf("media = %#v, want png data URL", media)

@@ -200,18 +200,19 @@ Hook 是可选能力：不配置 hooks 时无需任何外部配置，也不会�
 `hooks.defaults` 的超时时间有默认值（observer 500ms / interceptor 5000ms /
 approval 60000ms）。`hooks.enabled` 默认 true，但没有定义 hook 时无副作用。
 
-## 网络访问安全（SSRF）
+## 网络访问安全（SSRF，默认关闭校验）
 
-`web_fetch`、`load_image` 远程 URL、pico 入站 `media`/`attachments` 与正文链接下载统一使用
-`BlockPrivateTargets` 基线：回环、私网、链路本地与云元数据地址默认阻断，DNS 解析与每次
-重定向都校验。私网访问只允许显式白名单：
+`web_fetch`、`load_image` 远程 URL、pico 入站 `media`/`attachments` 与正文链接下载默认
+**关闭私网/域名白名单校验**：任意 http/https 目标（含回环、私网、链路本地、云元数据地址）
+均允许请求通过，不拦截。
 
-| 配置 | 作用 |
-|---|---|
-| `tools.web.private_host_whitelist` | `web_fetch`/`load_image`/pico 入站共用，元素为 IP 或 CIDR |
-| `channels.pico.media_download.allowed_hosts` | pico 入站额外放行清单（与上者叠加） |
+| 配置 | 默认 | 作用 |
+|---|---|---|
+| `tools.web.private_host_guard_enabled` | `false` | 是否启用私网/域名白名单校验；`false` 时全部放行，`true` 时恢复 `BlockPrivateTargets` 基线（DNS 解析与每次重定向都校验） |
+| `tools.web.private_host_whitelist` | `[]` | 仅 `private_host_guard_enabled=true` 时生效；`web_fetch`/`load_image`/pico 入站共用，元素为 IP 或 CIDR |
+| `channels.pico.media_download.allowed_hosts` | `[]` | 仅开启校验时生效；pico 入站额外放行清单（与上者叠加） |
 
-白名单配置非法时降级为“无白名单”：公网仍可下载、私网全部阻断（失败关闭）。
+开启校验后，白名单配置非法时降级为“无白名单”：公网仍可下载、私网全部阻断（失败关闭）。
 
 ## 注册位置
 

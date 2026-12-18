@@ -92,12 +92,15 @@ func (c *PicoChannel) inboundDownloadWhitelist() []string {
 	return entries
 }
 
-// inboundDownloadOptions 构造启用 SSRF 基线的下载参数。
+// inboundDownloadOptions 构造入站下载参数。
+// 私网/域名白名单校验默认关闭（BlockPrivateTargets=false），任意 http/https 目标均放行；
+// 仅当 privateHostGuardEnabled=true 时启用 SSRF 基线并叠加显式白名单。
 func (c *PicoChannel) inboundDownloadOptions(loggerPrefix string) utils.DownloadOptions {
+	guardEnabled := c != nil && c.privateHostGuardEnabled
 	return utils.DownloadOptions{
 		Timeout:              inboundDownloadTimeout,
 		LoggerPrefix:         loggerPrefix,
-		BlockPrivateTargets:  true,
+		BlockPrivateTargets:  guardEnabled,
 		PrivateHostWhitelist: c.inboundDownloadWhitelist(),
 	}
 }
@@ -109,8 +112,8 @@ func (c *PicoChannel) inboundDownloadOptions(loggerPrefix string) utils.Download
 //   - http(s) URL 文件用 utils.DownloadFile 下载后移动到 workspace 的
 //     .chagent/attachments/<safe-name>，返回追加到 content 末尾的附件说明。
 //
-// 下载统一走 BlockPrivateTargets 基线：先校验 URL，再在 DNS 解析与每次重定向时
-// 阻断回环/私网/链路本地/云元数据地址；显式白名单（IP/CIDR）除外。
+// 下载默认不做私网白名单拦截（任意 http/https 目标均放行）；仅当启用
+// privateHostGuardEnabled 时才走 BlockPrivateTargets 基线并在 DNS/重定向时阻断。
 func (c *PicoChannel) prepareInboundMedia(ctx context.Context, payload map[string]any) ([]string, string, error) {
 	if len(payload) == 0 {
 		return nil, "", nil

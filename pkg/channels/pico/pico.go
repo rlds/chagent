@@ -284,6 +284,9 @@ type PicoChannel struct {
 	// privateHostWhitelist 是入站 URL 下载的私网白名单（IP/CIDR），
 	// 与 web_fetch 的 tools.web.private_host_whitelist 共用同一基线。
 	privateHostWhitelist []string
+	// privateHostGuardEnabled 控制入站 URL 下载是否启用私网/域名白名单校验。
+	// 默认 false：不拦截，允许任意 http/https 目标；true 时恢复原有 SSRF 基线。
+	privateHostGuardEnabled bool
 
 	// 写泵与慢消费者统计（观测用，原子计数）。
 	writeQueueDrops    atomic.Uint64
@@ -305,10 +308,18 @@ func WithWorkspace(path string) PicoChannelOption {
 }
 
 // WithPrivateHostWhitelist 注入入站 URL 下载允许的私网地址（IP/CIDR）。
-// 未注入时默认阻断回环/私网/链路本地/元数据地址。
+// 仅在 WithPrivateHostGuardEnabled(true) 启用校验时生效。
 func WithPrivateHostWhitelist(entries []string) PicoChannelOption {
 	return func(c *PicoChannel) {
 		c.privateHostWhitelist = append([]string(nil), entries...)
+	}
+}
+
+// WithPrivateHostGuardEnabled 控制入站 URL 下载是否启用私网/域名白名单校验。
+// 默认关闭（false）：任意 http/https 目标均放行、不拦截；true 才恢复原有 SSRF 基线。
+func WithPrivateHostGuardEnabled(enabled bool) PicoChannelOption {
+	return func(c *PicoChannel) {
+		c.privateHostGuardEnabled = enabled
 	}
 }
 

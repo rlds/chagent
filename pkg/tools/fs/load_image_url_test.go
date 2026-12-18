@@ -181,6 +181,7 @@ func TestLoadImage_URLBlocksPrivateTargetWithoutWhitelist(t *testing.T) {
 
 	store := media.NewFileMediaStore()
 	tool := NewLoadImageTool(t.TempDir(), false, 0, store)
+	tool.SetPrivateHostGuardEnabled(true)
 	ctx := WithToolContext(context.Background(), "pico", "chat-url")
 
 	result := tool.Execute(ctx, map[string]any{"url": srv.URL + "/photo.png"})
@@ -196,6 +197,7 @@ func TestLoadImage_URLBlocksPrivateTargetWithoutWhitelist(t *testing.T) {
 func TestLoadImage_URLBlocksLocalhostIPv6AndMetadata(t *testing.T) {
 	store := media.NewFileMediaStore()
 	tool := NewLoadImageTool(t.TempDir(), false, 0, store)
+	tool.SetPrivateHostGuardEnabled(true)
 	ctx := WithToolContext(context.Background(), "pico", "chat-url")
 
 	for _, rawURL := range []string{
@@ -220,6 +222,7 @@ func TestLoadImage_URLBlocksRedirectToPrivateTarget(t *testing.T) {
 
 	store := media.NewFileMediaStore()
 	tool := NewLoadImageTool(t.TempDir(), false, 0, store)
+	tool.SetPrivateHostGuardEnabled(true)
 	// 只放行首跳的 127.0.0.1，重定向目标 169.254.169.254 仍应被阻断。
 	tool.SetPrivateHostWhitelist([]string{"127.0.0.1"})
 	ctx := WithToolContext(context.Background(), "pico", "chat-url")
@@ -227,5 +230,29 @@ func TestLoadImage_URLBlocksRedirectToPrivateTarget(t *testing.T) {
 	result := tool.Execute(ctx, map[string]any{"url": srv.URL + "/redirect.png"})
 	if !result.IsError || !strings.Contains(result.ForLLM, "下载图片失败") {
 		t.Fatalf("redirect to metadata must be blocked, got %q", result.ForLLM)
+	}
+}
+
+// TestLoadImage_URLDefaultAllowsLoopbackWithoutWhitelist 验证默认关闭私网/域名白名单校验后，
+// load_image 下载回环/内网图片不拦截，允许任意 http/https 目标通过。
+func TestLoadImage_URLDefaultAllowsLoopbackWithoutWhitelist(t *testing.T) {
+	var hits atomic.Int64
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits.Add(1)
+		w.Header().Set("Content-Type", "image/png")
+		_, _ = w.Write(loadImageTestPNG(t))
+	}))
+	defer srv.Close()
+
+	store := media.NewFileMediaStore()
+	tool := NewLoadImageTool(t.TempDir(), false, 0, store)
+	ctx := WithToolContext(context.Background(), "pico", "chat-url")
+
+	result := tool.Execute(ctx, map[string]any{"url": srv.URL + "/photo.png"})
+	if result.IsError {
+		t.Fatalf("默认关闭校验后应允许下载回环图片，got %q", result.ForLLM)
+	}
+	if hits.Load() == 0 {
+		t.Fatal("应实际向回环目标发起下载请求")
 	}
 }

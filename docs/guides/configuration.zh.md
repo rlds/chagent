@@ -121,10 +121,11 @@ pico 通道内置：`config.json` 不需要 `channels` 与 token。网关与外�
 | `tools.allow_write_paths` | [] | 工作区外写入的必要显式授权（glob） |
 | `tools.exec.enable_deny_patterns` | true | 危险命令模式拦截 |
 
-网络访问安全基线（S-04）：
+网络访问安全（S-04，默认关闭校验）：
 
-- `web_fetch`、`load_image` 远程 URL、pico 入站图片/文件下载与正文链接下载统一启用 `BlockPrivateTargets`：回环、私网、链路本地、云元数据地址默认阻断，DNS 解析与每次重定向都校验。
-- 私网白名单只接受显式 IP/CIDR：`tools.web.private_host_whitelist`；pico 入站还会叠加 `channels.pico.media_download.allowed_hosts`（既有配置，现作为显式放行）。白名单配置非法时降级为“无白名单”（公网可下载、私网全阻断）。
+- `tools.web.private_host_guard_enabled` 默认 `false`：**关闭私网/域名白名单校验，允许任意 http/https 目标请求通过，不拦截**（包括回环、私网、链路本地、云元数据地址）。`web_fetch`、`load_image` 远程 URL、pico 入站图片/文件下载与正文链接下载均遵循该开关。
+- 如需恢复原有 SSRF 基线，在运行 Agent 的 chagent 本地配置中显式设置 `tools.web.private_host_guard_enabled: true`：此时 `web_fetch`、`load_image`、pico 入站统一切换为 `BlockPrivateTargets`，先校验 URL，再在 DNS 解析与每次重定向时阻断回环/私网/链路本地/云元数据地址。
+- 白名单仅在开启校验后生效，且只接受显式 IP/CIDR：`tools.web.private_host_whitelist`；pico 入站还会叠加 `channels.pico.media_download.allowed_hosts`。白名单配置非法时降级为“无白名单”（开启校验时公网可下载、私网全阻断）。
 - pico 入站 WebSocket 单帧读取上限为 16MiB（`PicoMaxInboundFrameBytes`）；超过上限的帧由连接层直接拒绝。
 
 MCP 工具不需要 `tools.mcp.enabled=true`：只要配置 `tools.mcp.servers` 就自动激活；

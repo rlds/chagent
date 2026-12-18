@@ -2056,6 +2056,8 @@ type WebFetchTool struct {
 	format          string
 	fetchLimitBytes int64
 	whitelist       *utils.PrivateHostWhitelist
+	// privateHostGuardEnabled 是否启用私网/域名白名单校验；默认 false 表示任意 http/https 目标放行。
+	privateHostGuardEnabled *bool
 }
 
 func NewWebFetchTool(maxChars int, format string, fetchLimitBytes int64) (*WebFetchTool, error) {
@@ -2063,8 +2065,7 @@ func NewWebFetchTool(maxChars int, format string, fetchLimitBytes int64) (*WebFe
 	return NewWebFetchToolWithConfig(maxChars, "", format, fetchLimitBytes, nil)
 }
 
-// allowPrivateWebFetchHosts 控制是否允许回环 / 私有主机。
-// 正常运行时该值为 false，以减少 SSRF 暴露面，测试可以临时覆盖它。
+// allowPrivateWebFetchHosts 仅用于测试临时放行回环 / 私有主机。
 var allowPrivateWebFetchHosts atomic.Bool
 
 func NewWebFetchToolWithProxy(
@@ -2091,12 +2092,14 @@ func NewWebFetchToolWithConfig(
 	if err != nil {
 		return nil, fmt.Errorf("failed to parse web fetch private host whitelist: %w", err)
 	}
+	// 私网/域名白名单校验默认关闭：AllowPrivateHosts 返回 true，任意 http/https 目标均放行。
+	guardEnabled := new(bool)
 	client, err := utils.CreateSafeHTTPClient(utils.SafeHTTPClientOptions{
 		ProxyURL:             proxy,
 		Timeout:              fetchTimeout,
 		PrivateHostWhitelist: privateHostWhitelist,
 		AllowPrivateHosts: func() bool {
-			return allowPrivateWebFetchHosts.Load()
+			return !*guardEnabled || allowPrivateWebFetchHosts.Load()
 		},
 		MaxRedirects: maxRedirects,
 	})
@@ -2107,13 +2110,30 @@ func NewWebFetchToolWithConfig(
 		fetchLimitBytes = 10 * 1024 * 1024 // 安全兜底值
 	}
 	return &WebFetchTool{
-		maxChars:        maxChars,
-		proxy:           proxy,
-		client:          client,
-		format:          format,
-		fetchLimitBytes: fetchLimitBytes,
-		whitelist:       whitelist,
+		maxChars:                maxChars,
+		proxy:                   proxy,
+		client:                  client,
+		format:                  format,
+		fetchLimitBytes:         fetchLimitBytes,
+		whitelist:               whitelist,
+		privateHostGuardEnabled: guardEnabled,
 	}, nil
+}
+
+// SetPrivateHostGuardEnabled 控制是否启用私网/域名白名单校验。
+// 默认关闭：任意 http/https 目标均放行、不拦截；true 时恢复原有 SSRF 阻断与白名单语义。
+func (t *WebFetchTool) SetPrivateHostGuardEnabled(enabled bool) {
+	if t == nil {
+		return
+	}
+	if t.privateHostGuardEnabled == nil {
+		t.privateHostGuardEnabled = new(bool)
+	}
+	*t.privateHostGuardEnabled = enabled
+}
+
+func (t *WebFetchTool) privateHostGuardOn() bool {
+	return t != nil && t.privateHostGuardEnabled != nil && *t.privateHostGuardEnabled
 }
 
 func (t *WebFetchTool) Name() string {
@@ -2165,7 +2185,7 @@ func (t *WebFetchTool) Execute(ctx context.Context, args map[string]any) *ToolRe
 	// 真正的 SSRF 防护是连接时的 newSafeDialContext。
 	hostname := parsedURL.Hostname()
 	if utils.IsObviousPrivateHost(hostname, t.whitelist, func() bool {
-		return allowPrivateWebFetchHosts.Load()
+		return !t.privateHostGuardOn() || allowPrivateWebFetchHosts.Load()
 	}) {
 		return ErrorResult("不允许抓取私有或本地网络地址")
 	}

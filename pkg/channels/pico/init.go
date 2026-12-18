@@ -20,14 +20,16 @@ func init() {
 				return nil, channels.ErrSendFailed
 			}
 			// 注入 workspace：URL 文件附件落盘到 <workspace>/.chagent/attachments。
-			// 注入与 web_fetch 相同的私网白名单：入站 URL 下载默认阻断内网/元数据地址，
-			// 仅放行显式配置的 IP/CIDR（channels.pico.media_download.allowed_hosts 另行叠加）。
+			// 私网/域名白名单校验默认关闭：任意 http/https 目标均放行；
+			// 仅当 tools.web.private_host_guard_enabled=true 时恢复阻断基线，
+			// 并叠加显式 IP/CIDR 白名单（channels.pico.media_download.allowed_hosts）。
 			ch, err := NewPicoChannel(
 				bc,
 				c,
 				b,
 				WithWorkspace(cfg.WorkspacePath()),
 				WithPrivateHostWhitelist(cfg.Tools.Web.PrivateHostWhitelist),
+				WithPrivateHostGuardEnabled(cfg.Tools.Web.PrivateHostGuardEnabled),
 			)
 			if err != nil {
 				return nil, err

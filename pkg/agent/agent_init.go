@@ -156,6 +156,7 @@ func registerSharedTools(
 			if err != nil {
 				logger.ErrorCF("agent", "Failed to create web fetch tool", map[string]any{"error": err.Error()})
 			} else {
+				fetchTool.SetPrivateHostGuardEnabled(cfg.Tools.Web.PrivateHostGuardEnabled)
 				agent.Tools.Register(fetchTool)
 			}
 		}
@@ -212,9 +213,10 @@ func registerSharedTools(
 				nil,
 				allowReadPaths,
 			)
-			// URL 图片下载启用与 web_fetch 相同的私网阻断基线；仅放行显式配置的
-			// tools.web.private_host_whitelist（IP/CIDR）。
+			// 私网/域名白名单校验默认关闭（任意 http/https 目标放行）；
+			// 仅当 tools.web.private_host_guard_enabled=true 时启用阻断基线并叠加白名单。
 			loadImageTool.SetPrivateHostWhitelist(cfg.Tools.Web.PrivateHostWhitelist)
+			loadImageTool.SetPrivateHostGuardEnabled(cfg.Tools.Web.PrivateHostGuardEnabled)
 			agent.Tools.Register(loadImageTool)
 		}
 
