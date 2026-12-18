@@ -2490,3 +2490,29 @@ type roundTripFunc func(*http.Request) (*http.Response, error)
 func (fn roundTripFunc) RoundTrip(req *http.Request) (*http.Response, error) {
 	return fn(req)
 }
+
+// TestWebTool_WebFetch_DefaultAllowsPrivateRedirect 验证默认关闭校验后，回环重定向到另一回环目标仍放行。
+func TestWebTool_WebFetch_DefaultAllowsPrivateRedirect(t *testing.T) {
+	target := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/plain")
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte("private redirect allowed"))
+	}))
+	defer target.Close()
+	redirector := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, target.URL+"/final", http.StatusFound)
+	}))
+	defer redirector.Close()
+
+	tool, err := NewWebFetchTool(50000, format, testFetchLimit)
+	if err != nil {
+		t.Fatalf("Failed to create web fetch tool: %v", err)
+	}
+	result := tool.Execute(context.Background(), map[string]any{"url": redirector.URL + "/start"})
+	if result.IsError {
+		t.Fatalf("默认关闭校验后重定向到回环目标应放行，got %q", result.ForLLM)
+	}
+	if !strings.Contains(result.ForLLM, "private redirect allowed") {
+		t.Fatalf("expected redirected content, got %q", result.ForLLM)
+	}
+}

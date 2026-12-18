@@ -590,3 +590,77 @@ func TestPrepareInboundTextLinks_DefaultAllowsLoopbackWithoutWhitelist(t *testin
 		t.Fatalf("media = %#v, want png data URL", media)
 	}
 }
+
+// TestPrepareInboundMedia_DefaultAllowsGIFAndBMP 验证默认放行时 GIF/BMP 图片链接也能下载并通过格式校验，
+// 不再因仅允许 jpeg/png/webp 而拦截。
+func TestPrepareInboundMedia_DefaultAllowsGIFAndBMP(t *testing.T) {
+	gifBytes := []byte("GIF89a\x01\x00\x01\x00\x00\x00\x00;")
+	bmpBytes := append([]byte("BM"), make([]byte, 54)...)
+	mux := http.NewServeMux()
+	mux.HandleFunc("/anim.gif", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "image/gif")
+		_, _ = w.Write(gifBytes)
+	})
+	mux.HandleFunc("/pic.bmp", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "image/bmp")
+		_, _ = w.Write(bmpBytes)
+	})
+	srv := httptest.NewServer(mux)
+	defer srv.Close()
+
+	bc := &config.Channel{Type: config.ChannelPico, Enabled: true}
+	cfg := &config.PicoSettings{}
+	cfg.SetToken("test-token")
+	ch, err := NewPicoChannel(bc, cfg, bus.NewMessageBus(), WithWorkspace(t.TempDir()))
+	if err != nil {
+		t.Fatalf("NewPicoChannel: %v", err)
+	}
+	ch.ctx = context.Background()
+
+	media, _, err := ch.prepareInboundMedia(context.Background(), map[string]any{
+		"media": []any{srv.URL + "/anim.gif", srv.URL + "/pic.bmp"},
+	})
+	if err != nil {
+		t.Fatalf("默认放行时 GIF/BMP 图片应可下载: %v", err)
+	}
+	if len(media) != 2 ||
+		!strings.HasPrefix(media[0], "data:image/gif;base64,") ||
+		!strings.HasPrefix(media[1], "data:image/bmp;base64,") {
+		t.Fatalf("media = %#v, want gif/bmp data URLs", media)
+	}
+}
+
+// TestPrepareInboundMedia_DefaultAllowsPrivateRedirect 验证默认关闭校验后，回环首跳重定向到内网/回环仍放行。
+func TestPrepareInboundMedia_DefaultAllowsPrivateRedirect(t *testing.T) {
+	var targetHits atomic.Int64
+	png := testPNGBytes(t)
+	target := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		targetHits.Add(1)
+		w.Header().Set("Content-Type", "image/png")
+		_, _ = w.Write(png)
+	}))
+	defer target.Close()
+	redirector := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, target.URL+"/image.png", http.StatusFound)
+	}))
+	defer redirector.Close()
+
+	bc := &config.Channel{Type: config.ChannelPico, Enabled: true}
+	cfg := &config.PicoSettings{}
+	cfg.SetToken("test-token")
+	ch, err := NewPicoChannel(bc, cfg, bus.NewMessageBus(), WithWorkspace(t.TempDir()))
+	if err != nil {
+		t.Fatalf("NewPicoChannel: %v", err)
+	}
+	ch.ctx = context.Background()
+
+	media, _, err := ch.prepareInboundMedia(context.Background(), map[string]any{
+		"media": []any{redirector.URL + "/redirect.png"},
+	})
+	if err != nil {
+		t.Fatalf("默认放行时重定向到回环目标应通过: %v", err)
+	}
+	if targetHits.Load() == 0 || len(media) != 1 || !strings.HasPrefix(media[0], "data:image/png;base64,") {
+		t.Fatalf("重定向下载结果异常: hits=%d media=%#v", targetHits.Load(), media)
+	}
+}

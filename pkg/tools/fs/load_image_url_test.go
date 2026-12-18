@@ -256,3 +256,29 @@ func TestLoadImage_URLDefaultAllowsLoopbackWithoutWhitelist(t *testing.T) {
 		t.Fatal("应实际向回环目标发起下载请求")
 	}
 }
+
+// TestLoadImage_URLDefaultAllowsPrivateRedirect 验证默认关闭校验后，回环地址重定向到另一回环目标仍放行。
+func TestLoadImage_URLDefaultAllowsPrivateRedirect(t *testing.T) {
+	var targetHits atomic.Int64
+	target := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		targetHits.Add(1)
+		w.Header().Set("Content-Type", "image/png")
+		_, _ = w.Write(loadImageTestPNG(t))
+	}))
+	defer target.Close()
+	redirector := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, target.URL+"/photo.png", http.StatusFound)
+	}))
+	defer redirector.Close()
+
+	store := media.NewFileMediaStore()
+	tool := NewLoadImageTool(t.TempDir(), false, 0, store)
+	ctx := WithToolContext(context.Background(), "pico", "chat-url")
+	result := tool.Execute(ctx, map[string]any{"url": redirector.URL + "/redirect.png"})
+	if result.IsError {
+		t.Fatalf("默认关闭校验后重定向到回环目标应放行，got %q", result.ForLLM)
+	}
+	if targetHits.Load() == 0 {
+		t.Fatal("应实际请求重定向后的目标地址")
+	}
+}

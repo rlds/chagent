@@ -36,11 +36,13 @@ const (
 )
 
 // allowedDownloadedImageMIMETypes 是 pico 入站 URL 图片允许的 MIME。
-// 与 Server 端图片模型变体契约一致：jpeg/png/webp。
+// 与 load_image 的图片能力保持一致：jpeg/png/webp/gif/bmp。
 var allowedDownloadedImageMIMETypes = map[string]struct{}{
 	"image/jpeg": {},
 	"image/png":  {},
 	"image/webp": {},
+	"image/gif":  {},
+	"image/bmp":  {},
 }
 
 // inboundMediaError 携带 pico error code，便于 Client 区分可重试的下载失败与协议错误。
@@ -487,7 +489,7 @@ func attachmentNameFromURL(rawURL string) string {
 	return name
 }
 
-// detectDownloadedImageMIME 用文件魔数校验下载图片，仅允许 jpeg/png/webp。
+// detectDownloadedImageMIME 用文件魔数校验下载图片，允许 jpeg/png/webp/gif/bmp。
 func detectDownloadedImageMIME(path string) (string, error) {
 	file, err := os.Open(path)
 	if err != nil {

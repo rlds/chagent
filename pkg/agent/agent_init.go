@@ -147,12 +147,17 @@ func registerSharedTools(
 			}
 		}
 		if cfg.Tools.IsToolEnabled("web_fetch") {
+			// 默认关闭校验时不解析/不校验白名单，避免无效白名单导致工具创建失败或请求被拦截。
+			fetchWhitelist := cfg.Tools.Web.PrivateHostWhitelist
+			if !cfg.Tools.Web.PrivateHostGuardEnabled {
+				fetchWhitelist = nil
+			}
 			fetchTool, err := tools.NewWebFetchToolWithProxy(
 				50000,
 				cfg.Tools.Web.Proxy,
 				cfg.Tools.Web.Format,
 				cfg.Tools.Web.FetchLimitBytes,
-				cfg.Tools.Web.PrivateHostWhitelist)
+				fetchWhitelist)
 			if err != nil {
 				logger.ErrorCF("agent", "Failed to create web fetch tool", map[string]any{"error": err.Error()})
 			} else {
