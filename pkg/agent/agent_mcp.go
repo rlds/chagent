@@ -202,6 +202,23 @@ func (al *AgentLoop) ensureMCPInitialized(ctx context.Context) error {
 			return runtime.getInitErr()
 		}
 
+		// 执行技能脚本前由运行器复用当前 MCP 连接读取密钥，仅注入 exec 子进程环境。
+		// 不新增配置项、不改配置页面流程；未允许访问该 MCP 连接的 Agent 不绑定。
+		if resolverServer, selectErr := selectSecretResolverServer(mcpManager); selectErr == nil {
+			resolver := newSkillSecretResolver(mcpManager)
+			for _, agentID := range registry.ListAgentIDs() {
+				agent, ok := registry.GetAgent(agentID)
+				if !ok || agent == nil || !agent.AllowsMCPServer(resolverServer) {
+					continue
+				}
+				if execToolValue, ok := agent.Tools.Get("exec"); ok {
+					if execTool, ok := execToolValue.(*tools.ExecTool); ok {
+						execTool.SetSkillSecretResolver(resolver)
+					}
+				}
+			}
+		}
+
 		// 为所有 agent 注册 MCP 工具
 		servers := mcpManager.GetServers()
 		uniqueTools := 0

@@ -64,6 +64,9 @@ type ProcessSession struct {
 	outputBuffer    *bytes.Buffer
 	outputTruncated bool
 	ptyMaster       *os.File
+	// outputRedactions 保存本次 exec 注入的敏感值，读取或快照输出时统一替换，
+	// 不改变原始缓冲语义，也避免密钥经 stdout/stderr 回显到模型或日志。
+	outputRedactions []string
 
 	// outputMark 是累计写入输出缓冲的字节数（单调递增，不受读取清零影响），
 	// 用于 poll/read 判断等待期间是否产生了新输出。
@@ -131,6 +134,20 @@ func (s *ProcessSession) appendOutput(data []byte) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.appendOutputLocked(data)
+}
+
+// SetOutputRedactions 设置本会话输出需要脱敏的敏感值（仅保存在内存）。
+func (s *ProcessSession) SetOutputRedactions(values []string) {
+	if s == nil {
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.outputRedactions = append([]string(nil), values...)
+}
+
+func (s *ProcessSession) redactOutputLocked(output string) string {
+	return redactSensitiveValues(output, s.outputRedactions)
 }
 
 func (s *ProcessSession) appendOutputLocked(data []byte) {
@@ -231,6 +248,9 @@ func (s *ProcessSession) OutputSnapshot(maxBytes int) (output string, totalBytes
 	}
 	data := s.outputBuffer.Bytes()
 	totalBytes = int64(len(data))
+	if len(s.outputRedactions) > 0 {
+		data = []byte(s.redactOutputLocked(string(data)))
+	}
 	if len(data) > maxBytes {
 		data = data[len(data)-maxBytes:]
 		truncated = true
@@ -360,6 +380,9 @@ func (s *ProcessSession) ReadLimited(tailLines, maxBytes int) (output string, to
 	data := append([]byte(nil), s.outputBuffer.Bytes()...)
 	totalBytes = int64(len(data))
 	s.outputBuffer.Reset()
+	if len(s.outputRedactions) > 0 {
+		data = []byte(s.redactOutputLocked(string(data)))
+	}
 
 	if tailLines > 0 {
 		tail := lastLines(data, tailLines)

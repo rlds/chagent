@@ -101,6 +101,19 @@ The model is using API key [FILTERED] and Telegram bot [FILTERED]
 
 ---
 
+## exec 技能密钥注入与输出脱敏
+
+`exec` 运行器会为引用工作区 `skills/<技能>/` 内脚本文件的执行，按 `skill.manifest.yaml` 自动解析并只把声明项注入当前子进程环境。该流程与上述 `filter_sensitive_data`（过滤 `.security.yml` 中的配置凭据）相互独立、同时生效：
+
+- 注入的必填密钥及名称疑似敏感的已声明选项，在返回模型/任务结果的 stdout、stderr 中替换为 `[已脱敏]`；
+- 后台会话在 `read`、完成通知和输出快照时同样脱敏；
+- 输出脱敏不区分内容长度，也不依赖 `filter_sensitive_data` 开关；它只针对本次实际注入的敏感值，不修改原始进程输出缓冲的采集逻辑；
+- Agent 仍不得主动打印、落盘或把密钥写入任务结果；运行器脱敏是兜底，不是允许输出凭据的许可。
+
+约束说明见 [密钥管理与 chagent 技能密钥使用说明](../../../mole/docs/secret-management-chagent.md) 与 [工具参考](../reference/tools.zh.md)。
+
+---
+
 ## 工具参数日志脱敏
 
 除工具结果过滤外，工具参数在日志预览中还会叠加 `MaskSensitiveJSONArguments`：对

@@ -21,7 +21,7 @@ Server，chagent 不再注册本地 `cron` 工具。
 | 文件 | `append_file` | 追加内容到文件末尾。 |
 | 文件搜索 | `glob` | 查找工作区文件`path` 为目录且省略/`*` pattern 时列举该目录一级条目；其他 pattern 按 glob 递归查找（`**`、`*`、`?`、`[...]`、`{a,b}`）。`max_results` 默认 100。 |
 | 文件搜索 | `grep` | 按 Go 正则搜索文件内容，返回 `path:line: 文本`；支持 `ignore_case`/`fixed_strings`/`include`；最多 250 条命中，跳过 `.git`/`node_modules`/二进制/大于 1 MiB 文件。 |
-| Shell | `exec` | 执行 shell `action=run/list/poll/read/write/kill/send-keys`（仅执行命令时可省略 `action`，默认 `run`）；`background=true` 后台运行返回 `sessionId`；`pty=true` 交互；`timeout` 秒（0=不超时，缺省用配置）；后台完成会**投递一次通知，无需轮询**。输出缓冲 1 MiB，后台会话 30 分钟后清理。 |
+| Shell | `exec` | 执行 shell `action=run/list/poll/read/write/kill/send-keys`（仅执行命令时可省略 `action`，默认 `run`）；`program+args` 为无 shell 的结构化执行；`background=true` 后台运行返回 `sessionId`；`pty=true` 交互；`timeout` 秒（0=不超时，缺省用配置）；后台完成会**投递一次通知，无需轮询**。执行技能目录内脚本时自动按 manifest 注入密钥。输出缓冲 1 MiB，后台会话 30 分钟后清理。 |
 | 结构化查询 | `json_query` | 读取 JSON 文件并按路径查询（`a.b`、`a[0]`、`a[*].b`，可跳过前置非 JSON 文本；不支持 `?()`/`@` 表达式）；数组结果默认最多 50、最大 500。恒注册。 |
 | 记忆 | `memory_search` | 子串/标签/类型检索长期记忆事实（无 embedding、无 BM25）；返回标题、类型、路径、摘要；默认 5 条、最多 20 条，输出超过 6 KB 截断。恒注册。 |
 | 记忆 | `memory_edit` | 编辑 `memory/` 下 Markdown：`list_sections`/`read_section`/`upsert_section`/`append_section`/`delete_section`，以及 `add_fact` 结构化写入事实（自动 frontmatter、写入 `topics/`/`experiences/`、索引只置脏异步重建）。日报文件仅支持 `append_section`（自动分片）；禁止整文件覆盖，禁止用 `exec`/Python 编辑 memory。恒注册。 |
@@ -30,6 +30,14 @@ Server，chagent 不再注册本地 `cron` 工具。
 | 目标 | `goal` | 跨回合持久目标：`action=create/get/update/list`；durable 文件存 `state/goals/*.json`；`complete`/`blocked` 需 `note` 或 `evidence`。 |
 | 技能 | `skill` | 按技能名加载完整指令（渐进披露）。 |
 | 会话 | `session_search` | 在 `sessions/*.jsonl` 检索关键词/正则，返回会话、回合、行号、角色、摘要片段；默认当前会话，`session="*"` 全部。 |
+
+### exec 技能密钥自动注入
+
+- 当命令参数（含结构化 `program+args`）真实引用工作区 `skills/<技能>/` 下的脚本文件时，exec 运行器读取该技能的 `skill.manifest.yaml`/`.yml`，按 `environment` 与 `scopes` 解析密钥，并只把 manifest 声明的 `required_env`/`optional_env` 写入当前子进程环境。
+- `required_env` 已满足，或 manifest 没有必填项时不访问密钥库；`optional_env` 仅在本次确实触发解析时一并加载。调用方已提供的非空环境变量优先。
+- 解析复用当前 Agent 已启用的 `commonMCP` 连接（`resolve_secrets`），由宿主在进程内部完成；Agent 直接执行技能脚本即可，**不要手工调用 `preflight_secrets` / `resolve_secrets`，也不要把密钥拼入命令**。
+- 缺少必填项、解析失败或命令同时引用多个技能时，在启动子进程前失败关闭。输出中的本次注入敏感值会替换为 `[已脱敏]`，前台与后台读取/完成通知均生效。
+- 未升级的旧 chagent 不具备该能力；普通命令、无 manifest 的脚本以及未引用技能内脚本的调用保持原行为。
 | 会话 | `session_trace` | 输出会话/回合时间线摘要（消息数、工具调用数、起止时间、meta 摘要、每回合行号范围与角色计数）。 |
 | 子代理 | `subagent` | 委派族唯一入口：`async=false`（默认）同步执行返回结果；`async=true` 后台执行立即返回 `task_id`；`agent_id` 指定目标 agent（受 allowlist 限制、禁止委托自身）；`timeout_seconds` 设置最长执行秒数。 |
 | 子代理控制 | `list_agents` | 列出当前会话可见的 subagent 任务（id、状态、摘要、创建时间）；可按 `status` 过滤，默认 20 条、最多 50 条。 |

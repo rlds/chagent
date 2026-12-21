@@ -51,6 +51,9 @@ type ExecTool struct {
 	// accessEngine 是显式注入的访问控制引擎（nil 时读取进程级引擎）。
 	// T31-083：exec 工作区化与 exec_program 结构化执行的判定入口。
 	accessEngine atomic.Pointer[access.Engine]
+	// skillSecretResolver 由 Agent 宿主在 MCP 初始化后注入，用于按技能 manifest
+	// 为当前 exec 子进程补充环境变量；nil 表示不启用自动注入。
+	skillSecretResolver atomic.Pointer[skillSecretResolverHolder]
 }
 
 // 编译期检查：ExecTool 实现 AsyncExecutor，使后台命令完成时能通过
@@ -226,7 +229,7 @@ func (t *ExecTool) Name() string {
 }
 
 func (t *ExecTool) Description() string {
-	return `执行 shell 命令并管理后台会话；仅工作区脚本/内建命令。外部程序用 program+args（无 shell，需审批；拒绝/超时/取消后勿重试或绕过）。读文件用 read_file/grep。background=true 后台；pty=true 交互。用 list/poll/read/write/send-keys/kill 管理会话。timeout=同步超时秒。缓冲 1MB，会话 30 分钟后清理。`
+	return `执行 shell 并管理后台会话；仅工作区脚本/内建命令。外部程序用 program+args（无 shell，需审批；拒绝/超时/取消后勿重试/绕过）。读文件用 read_file/grep。background=true 后台；pty=true 交互。list/poll/read/write/send-keys/kill 管会话；timeout=同步超时秒；缓冲 1MB，会话 30 分钟清理。技能脚本自动按 manifest 注入密钥，直接执行即可，勿打印密钥。`
 }
 
 //nolint:dupl // 工具参数 schema 有意使用相似的 JSON-schema map 字面量。
@@ -548,6 +551,10 @@ func (t *ExecTool) runCommand(
 	defer cancel()
 
 	cmd := build(cmdCtx)
+	secretValues, injectErr := t.injectSkillSecrets(ctx, cmd)
+	if injectErr != nil {
+		return ErrorResult(injectErr.Error())
+	}
 
 	prepareCommandForTermination(cmd)
 
@@ -604,6 +611,7 @@ func (t *ExecTool) runCommand(
 	if stderr.Len() > 0 {
 		output += "\nSTDERR:\n" + stderr.String()
 	}
+	output = redactSensitiveValues(output, secretValues)
 
 	if err != nil {
 		if errors.Is(cmdCtx.Err(), context.DeadlineExceeded) {
@@ -684,6 +692,11 @@ func (t *ExecTool) runBackground(
 	if cwd != "" {
 		cmd.Dir = cwd
 	}
+	secretValues, injectErr := t.injectSkillSecrets(ctx, cmd)
+	if injectErr != nil {
+		return ErrorResult(injectErr.Error())
+	}
+	session.SetOutputRedactions(secretValues)
 
 	prepareCommandForTermination(cmd)
 
@@ -2499,7 +2512,8 @@ func (t *ExecProgramTool) Description() string {
 	return "结构化执行外部程序（argv，不经过 shell）。program 必须是可执行文件路径或 PATH 中的名字；args 为字符串数组。" +
 		"外部程序默认拒绝或需审批，命中 security.exec.allow_programs / 授权租约后允许；工作区内程序默认允许。" +
 		"被拒绝/超时/取消后不要重试或绕过。" +
-		"cwd 缺省为工作区；timeout 为同步超时秒数（0=不超时，框架仍有默认上限）。"
+		"cwd 缺省为工作区；timeout 为同步超时秒数（0=不超时，框架仍有默认上限）。" +
+		"执行技能目录内脚本时自动按 skill.manifest.yaml 注入必需密钥，直接运行脚本即可。"
 }
 
 // Parameters 实现 Tool。
