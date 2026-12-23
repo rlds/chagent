@@ -187,14 +187,13 @@ func advertiseToolTimeout(tool Tool) bool {
 	return ok
 }
 
-// toolTimeoutParamSchema 生成注入工具定义的通用超时参数 schema（描述保持精简，
-// 控制每请求工具定义的固定 token 开销）。
-func toolTimeoutParamSchema(spec toolTimeoutSpec) map[string]any {
+// toolTimeoutParamSchema 生成注入工具定义的通用超时参数 schema。schema 只保留
+// 类型与一句话说明：取值范围由注册表校验并通过超时/参数错误反馈给模型，
+// 避免在工具数量很多（如上百个 MCP 工具）时放大每请求的固定 token 开销。
+func toolTimeoutParamSchema() map[string]any {
 	return map[string]any{
 		"type":        "integer",
-		"minimum":     1,
-		"maximum":     spec.maxSeconds(),
-		"description": fmt.Sprintf("可选：本次最长执行秒数（1-%d）；超时后可调大重试", spec.maxSeconds()),
+		"description": "可选：本次最长执行秒数；超时后可按反馈调大重试",
 	}
 }
 
@@ -217,7 +216,7 @@ func withToolTimeoutParam(schema map[string]any, spec toolTimeoutSpec) map[strin
 			props[key] = value
 		}
 	}
-	props[ToolTimeoutParam] = toolTimeoutParamSchema(spec)
+	props[ToolTimeoutParam] = toolTimeoutParamSchema()
 	clone["properties"] = props
 	return clone
 }

@@ -165,12 +165,12 @@ func TestToolTimeoutParamAdvertisedOnlyForLongRunningTools(t *testing.T) {
 				t.Fatalf("长耗时工具应在 schema 中声明 %s", ToolTimeoutParam)
 			}
 			raw := props[ToolTimeoutParam].(map[string]any)
-			if raw["maximum"] != int64(600) {
-				t.Fatalf("%s maximum = %v，期望 600", ToolTimeoutParam, raw["maximum"])
+			if raw["type"] != "integer" {
+				t.Fatalf("%s type = %v，期望 integer", ToolTimeoutParam, raw["type"])
 			}
 			desc, _ := raw["description"].(string)
-			if !strings.Contains(desc, "1-600") || !strings.Contains(desc, "调大重试") {
-				t.Fatalf("参数说明应包含范围与重试引导，实际 %q", desc)
+			if !strings.Contains(desc, "最长执行秒数") || !strings.Contains(desc, "调大重试") {
+				t.Fatalf("参数说明应包含语义与重试引导，实际 %q", desc)
 			}
 		}
 	}
