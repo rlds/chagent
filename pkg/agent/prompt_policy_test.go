@@ -14,7 +14,7 @@ import (
 const (
 	p01AutonomyHeader  = "## 自主运行"
 	p01AutonomySnippet = "在任务完成前持续自主执行"
-	p01BlockedSnippet  = "连续至少 3 轮无法用现有工具解决"
+	p01BlockedSnippet  = "阻塞轮次阈值"
 	p01EvidenceSnippet = "没有证据不得声称完成"
 	p11CompleteSnippet = "只有当目标实际达成"
 	p11BlockedSnippet  = "才可标记任务阻塞"
@@ -185,20 +185,28 @@ func TestTaskAndMemoryPolicyPromptRequiresFileTools(t *testing.T) {
 			mention: true,
 		},
 		{
-			name: "read and write",
+			// 有文件工具但缺少 memory 工具：不注入记忆段
+			name: "read and write without memory tools",
 			opts: systemPromptBuildOptions{
 				IncludeToolUseRule: true,
 				AllowedTools:       []string{"read_file", "write_file"},
 			},
+		},
+		{
+			name: "read, edit and memory tools",
+			opts: systemPromptBuildOptions{
+				IncludeToolUseRule: true,
+				AllowedTools:       []string{"read_file", "edit_file", "memory_search", "memory_edit"},
+			},
 			want: true,
 		},
 		{
-			name: "read and edit",
+			// 记忆段引用 memory_search / memory_edit；缺少时不得注入
+			name: "read and edit without memory tools",
 			opts: systemPromptBuildOptions{
 				IncludeToolUseRule: true,
 				AllowedTools:       []string{"read_file", "edit_file"},
 			},
-			want: true,
 		},
 		{
 			name: "read only",
@@ -346,7 +354,7 @@ func TestCompletionPolicyPromptEnabled(t *testing.T) {
 	assertPromptContains(t, prompt,
 		p11CompleteSnippet,
 		"在任务更新中引用这些证据",
-		"至少 3 轮持续存在且现有工具无法解决",
+		"阻塞轮次阈值（默认 3 轮）且现有工具无法解决",
 		p11NotBlocker,
 		"不要在一轮结束时既不完成也不给出新的阻塞原因",
 	)
@@ -542,8 +550,8 @@ func TestTeamModePolicyNotInjectedForNormalTools(t *testing.T) {
 		IncludeToolUseRule: true,
 		AllowedTools:       []string{"read_file", "write_file", "exec"},
 	}))
-	if strings.Contains(prompt, "## 团队模式") {
-		t.Fatalf("非团队工具不应注入团队模式说明:\n%s", prompt)
+	if strings.Contains(prompt, "## 项目团队模式") {
+		t.Fatalf("非团队工具不应注入项目团队模式说明:\n%s", prompt)
 	}
 }
 
@@ -551,18 +559,28 @@ func TestTeamModePolicyInjectedForTeamTools(t *testing.T) {
 	cb := newPolicyTestBuilder(t)
 	prompt := renderPromptPartsLegacy(cb.buildSystemPromptParts(systemPromptBuildOptions{
 		IncludeToolUseRule: true,
-		AllowedTools:       []string{"read_file", "team_leader_info", "team_member_task_get"},
+		// 真实扁平工具名（mcp_chess-project-leader_* / mcp_chess-project-member_*）必须命中门控
+		AllowedTools: []string{"read_file", "mcp_chess-project-leader_project_leader_info", "mcp_chess-project-member_project_member_task_get"},
 	}))
+	// 参数与流程须与 Server project_leader_* / project_member_* 工具 schema 一致
 	assertPromptContains(t, prompt,
-		"## 团队模式",
-		"先调用 team_*_info/task_list",
-		"同一 Agent 可并行执行多个任务",
-		"任务按 task_id 建立独立会话",
-		"Leader 流程",
-		"Member 流程",
-		"任务事实",
-		"write_scopes 只作分工提示",
+		"## 项目团队模式",
+		"project_*_info",
+		"必须带 run_id 与 step_key",
+		"claim / complete 还需 attempt_no",
+		"instruction",
+		"acceptance",
+		"project_leader_flow_plan_submit",
+		"task_claim{run_id, step_key, attempt_no, expected_revision}",
+		"task_complete{run_id, step_key, attempt_no, result",
+		"expected_revision(可选)",
+		"result_empty / result_schema_invalid / evidence_required",
 	)
+	for _, legacy := range []string{"team_leader", "team_member", "write_scopes", "blocked_by", "judgment_prompt", "task_id"} {
+		if strings.Contains(prompt, legacy) {
+			t.Fatalf("项目团队模式提示词不得再引用旧团队模型字段 %q:\n%s", legacy, prompt)
+		}
+	}
 }
 
 func TestAttachmentPromptRules(t *testing.T) {
@@ -623,9 +641,9 @@ func TestWorkspaceSyncIgnorePromptRules(t *testing.T) {
 	cb := newPolicyTestBuilder(t)
 	prompt := cb.BuildSystemPrompt()
 	for _, snippet := range []string{
-		"工作区文件会进行双向同步",
-		"仅将不需要同步的临时文件、中间过程文件",
-		"需要同步的文件不要加入 .syncignore",
+		"工作区文件双向同步",
+		"仅把不需同步的临时/中间文件加入根目录 .syncignore",
+		"需要同步的文件不要加入",
 	} {
 		if !strings.Contains(prompt, snippet) {
 			t.Fatalf("system prompt missing workspace sync rule %q:\n%s", snippet, prompt)
@@ -658,7 +676,7 @@ func TestAccessApprovalPolicyPromptRules(t *testing.T) {
 		"access_approval_denied、access_approval_timeout、access_no_channel",
 		"不得重试、改参数重发、改用其他工具/路径或任何方式绕过",
 		"Agent 不能自批",
-		"只在授权租约范围内复用",
+		"仅在授权租约范围",
 		"MCP 工具在配置并启用后默认放行，不进入审批",
 	)
 

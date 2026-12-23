@@ -11,7 +11,18 @@ func TestKnowledgePolicyInjectedForResourceTools(t *testing.T) {
 		IncludeToolUseRule: true,
 		AllowedTools:       []string{"read_file", "mcp_chess-knowledge_knowledge_search", "mcp_chess-strategy_strategy_submit"},
 	}))
-	assertPromptContains(t, prompt, "## 知识与策略", "可用工具只有四个", "pending_review", "knowledge_submit")
+	// 参数与档位说明须与 Server MCP 工具 schema 一致
+	assertPromptContains(t, prompt,
+		"## 知识与策略",
+		"*_search 检索、*_get 读全文、*_submit 提交",
+		"can_write=true",
+		"CONFLICT",
+		"change_log",
+		"pending_review",
+		"0.9 已验证",
+		"20 紧急",
+		"trigger 必填",
+	)
 }
 
 func TestKnowledgePolicyNotInjectedForNormalTools(t *testing.T) {
