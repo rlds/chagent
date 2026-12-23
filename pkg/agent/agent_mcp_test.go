@@ -533,3 +533,23 @@ func TestMCPDynamicRefreshConcurrentWithReloadAndToolCalls(t *testing.T) {
 		}
 	}
 }
+
+func TestMCPToolAllowedByDenyAndAllowLists(t *testing.T) {
+	cfg := config.MCPServerConfig{DenyTools: []string{"knowledge_review"}}
+	if mcpToolAllowed(cfg, "knowledge_review") {
+		t.Fatal("deny_tools 命中的工具不应注册")
+	}
+	if !mcpToolAllowed(cfg, "knowledge_search") {
+		t.Fatal("未命中的工具应允许注册")
+	}
+	cfg = config.MCPServerConfig{AllowTools: []string{"knowledge_search", "knowledge_get"}, DenyTools: []string{"knowledge_get"}}
+	if !mcpToolAllowed(cfg, "knowledge_search") {
+		t.Fatal("allow_tools 内的工具应允许")
+	}
+	if mcpToolAllowed(cfg, "knowledge_get") {
+		t.Fatal("deny_tools 优先于 allow_tools")
+	}
+	if mcpToolAllowed(cfg, "knowledge_submit") {
+		t.Fatal("allow_tools 非空时列表外工具不应注册")
+	}
+}

@@ -229,8 +229,6 @@ func (al *AgentLoop) ensureMCPInitialized(ctx context.Context) error {
 		var resyncMu sync.Mutex
 
 		for serverName, conn := range servers {
-			uniqueTools += len(conn.Tools)
-
 			// 判断该服务器的工具是否应延迟加载（隐藏）。
 			// 服务器级别的 "deferred" 字段优先于全局 Discovery.Enabled。
 			serverCfg := mcpCfg.Servers[serverName]
@@ -238,6 +236,10 @@ func (al *AgentLoop) ensureMCPInitialized(ctx context.Context) error {
 			registeredToolsByAgent := make(map[string]map[string]struct{}, len(agentIDs))
 
 			for _, tool := range conn.Tools {
+				if !mcpToolAllowed(serverCfg, tool.Name) {
+					continue
+				}
+				uniqueTools++
 				for _, agentID := range agentIDs {
 					agent, ok := registry.GetAgent(agentID)
 					if !ok {
@@ -318,7 +320,7 @@ func (al *AgentLoop) ensureMCPInitialized(ctx context.Context) error {
 				}
 				current := make(map[string]struct{}, len(serverTools))
 				for _, tool := range serverTools {
-					if tool == nil {
+					if tool == nil || !mcpToolAllowed(serverCfg, tool.Name) {
 						continue
 					}
 					mcpTool := tools.NewMCPTool(mcpManager, serverName, tool)
@@ -611,6 +613,29 @@ func agentHasDiscoverableMCPServers(cfg *config.Config, allowed map[string]struc
 //
 // 服务器级别的 Deferred 字段优先于全局 discoveryEnabled 默认值。
 // 当 Deferred 为 nil 时，回退使用 discoveryEnabled。
+// mcpToolAllowed 按 servers.<name>.allow_tools / deny_tools 过滤 MCP 原始工具名。
+// allow_tools 非空时仅允许列表内工具；deny_tools 命中的工具一律不注册。
+func mcpToolAllowed(serverCfg config.MCPServerConfig, toolName string) bool {
+	if len(serverCfg.AllowTools) > 0 {
+		allowed := false
+		for _, name := range serverCfg.AllowTools {
+			if name == toolName || name == "*" {
+				allowed = true
+				break
+			}
+		}
+		if !allowed {
+			return false
+		}
+	}
+	for _, name := range serverCfg.DenyTools {
+		if name == toolName {
+			return false
+		}
+	}
+	return true
+}
+
 func serverIsDeferred(discoveryEnabled bool, serverCfg config.MCPServerConfig) bool {
 	if !discoveryEnabled {
 		return false

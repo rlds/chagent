@@ -1084,6 +1084,10 @@ type MCPServerConfig struct {
 	URL string `json:"url,omitempty"`
 	// Headers 是随请求发送的 HTTP 头（仅 sse/http）
 	Headers map[string]string `json:"headers,omitempty"`
+	// DenyTools 是不注册到本机的 MCP 原始工具名列表（如 knowledge_review）。
+	DenyTools []string `json:"deny_tools,omitempty"`
+	// AllowTools 非空时仅注册列表内的 MCP 原始工具名。
+	AllowTools []string `json:"allow_tools,omitempty"`
 }
 
 // MCPConfig 定义所有 MCP 服务器的配置
