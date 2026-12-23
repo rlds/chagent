@@ -136,7 +136,8 @@ func (t *TraceTool) Execute(ctx context.Context, args map[string]any) *toolshare
 		))
 	}
 
-	scanCtx, cancel := context.WithTimeout(ctx, opts.Timeout)
+	scanTimeout := toolshared.EffectiveTimeout(ctx, opts.Timeout)
+	scanCtx, cancel := context.WithTimeout(ctx, scanTimeout)
 	defer cancel()
 
 	diags := scanDiagnostics{FilesSkipped: discovery.SkippedLinks}
@@ -172,8 +173,8 @@ func (t *TraceTool) Execute(ctx context.Context, args map[string]any) *toolshare
 	if diags.HitTimeLimit {
 		return toolshared.ErrorResult(fmt.Sprintf(
 			"session_trace 失败: 扫描超时（上限 %s），已摘要 %d 个会话但结果不完整；"+
-				"请指定 session 或提高上限。",
-			opts.Timeout, len(traces),
+				"请指定 session 或提高上限；如确需更长，可设置 tool_timeout_seconds 后重试。",
+			scanTimeout, len(traces),
 		))
 	}
 

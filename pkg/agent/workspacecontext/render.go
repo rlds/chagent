@@ -32,7 +32,7 @@ const (
 	updatedBodySentence = "该文件内容已变更；以下内容替代此前从该文件加载的指令。"
 
 	projectScopeTemplate     = "以下指令适用于 `%s` 下的工作；更具体指令优先；与 system、developer 或用户直接指令冲突时以后者为准。"
-	projectRootScopeSentence = "以下指令适用于项目根目录下的工作；更具体指令优先；与 system、developer 或用户直接指令冲突时以后者为准。"
+	projectRootScopeSentence = "以下指令来自项目根目录，用于约束工作区内的执行（项目根仅用于定位指令，不是文件访问范围）；更具体指令优先；与 system、developer 或用户直接指令冲突时以后者为准。"
 	userGlobalScopeSentence  = "以下用户级指令适用于所有工作；更具体指令优先；与 system、developer 或用户直接指令冲突时以后者为准。"
 )
 

@@ -23,6 +23,7 @@ import (
 
 	"github.com/rlds/chagent/pkg/config"
 	"github.com/rlds/chagent/pkg/logger"
+	toolshared "github.com/rlds/chagent/pkg/tools/shared"
 	"github.com/rlds/chagent/pkg/utils"
 )
 
@@ -39,6 +40,35 @@ const (
 	defaultMaxChars = 50000
 	maxRedirects    = 5
 )
+
+// webHTTPClient 返回本次请求使用的 HTTP 客户端：模型通过 tool_timeout_seconds
+// 显式放宽执行预算时，克隆一个超时更长的客户端，避免内置固定超时提前截断。
+// 未指定或预算不大于原客户端超时时直接复用原客户端。
+func webHTTPClient(ctx context.Context, client *http.Client, fallback time.Duration) *http.Client {
+	if client == nil {
+		client = &http.Client{Timeout: fallback}
+	}
+	override := toolshared.ToolTimeoutOverride(ctx)
+	if override <= 0 || client.Timeout == 0 || override <= client.Timeout {
+		return client
+	}
+	clone := *client
+	clone.Timeout = override
+	return &clone
+}
+
+// timeoutAdjustmentHint 在请求因超时失败时提示模型可通过通用参数调整预算。
+func timeoutAdjustmentHint(err error) string {
+	if err == nil {
+		return ""
+	}
+	var netErr net.Error
+	if errors.Is(err, context.DeadlineExceeded) ||
+		(errors.As(err, &netErr) && netErr.Timeout()) {
+		return "（如确需更久，可设置 tool_timeout_seconds 后重试）"
+	}
+	return ""
+}
 
 // 用于 HTML 文本提取的预编译正则表达式
 var (
@@ -309,7 +339,7 @@ func (p *BraveSearchProvider) Search(
 		req.Header.Set("Accept", "application/json")
 		req.Header.Set("X-Subscription-Token", apiKey)
 
-		resp, err := p.client.Do(req)
+		resp, err := webHTTPClient(ctx, p.client, searchTimeout).Do(req)
 		if err != nil {
 			lastErr = fmt.Errorf("请求失败：%w", err)
 			continue
@@ -442,7 +472,7 @@ func (p *TavilySearchProvider) Search(
 		req.Header.Set("Content-Type", "application/json")
 		req.Header.Set("User-Agent", userAgent)
 
-		resp, err := p.client.Do(req)
+		resp, err := webHTTPClient(ctx, p.client, searchTimeout).Do(req)
 		if err != nil {
 			lastErr = fmt.Errorf("请求失败：%w", err)
 			continue
@@ -519,10 +549,7 @@ func (p *KagiSearchProvider) Search(
 		return "", errors.New("未提供 API key")
 	}
 
-	client := p.client
-	if client == nil {
-		client = &http.Client{Timeout: searchTimeout}
-	}
+	client := webHTTPClient(ctx, p.client, searchTimeout)
 
 	apiClient := newKagiAPIClient(client, p.baseURL)
 	searchReq := kagiopenapi.NewSearchRequest(query)
@@ -814,7 +841,7 @@ func (p *GeminiSearchProvider) Search(
 	req.Header.Set("X-Goog-Api-Key", p.apiKey)
 	req.Header.Set("User-Agent", fmt.Sprintf(userAgentHonest, config.Version))
 
-	resp, err := p.client.Do(req)
+	resp, err := webHTTPClient(ctx, p.client, searchTimeout).Do(req)
 	if err != nil {
 		return "", fmt.Errorf("请求失败：%w", err)
 	}
@@ -901,7 +928,7 @@ func (p *SogouSearchProvider) Search(
 		}
 		req.Header.Set("User-Agent", sogouUserAgent)
 
-		resp, err := p.client.Do(req)
+		resp, err := webHTTPClient(ctx, p.client, searchTimeout).Do(req)
 		if err != nil {
 			return "", fmt.Errorf("请求失败：%w", err)
 		}
@@ -993,7 +1020,7 @@ func (p *DuckDuckGoSearchProvider) Search(
 
 	req.Header.Set("User-Agent", userAgent)
 
-	resp, err := p.client.Do(req)
+	resp, err := webHTTPClient(ctx, p.client, searchTimeout).Do(req)
 	if err != nil {
 		return "", fmt.Errorf("请求失败：%w", err)
 	}
@@ -1141,7 +1168,7 @@ func (p *PerplexitySearchProvider) Search(
 		req.Header.Set("Authorization", "Bearer "+apiKey)
 		req.Header.Set("User-Agent", userAgent)
 
-		resp, err := p.client.Do(req)
+		resp, err := webHTTPClient(ctx, p.client, searchTimeout).Do(req)
 		if err != nil {
 			lastErr = fmt.Errorf("请求失败：%w", err)
 			continue
@@ -1220,10 +1247,7 @@ func (p *SearXNGSearchProvider) Search(
 		return "", fmt.Errorf("创建请求失败：%w", err)
 	}
 
-	client := p.client
-	if client == nil {
-		client = &http.Client{Timeout: searchTimeout}
-	}
+	client := webHTTPClient(ctx, p.client, searchTimeout)
 	resp, err := client.Do(req)
 	if err != nil {
 		return "", fmt.Errorf("请求失败：%w", err)
@@ -1318,7 +1342,7 @@ func (p *GLMSearchProvider) Search(
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Authorization", "Bearer "+p.apiKey)
 
-	resp, err := p.client.Do(req)
+	resp, err := webHTTPClient(ctx, p.client, searchTimeout).Do(req)
 	if err != nil {
 		return "", fmt.Errorf("请求失败：%w", err)
 	}
@@ -1414,7 +1438,7 @@ func (p *BaiduSearchProvider) Search(
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Authorization", "Bearer "+p.apiKey)
 
-	resp, err := p.client.Do(req)
+	resp, err := webHTTPClient(ctx, p.client, searchTimeout).Do(req)
 	if err != nil {
 		return "", fmt.Errorf("百度搜索请求失败：%w", err)
 	}
@@ -2040,7 +2064,7 @@ func (t *WebSearchTool) Execute(ctx context.Context, args map[string]any) *ToolR
 
 	result, err := provider.Search(ctx, query, count, rangeCode)
 	if err != nil {
-		return ErrorResult(fmt.Sprintf("搜索失败：%v", err))
+		return ErrorResult(fmt.Sprintf("搜索失败：%v%s", err, timeoutAdjustmentHint(err)))
 	}
 
 	return &ToolResult{
@@ -2204,7 +2228,7 @@ func (t *WebFetchTool) Execute(ctx context.Context, args map[string]any) *ToolRe
 		}
 		utils.AllowConfiguredProxyFirstHop(req, t.client.Transport)
 		req.Header.Set("User-Agent", ua)
-		resp, doErr := t.client.Do(req)
+		resp, doErr := webHTTPClient(ctx, t.client, fetchTimeout).Do(req)
 		if doErr != nil {
 			return nil, nil, fmt.Errorf("请求失败：%w", doErr)
 		}
@@ -2229,7 +2253,7 @@ func (t *WebFetchTool) Execute(ctx context.Context, args map[string]any) *ToolRe
 				),
 			)
 		}
-		return ErrorResult(err.Error())
+		return ErrorResult(err.Error() + timeoutAdjustmentHint(err))
 	}
 
 	// Cloudflare（及类似 WAF）会用 403 + cf-mitigated: challenge 表示机器人挑战。
@@ -2253,7 +2277,7 @@ func (t *WebFetchTool) Execute(ctx context.Context, args map[string]any) *ToolRe
 					fmt.Sprintf("读取响应失败：超过 %d 字节大小上限", t.fetchLimitBytes),
 				)
 			}
-			return ErrorResult(err2.Error())
+			return ErrorResult(err2.Error() + timeoutAdjustmentHint(err2))
 		}
 	}
 
@@ -2437,7 +2461,7 @@ func (p *GenericAPISearchProvider) Search(ctx context.Context, query string, cou
 	if strings.TrimSpace(p.apiKey) != "" {
 		req.Header.Set("Authorization", "Bearer "+strings.TrimSpace(p.apiKey))
 	}
-	resp, err := p.client.Do(req)
+	resp, err := webHTTPClient(ctx, p.client, searchTimeout).Do(req)
 	if err != nil {
 		return "", fmt.Errorf("请求搜索 API 失败：%w", err)
 	}

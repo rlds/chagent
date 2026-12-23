@@ -12,6 +12,7 @@ import (
 
 	"github.com/rlds/chagent/pkg/config"
 	"github.com/rlds/chagent/pkg/media"
+	toolshared "github.com/rlds/chagent/pkg/tools/shared"
 	"github.com/rlds/chagent/pkg/utils"
 )
 
@@ -183,13 +184,13 @@ func (t *LoadImageTool) Execute(ctx context.Context, args map[string]any) *ToolR
 		// 下载后仍走 MediaStore + Media 管线。
 		filename = imageFilenameFromURL(rawURL, "")
 		downloaded := utils.DownloadFile(rawURL, filename, utils.DownloadOptions{
-			Timeout:              15 * time.Second,
+			Timeout:              toolshared.EffectiveTimeout(ctx, 15*time.Second),
 			LoggerPrefix:         "load_image",
 			BlockPrivateTargets:  t.privateHostGuardEnabled,
 			PrivateHostWhitelist: t.privateHostWhitelist,
 		})
 		if downloaded == "" {
-			return ErrorResult("下载图片失败：URL 不可访问或服务端返回非 200")
+			return ErrorResult("下载图片失败：URL 不可访问或服务端返回非 200（若因下载超时，可设置 tool_timeout_seconds 后重试）")
 		}
 		cleanupPath = downloaded
 		info, statErr := os.Stat(downloaded)

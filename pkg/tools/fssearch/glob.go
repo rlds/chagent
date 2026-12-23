@@ -67,8 +67,8 @@ func (t *GlobTool) Name() string { return ToolNameGlob }
 
 // Description 实现 toolshared.Tool。该描述面向模型，使用中文。
 func (t *GlobTool) Description() string {
-	return "查找工作区文件或列举目录。省略 pattern（或 \"*\"）且 path 是目录时，列举该目录一级条目（目录 `目录：`、文件 `文件：`，按名排序、含隐藏项，）。其他 pattern 按 glob 递归查找并返回相对路径：支持 **、*、?、[...]、{a,b}；pattern 不含 / 时按文件名任意深度匹配；默认跳过 .git/.svn/node_modules 等，按修改时间新到旧排序。" +
-		fmt.Sprintf("max_results 同时约束列举与搜索（默认 %d）。", t.maxResults())
+	return "查找工作区文件或列举目录；path 仅限工作区相对路径（默认根目录，越界需审批）。省略 pattern（或 \"*\"）且 path 为目录时列举一级条目（按名排序、含隐藏项）；其他 pattern 递归匹配返回相对路径，支持 **、*、?、[...]、{a,b}，不含 / 按文件名任意深度匹配；跳过 VCS/node_modules，按修改时间新到旧排序。" +
+		fmt.Sprintf("max_results 限制结果数（默认 %d）。", t.maxResults())
 }
 
 // Parameters 实现 toolshared.Tool。
@@ -83,7 +83,7 @@ func (t *GlobTool) Parameters() map[string]any {
 			},
 			"path": map[string]any{
 				"type":        "string",
-				"description": "搜索或列举的目录/文件；默认工作区根。",
+				"description": "工作区内相对路径（默认工作区根）；勿传父目录、..或宿主绝对路径。",
 			},
 			"max_results": map[string]any{
 				"type":        "integer",

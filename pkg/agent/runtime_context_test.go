@@ -23,6 +23,21 @@ func TestBuildRuntimeSnapshotChinese(t *testing.T) {
 	}
 }
 
+func TestRuntimeSnapshotProjectRootIsNotAccessScope(t *testing.T) {
+	now := time.Date(2026, 12, 23, 10, 0, 0, 0, time.UTC)
+	text := BuildRuntimeSnapshot("pico", "chat-1", "u1", "张三", "/repo/agents/a/workspace", "/repo", true, now)
+	for _, want := range []string{
+		`工作区："/repo/agents/a/workspace"`,
+		`项目根："/repo"`,
+		"仅用于定位工作区指令",
+		"不是文件工具访问范围",
+	} {
+		if !strings.Contains(text, want) {
+			t.Fatalf("runtime snapshot missing %q:\n%s", want, text)
+		}
+	}
+}
+
 func TestRuntimeSnapshotDigestIgnoresTime(t *testing.T) {
 	a := RuntimeSnapshotDigest("pico", "chat", "u", "n", "/ws", "/ws", true)
 	b := RuntimeSnapshotDigest("pico", "chat", "u", "n", "/ws", "/ws", true)

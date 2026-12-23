@@ -633,6 +633,21 @@ func TestWorkspaceSyncIgnorePromptRules(t *testing.T) {
 	}
 }
 
+func TestWorkspaceBoundaryPromptRules(t *testing.T) {
+	prompt := pathToolPolicyPrompt([]string{"glob", "grep", "read_file", "write_file", "exec", "skill"}, true, false)
+	assertPromptContains(t, prompt,
+		"仅可访问工作区及授权目录",
+		"项目根、父目录、..、宿主绝对路径不可越界访问",
+		"勿反复向上搜索技能/脚本",
+		"工作区技能脚本位于 skills/<技能名>/",
+		"勿向上级目录搜索",
+		"技能目录在上下文消息中给出名称与描述",
+	)
+	if strings.Contains(prompt, "绝对路径标识宿主文件或目录") {
+		t.Fatalf("旧提示把绝对路径表述为可随意使用的宿主路径，已移除：\n%s", prompt)
+	}
+}
+
 func TestAccessApprovalPolicyPromptRules(t *testing.T) {
 	prompt := pathToolPolicyPrompt([]string{"exec", "read_file", "write_file"}, true, false, true)
 	assertPromptContains(t, prompt,

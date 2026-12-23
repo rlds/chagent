@@ -812,13 +812,15 @@ func searchContext(ctx context.Context, timeout time.Duration) (context.Context,
 	if timeout <= 0 {
 		timeout = DefaultTimeout
 	}
+	// 模型显式指定了更长的单次执行预算时按模型预算放宽内置默认超时。
+	timeout = toolshared.EffectiveTimeout(ctx, timeout)
 	return context.WithTimeout(ctx, timeout)
 }
 
 // timeoutError 生成便于诊断的超时/取消错误。
 func timeoutError(ctx context.Context, tool string) error {
 	if errors.Is(ctx.Err(), context.DeadlineExceeded) {
-		return fmt.Errorf("%s 超时（超过单次调用时限），请收窄 pattern/path/include 范围", tool)
+		return fmt.Errorf("%s 超时（超过单次调用时限），请收窄 pattern/path/include 范围；如确需更长，可设置 tool_timeout_seconds 后重试", tool)
 	}
 	return fmt.Errorf("%s 已取消", tool)
 }

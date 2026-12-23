@@ -19,7 +19,7 @@ Server，chagent 不再注册本地 `cron` 工具。
 | 文件 | `write_file` | 写文件；覆盖已存在文件需 `overwrite=true`。 |
 | 文件 | `edit_file` | 编辑文件：`mode=replace`（默认）精确替换 `old_text`→`new_text`；`mode=patch` 用一份 `*** Begin Patch / Update File / Add File / Delete File / End Patch` 文本补丁一次修改多文件/多 hunk，路径护栏、memory 路径拒绝、写入失败整份回滚。 |
 | 文件 | `append_file` | 追加内容到文件末尾。 |
-| 文件搜索 | `glob` | 查找工作区文件`path` 为目录且省略/`*` pattern 时列举该目录一级条目；其他 pattern 按 glob 递归查找（`**`、`*`、`?`、`[...]`、`{a,b}`）。`max_results` 默认 100。 |
+| 文件搜索 | `glob` | 查找工作区文件；`path` 仅接受工作区内相对路径（默认工作区根，父目录、`..`、项目根或宿主绝对路径越界会触发审批或拒绝，不得反复重试）。`path` 为目录且省略/`*` pattern 时列举该目录一级条目；其他 pattern 按 glob 递归查找（`**`、`*`、`?`、`[...]`、`{a,b}`）。`max_results` 默认 100。 |
 | 文件搜索 | `grep` | 按 Go 正则搜索文件内容，返回 `path:line: 文本`；支持 `ignore_case`/`fixed_strings`/`include`；最多 250 条命中，跳过 `.git`/`node_modules`/二进制/大于 1 MiB 文件。 |
 | Shell | `exec` | 执行 shell `action=run/list/poll/read/write/kill/send-keys`（仅执行命令时可省略 `action`，默认 `run`）；`program+args` 为无 shell 的结构化执行；`background=true` 后台运行返回 `sessionId`；`pty=true` 交互；`timeout` 秒（0=不超时，缺省用配置）；后台完成会**投递一次通知，无需轮询**。执行技能目录内脚本时自动按 manifest 注入密钥。输出缓冲 1 MiB，后台会话 30 分钟后清理。 |
 | 结构化查询 | `json_query` | 读取 JSON 文件并按路径查询（`a.b`、`a[0]`、`a[*].b`，可跳过前置非 JSON 文本；不支持 `?()`/`@` 表达式）；数组结果默认最多 50、最大 500。恒注册。 |
@@ -28,7 +28,7 @@ Server，chagent 不再注册本地 `cron` 工具。
 | 任务 | `task_get` | 读取当前会话任务状态：目标、阶段、轮次、待办、证据、阻塞原因。 |
 | 任务 | `task_update` | 更新会话任务状态：`action=start/pause/resume/complete/block/defer`；提供 `todos` 时替换整份待办清单；`defer` 用于等待外部事件后再继续自主执行。 |
 | 目标 | `goal` | 跨回合持久目标：`action=create/get/update/list`；durable 文件存 `state/goals/*.json`；`complete`/`blocked` 需 `note` 或 `evidence`。 |
-| 技能 | `skill` | 按技能名加载完整指令（渐进披露）。 |
+| 技能 | `skill` | 按技能名加载完整指令（渐进披露）；工作区来源技能会在正文前返回 `技能位置：skills/<技能名>/（工作区相对路径）`，脚本与附件以该目录为基准，不得到父目录或项目根搜索技能文件。 |
 | 会话 | `session_search` | 在 `sessions/*.jsonl` 检索关键词/正则，返回会话、回合、行号、角色、摘要片段；默认当前会话，`session="*"` 全部。 |
 
 ### exec 技能密钥自动注入
@@ -87,8 +87,16 @@ chess 投影三条路径都恒注册**，并被子代理克隆继承。`ask_user
   MCP 内联文本 16 KiB。
 - **MCP structuredContent/JSON 文本**达到 1 KiB 即落盘 `<workspace>/.artifacts/mcp/`，
   结果中给出 artifact 路径；超过 7 天的 artifact 会自动清理。
-- **执行超时**：每个工具默认执行超时 **300 秒**（`tools.execute_timeout_seconds` 可改，0=使用内核默认）；
-  工具自身更短的超时（如 `exec.timeout`）仍然生效。超时返回明确错误，不静默成功。
+- **执行超时**：每个工具默认执行超时 **300 秒**（`tools.execute_timeout_seconds` 可改，0=使用内核默认）。
+  所有工具调用（含 MCP 工具）统一识别通用可选参数 `tool_timeout_seconds`（整数秒，`1` 到
+  系统常量上限 **3600 秒**），模型可按本次调用自主指定，
+  优先于系统默认值；为避免工具定义 token 膨胀，不写入每个工具 schema，而是由超时错误反馈
+  给出参数名、本次生效上限与允许范围，模型可据此调大后重试。该参数由注册表消费并从实参中剥离，
+  不会传给具体工具或 MCP 服务端。
+  工具自身更短的超时（如 `exec.timeout`、`subagent.timeout_seconds`）仍然生效；
+  内置的 web 搜索/抓取、图片 URL 下载、文件搜索与会话检索默认超时，在模型显式给出更长预算时按预算放宽。
+  MCP `CallTool` 与通用工具同受注册表该层限时，MCP Manager 不额外叠加固定请求超时。
+  `agents.defaults.turn_timeout_secs` 配置后仍是整回合总上限。超时返回明确错误，不静默成功。
 - `read_file` 分页、`exec` 的 `tail_lines`/`max_bytes`、`json_query` 的 `limit` 是主动控制结果体积的首选方式。
 - JSON/MCP artifact 读取优先 `json_query`；禁止用 `exec` 内联 Python/heredoc 解析 JSON，
   只有 `json_query` 无法表达的复杂计算才允许最小只读 Python。

@@ -33,10 +33,9 @@ type ToolRegistry struct {
 	// executeTimeout 是单次工具执行的默认超时；<=0 表示不额外限制。
 	// 工具自身的更短超时（如 exec 的 timeout 参数）仍然生效。
 	executeTimeout time.Duration
+	// maxExecuteTimeout 是模型通过 ToolTimeoutParam 可请求的单次执行超时上限。
+	maxExecuteTimeout time.Duration
 }
-
-// DefaultExecuteTimeout 是单次工具执行的默认超时上限。
-const DefaultExecuteTimeout = 300 * time.Second
 
 type mediaStoreAware interface {
 	SetMediaStore(store media.MediaStore)
@@ -44,9 +43,10 @@ type mediaStoreAware interface {
 
 func NewToolRegistry() *ToolRegistry {
 	return &ToolRegistry{
-		tools:          make(map[string]*ToolEntry),
-		resultLimiter:  NewToolResultLimiter(DefaultResultLimits()),
-		executeTimeout: DefaultExecuteTimeout,
+		tools:             make(map[string]*ToolEntry),
+		resultLimiter:     NewToolResultLimiter(DefaultResultLimits()),
+		executeTimeout:    DefaultExecuteTimeout,
+		maxExecuteTimeout: DefaultMaxExecuteTimeout,
 	}
 }
 
@@ -86,6 +86,10 @@ func (r *ToolRegistry) SetExecuteTimeout(timeout time.Duration) {
 		timeout = 0
 	}
 	r.executeTimeout = timeout
+	// 默认超时始终应可由模型显式请求，避免管理员调大默认值后反而被上限压低。
+	if timeout > r.maxExecuteTimeout {
+		r.maxExecuteTimeout = timeout
+	}
 }
 
 // ExecuteTimeout 返回当前默认的工具执行超时。
@@ -93,6 +97,35 @@ func (r *ToolRegistry) ExecuteTimeout() time.Duration {
 	r.mu.RLock()
 	defer r.mu.RUnlock()
 	return r.executeTimeout
+}
+
+// SetMaxExecuteTimeout 设置模型通过 ToolTimeoutParam 可请求的单次执行超时上限；
+// <=0 时恢复内核默认上限。上限不会低于当前默认执行超时。
+func (r *ToolRegistry) SetMaxExecuteTimeout(timeout time.Duration) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if timeout <= 0 {
+		timeout = DefaultMaxExecuteTimeout
+	}
+	if timeout < r.executeTimeout {
+		timeout = r.executeTimeout
+	}
+	r.maxExecuteTimeout = timeout
+}
+
+// MaxExecuteTimeout 返回模型可显式请求的单次执行超时上限。
+func (r *ToolRegistry) MaxExecuteTimeout() time.Duration {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	return r.maxExecuteTimeout
+}
+
+// executeTimeoutSpecLocked 返回当前超时策略的只读快照，调用方需持有读锁。
+func (r *ToolRegistry) executeTimeoutSpecLocked() toolTimeoutSpec {
+	return toolTimeoutSpec{
+		defaultTimeout: r.executeTimeout,
+		maxTimeout:     r.maxExecuteTimeout,
+	}
 }
 
 // SetAllowlist 把工具注册限制在给定的运行时工具名内。
@@ -338,13 +371,30 @@ func (r *ToolRegistry) ExecuteWithContext(
 		).WithError(fmt.Errorf("tool not found"))
 	}
 
+	// 分离框架级通用超时参数：校验与工具执行只看到工具自身参数，
+	// 避免严格 schema 拒绝或把控制参数误传给 MCP 服务端。
+	r.mu.RLock()
+	timeoutSpec := r.executeTimeoutSpecLocked()
+	r.mu.RUnlock()
+	toolArgs, requestedTimeout, hasTimeoutOverride, timeoutErr := parseToolTimeoutParam(
+		args,
+		timeoutSpec.maxTimeout,
+	)
+	if timeoutErr != nil {
+		logger.WarnCF("tool", "Tool timeout argument invalid",
+			map[string]any{"tool": name, "error": timeoutErr.Error()})
+		return ErrorResult(
+			fmt.Sprintf("工具 %q 的参数无效：%s", name, timeoutErr.Error()),
+		).WithError(fmt.Errorf("invalid %s: %w", ToolTimeoutParam, timeoutErr))
+	}
+
 	// 依据工具声明的 schema 校验参数。MCP/第三方工具声明
 	// AdditionalPropertiesAllowed 后采用 JSON Schema 的宽松默认语义。
 	validateOpts := validateOptions{}
 	if lenient, ok := tool.(AdditionalPropertiesAllowed); ok && lenient.AdditionalPropertiesAllowed() {
 		validateOpts.allowAdditionalByDefault = true
 	}
-	if err := validateToolArgsWithOptions(tool.Parameters(), args, validateOpts); err != nil {
+	if err := validateToolArgsWithOptions(tool.Parameters(), toolArgs, validateOpts); err != nil {
 		logger.WarnCF("tool", "Tool argument validation failed",
 			map[string]any{"tool": name, "error": err.Error()})
 		return ErrorResult(fmt.Sprintf("工具 %q 的参数无效：%s", name, err)).
@@ -354,9 +404,15 @@ func (r *ToolRegistry) ExecuteWithContext(
 	// 把 channel/chatID 注入 ctx，使工具可通过 ToolChannel(ctx)/ToolChatID(ctx) 读取。
 	// 总是注入——具体需要什么由工具自行校验。
 	ctx = WithToolContext(ctx, channel, chatID)
+	// 模型显式指定预算时透传给内部请求，允许按反馈放宽工具内置默认超时。
+	ctx = withToolTimeoutContext(ctx, requestedTimeout, hasTimeoutOverride)
 
-	// 默认单次执行超时（工具自身的更短超时仍然生效；<=0 表示不额外限制）。
-	executeTimeout := r.ExecuteTimeout()
+	// 单次执行超时：模型显式指定的 ToolTimeoutParam 优先于系统默认上限
+	// （工具自身的更短超时仍然生效；<=0 表示不额外限制）。
+	executeTimeout := timeoutSpec.defaultTimeout
+	if hasTimeoutOverride {
+		executeTimeout = requestedTimeout
+	}
 	var execCtx context.Context
 	var cancelExec context.CancelFunc
 	if executeTimeout > 0 {
@@ -397,24 +453,42 @@ func (r *ToolRegistry) ExecuteWithContext(
 				map[string]any{
 					"tool": name,
 				})
-			result = asyncExec.ExecuteAsync(execCtx, args, asyncCallback)
+			result = asyncExec.ExecuteAsync(execCtx, toolArgs, asyncCallback)
 		} else {
-			result = tool.Execute(execCtx, args)
+			result = tool.Execute(execCtx, toolArgs)
 		}
 	}()
 
-	if executeTimeout > 0 && execCtx.Err() == context.DeadlineExceeded {
+	// 仅在父上下文仍存活时归因于本次工具执行超时；父回合取消/超时由上层处理。
+	if executeTimeout > 0 && execCtx.Err() == context.DeadlineExceeded && ctx.Err() == nil {
 		detail := ""
 		if result != nil {
 			detail = strings.TrimSpace(result.ForLLM)
 		}
-		msg := fmt.Sprintf("工具 %q 执行超时（%s）", name, executeTimeout)
+		maxSec := timeoutSpec.maxSeconds()
+		var msg string
+		if hasTimeoutOverride {
+			msg = fmt.Sprintf(
+				"工具 %q 执行超时（%s，由 %s 指定）；如任务确实需要更久，可依据反馈与已耗时调大 %s 后重试（允许 1-%d 秒）",
+				name, executeTimeout, ToolTimeoutParam, ToolTimeoutParam, maxSec,
+			)
+		} else {
+			msg = fmt.Sprintf(
+				"工具 %q 执行超时（%s，系统默认上限）；如任务确实需要更久，可设置 %s 后重试（允许 1-%d 秒）",
+				name, executeTimeout, ToolTimeoutParam, maxSec,
+			)
+		}
 		if detail != "" && !strings.Contains(detail, "超时") {
 			msg += "：" + detail
 		}
 		result = ErrorResult(msg).WithError(context.DeadlineExceeded)
 		logger.WarnCF("tool", "Tool execution timed out",
-			map[string]any{"tool": name, "timeout": executeTimeout.String()})
+			map[string]any{
+				"tool":               name,
+				"timeout":            executeTimeout.String(),
+				"timeout_param_used": hasTimeoutOverride,
+				"max_timeout":        timeoutSpec.maxTimeout.String(),
+			})
 	}
 
 	// 处理 nil 结果（正常情况下不会发生，属于防御性处理）
@@ -574,9 +648,10 @@ func (r *ToolRegistry) Clone() *ToolRegistry {
 	r.mu.RLock()
 	defer r.mu.RUnlock()
 	clone := &ToolRegistry{
-		tools:          make(map[string]*ToolEntry, len(r.tools)),
-		mediaStore:     r.mediaStore,
-		executeTimeout: r.executeTimeout,
+		tools:             make(map[string]*ToolEntry, len(r.tools)),
+		mediaStore:        r.mediaStore,
+		executeTimeout:    r.executeTimeout,
+		maxExecuteTimeout: r.maxExecuteTimeout,
 	}
 	// 子代理继承父级的结果限长策略（含 spill writer），但使用独立配置，
 	// 父级之后调整上限不会影响已派生的子代理。

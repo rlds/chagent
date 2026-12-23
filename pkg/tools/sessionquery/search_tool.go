@@ -144,7 +144,8 @@ func (t *SearchTool) Execute(ctx context.Context, args map[string]any) *toolshar
 		))
 	}
 
-	scanCtx, cancel := context.WithTimeout(ctx, opts.Timeout)
+	scanTimeout := toolshared.EffectiveTimeout(ctx, opts.Timeout)
+	scanCtx, cancel := context.WithTimeout(ctx, scanTimeout)
 	defer cancel()
 
 	diags := scanDiagnostics{FilesSkipped: discovery.SkippedLinks}
@@ -203,8 +204,8 @@ func (t *SearchTool) Execute(ctx context.Context, args map[string]any) *toolshar
 	if diags.HitTimeLimit {
 		return toolshared.ErrorResult(fmt.Sprintf(
 			"session_search 失败: 扫描超时（上限 %s），已命中 %d 条但结果不完整；"+
-				"请缩小 query 或指定 session。",
-			opts.Timeout, len(hits),
+				"请缩小 query 或指定 session；如确需更长，可设置 tool_timeout_seconds 后重试。",
+			scanTimeout, len(hits),
 		))
 	}
 

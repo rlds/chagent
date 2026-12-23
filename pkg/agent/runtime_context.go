@@ -27,7 +27,7 @@ func BuildRuntimeSnapshot(
 	fmt.Fprintf(&b, "平台：%s/%s\n", runtime.GOOS, runtime.GOARCH)
 	if workspace != "" {
 		if projectRoot != "" && projectRoot != workspace {
-			fmt.Fprintf(&b, "工作区：%q（项目根：%q）\n", workspace, projectRoot)
+			fmt.Fprintf(&b, "工作区：%q（项目根：%q，仅用于定位工作区指令，不是文件工具访问范围）\n", workspace, projectRoot)
 		} else {
 			fmt.Fprintf(&b, "工作区：%q\n", workspace)
 		}

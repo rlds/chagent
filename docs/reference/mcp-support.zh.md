@@ -129,6 +129,18 @@
 | `discovery.enabled` | 关闭 | MCP 工具发现/隐藏。 |
 | `skills.*` | 见 §5.3 | Skills Beta 扩展。 |
 
+MCP 工具调用超时说明：
+
+- `Manager.CallTool` 直接把调用方 `ctx` 传给 SDK `Session.CallTool`，自身不额外写死单次请求超时；
+  模型侧工具请求统一由工具注册表的单次执行超时约束。
+- 默认上限为 `tools.execute_timeout_seconds`（缺省 **300 秒**）；模型可在每次工具调用中传入
+  通用可选参数 `tool_timeout_seconds`（整数秒，`1` 到系统常量上限 **3600 秒**）
+  自主调整本次 MCP 工具/普通工具的执行预算。无需外部配置，该参数由框架消费，
+  不会出现在发往 MCP 服务端的 `arguments` 中；也不改写 MCP 服务端原始 `inputSchema`。
+- 超时错误反馈会说明本次生效上限与可调范围，模型可依据反馈调大后重试；工具自身更短的超时仍生效。
+- `tools.mcp.skills.request_timeout_seconds`（默认 15 秒）只约束 `skills/list` 等扩展内部请求；
+  `notifications/tools/list_changed` 后的列表刷新由后台 `15` 秒超时兜底，均不占用模型工具调用预算。
+
 ### 6.2 安全访问（`security`，WS5；Server 版本感知投影）
 
 > 重要：`security` 段由 Server 通过 artifact 投影（阈值 `security.agent.min_version`，默认 `1.7.0`，可 `system_configs` 覆盖）。**旧版本/未知版本不会收到该段**；chagent 侧所有字段可选、零值不落盘、默认不改变既有行为。
