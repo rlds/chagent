@@ -11,12 +11,18 @@ import (
 
 // timeoutCaptureTool 记录实际收到的参数，验证通用超时参数不会泄漏给工具。
 type timeoutCaptureTool struct {
+	name     string
 	delay    time.Duration
 	received map[string]any
 	calls    int
 }
 
-func (t *timeoutCaptureTool) Name() string        { return "timeout_capture" }
+func (t *timeoutCaptureTool) Name() string {
+	if t.name != "" {
+		return t.name
+	}
+	return "timeout_capture"
+}
 func (t *timeoutCaptureTool) Description() string { return "测试用超时参数探针" }
 func (t *timeoutCaptureTool) Parameters() map[string]any {
 	return map[string]any{
@@ -131,30 +137,49 @@ func TestToolTimeoutParamDefaultTimeoutFeedbackAndUnchangedBehavior(t *testing.T
 	}
 }
 
-func TestToolTimeoutParamDoesNotExpandToolSchemas(t *testing.T) {
+func TestToolTimeoutParamAdvertisedOnlyForLongRunningTools(t *testing.T) {
 	registry := NewToolRegistry()
 	registry.SetExecuteTimeout(42 * time.Second)
 	registry.SetMaxExecuteTimeout(600 * time.Second)
 	probe := &timeoutCaptureTool{delay: time.Millisecond}
 	registry.Register(probe)
-
-	schema := probe.Parameters()
-	params := schema["properties"].(map[string]any)
-	if _, exists := params[ToolTimeoutParam]; exists {
-		t.Fatalf("工具原始 schema 不应包含通用参数")
-	}
+	// 同一探针以长耗时工具名再注册一份，验证 schema 注入只按工具类别生效。
+	advertised := &timeoutCaptureTool{delay: time.Millisecond}
+	advertised.name = "web_fetch"
+	registry.Register(advertised)
 
 	defs := registry.ToProviderDefs()
-	if len(defs) != 1 {
-		t.Fatalf("工具定义数量 = %d，期望 1", len(defs))
+	if len(defs) != 2 {
+		t.Fatalf("工具定义数量 = %d，期望 2", len(defs))
 	}
-	props, ok := defs[0].Function.Parameters["properties"].(map[string]any)
-	if !ok {
-		t.Fatalf("工具定义缺少 properties")
+	for _, def := range defs {
+		props := def.Function.Parameters["properties"].(map[string]any)
+		_, injected := props[ToolTimeoutParam]
+		switch def.Function.Name {
+		case "timeout_capture":
+			if injected {
+				t.Fatalf("瞬时工具不应为通用超时参数支付 schema 开销")
+			}
+		case "web_fetch":
+			if !injected {
+				t.Fatalf("长耗时工具应在 schema 中声明 %s", ToolTimeoutParam)
+			}
+			raw := props[ToolTimeoutParam].(map[string]any)
+			if raw["maximum"] != int64(600) {
+				t.Fatalf("%s maximum = %v，期望 600", ToolTimeoutParam, raw["maximum"])
+			}
+			desc, _ := raw["description"].(string)
+			if !strings.Contains(desc, "1-600") || !strings.Contains(desc, "调大重试") {
+				t.Fatalf("参数说明应包含范围与重试引导，实际 %q", desc)
+			}
+		}
 	}
-	// 通用参数由系统提示统一说明，不写入每个工具定义，避免工具定义 token 预算膨胀。
-	if _, injected := props[ToolTimeoutParam]; injected {
-		t.Fatalf("不应把通用超时参数注入每个工具定义")
+
+	// 注入不得反向污染工具自身持有的 schema map。
+	for _, tool := range []Tool{probe, advertised} {
+		if _, mutated := tool.Parameters()["properties"].(map[string]any)[ToolTimeoutParam]; mutated {
+			t.Fatalf("工具 %q 原始 schema 被注入修改", tool.Name())
+		}
 	}
 }
 
@@ -206,6 +231,13 @@ func TestToolTimeoutParamAppliesToMCPToolsAndIsStripped(t *testing.T) {
 	if len(defs) != 1 || defs[0].Function.Name != mcpTool.Name() {
 		t.Fatalf("未找到 MCP 工具定义 %q", mcpTool.Name())
 	}
+	defProps := defs[0].Function.Parameters["properties"].(map[string]any)
+	if _, ok := defProps["query"]; !ok {
+		t.Fatalf("MCP 工具定义应保留服务端原始参数")
+	}
+	if _, ok := defProps[ToolTimeoutParam]; !ok {
+		t.Fatalf("MCP 工具定义应声明 %s，否则严格遵循 schema 的模型不会传入", ToolTimeoutParam)
+	}
 
 	result := registry.Execute(context.Background(), mcpTool.Name(), map[string]any{
 		ToolTimeoutParam: float64(1),
@@ -247,5 +279,38 @@ func TestToolRegistryDefaultMaxTimeout(t *testing.T) {
 	registry.SetExecuteTimeout(7200 * time.Second)
 	if got := registry.MaxExecuteTimeout(); got < 7200*time.Second {
 		t.Fatalf("上限不应低于默认超时，实际 %v", got)
+	}
+}
+
+// timeoutHintTool 模拟自身已带参数调整提示的网络类工具（如 web_fetch）。
+type timeoutHintTool struct{}
+
+func (t *timeoutHintTool) Name() string        { return "web_fetch" }
+func (t *timeoutHintTool) Description() string { return "模拟带超时提示的工具" }
+func (t *timeoutHintTool) Parameters() map[string]any {
+	return map[string]any{"type": "object", "properties": map[string]any{
+		"url": map[string]any{"type": "string"},
+	}}
+}
+
+func (t *timeoutHintTool) Execute(ctx context.Context, _ map[string]any) *ToolResult {
+	<-ctx.Done()
+	return ErrorResult("请求失败：context deadline exceeded（如确需更久，可设置 tool_timeout_seconds 后重试）")
+}
+
+func TestToolTimeoutFeedbackNotDuplicated(t *testing.T) {
+	registry := NewToolRegistry()
+	registry.Register(&timeoutHintTool{})
+	registry.SetExecuteTimeout(30 * time.Millisecond)
+	result := registry.Execute(context.Background(), "web_fetch", nil)
+	if result == nil || !result.IsError {
+		t.Fatalf("应返回超时错误，实际 %+v", result)
+	}
+	if !strings.Contains(result.ForLLM, ToolTimeoutParam) {
+		t.Fatalf("反馈应包含参数名 %q：%q", ToolTimeoutParam, result.ForLLM)
+	}
+	if strings.Count(result.ForLLM, "可设置 tool_timeout_seconds") > 1 ||
+		strings.Contains(result.ForLLM, "请求失败：context deadline exceeded") {
+		t.Fatalf("工具自身提示与注册表提示不应重复拼接：%q", result.ForLLM)
 	}
 }

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"math"
 	"strconv"
+	"strings"
 	"time"
 
 	toolshared "github.com/rlds/chagent/pkg/tools/shared"
@@ -151,4 +152,72 @@ func withToolTimeoutContext(ctx context.Context, timeout time.Duration, explicit
 		return ctx
 	}
 	return toolshared.WithToolTimeoutOverride(ctx, timeout)
+}
+
+// toolTimeoutAdvertisedTools 是在参数 schema 中显式声明通用超时参数的内置工具：
+// 只挑选可能长时间运行的网络/子任务/MCP 资源类工具，避免为瞬时工具
+// （读写文件、记忆、任务状态、工作区扫描等）支付每请求固定 token 开销。
+// 未列出的内置工具同样接受该参数，由超时反馈引导模型使用。
+var toolTimeoutAdvertisedTools = map[string]struct{}{
+	"exec":                        {},
+	"subagent":                    {},
+	"web_fetch":                   {},
+	"web_search":                  {},
+	"load_image":                  {},
+	"list_mcp_resources":          {},
+	"list_mcp_resource_templates": {},
+	"read_mcp_resource":           {},
+}
+
+// MCPToolSource 由 MCP 工具实现（暴露来源 server），用于识别动态注册的
+// 第三方工具：MCP 工具耗时不可预知，必须在 schema 中声明通用超时参数。
+type MCPToolSource interface {
+	MCPServerName() string
+}
+
+// advertiseToolTimeout 判断工具定义是否应在 schema 中声明通用超时参数。
+func advertiseToolTimeout(tool Tool) bool {
+	if tool == nil {
+		return false
+	}
+	if _, ok := tool.(MCPToolSource); ok {
+		return true
+	}
+	_, ok := toolTimeoutAdvertisedTools[strings.ToLower(strings.TrimSpace(tool.Name()))]
+	return ok
+}
+
+// toolTimeoutParamSchema 生成注入工具定义的通用超时参数 schema（描述保持精简，
+// 控制每请求工具定义的固定 token 开销）。
+func toolTimeoutParamSchema(spec toolTimeoutSpec) map[string]any {
+	return map[string]any{
+		"type":        "integer",
+		"minimum":     1,
+		"maximum":     spec.maxSeconds(),
+		"description": fmt.Sprintf("可选：本次最长执行秒数（1-%d）；超时后可调大重试", spec.maxSeconds()),
+	}
+}
+
+// withToolTimeoutParam 在工具参数 schema 的副本上注入通用超时参数，
+// 不修改工具原始 schema（MCP 工具可能复用服务端返回的 map）。
+func withToolTimeoutParam(schema map[string]any, spec toolTimeoutSpec) map[string]any {
+	if spec.maxSeconds() <= 0 || schema == nil {
+		return schema
+	}
+	clone := make(map[string]any, len(schema)+1)
+	for key, value := range schema {
+		clone[key] = value
+	}
+	if _, hasType := clone["type"]; !hasType {
+		clone["type"] = "object"
+	}
+	props := make(map[string]any, len(schema))
+	if existing, ok := clone["properties"].(map[string]any); ok {
+		for key, value := range existing {
+			props[key] = value
+		}
+	}
+	props[ToolTimeoutParam] = toolTimeoutParamSchema(spec)
+	clone["properties"] = props
+	return clone
 }

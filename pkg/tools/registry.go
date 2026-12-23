@@ -478,7 +478,8 @@ func (r *ToolRegistry) ExecuteWithContext(
 				name, executeTimeout, ToolTimeoutParam, maxSec,
 			)
 		}
-		if detail != "" && !strings.Contains(detail, "超时") {
+		// 工具自身结果已给出超时/参数调整提示时不再重复拼接，避免反馈冗余。
+		if detail != "" && !strings.Contains(detail, "超时") && !strings.Contains(detail, ToolTimeoutParam) {
 			msg += "：" + detail
 		}
 		result = ErrorResult(msg).WithError(context.DeadlineExceeded)
@@ -552,6 +553,7 @@ func (r *ToolRegistry) sortedToolNames() []string {
 func (r *ToolRegistry) GetDefinitions() []map[string]any {
 	r.mu.RLock()
 	defer r.mu.RUnlock()
+	timeoutSpec := r.executeTimeoutSpecLocked()
 
 	sorted := r.sortedToolNames()
 	definitions := make([]map[string]any, 0, len(sorted))
@@ -562,9 +564,26 @@ func (r *ToolRegistry) GetDefinitions() []map[string]any {
 			continue
 		}
 
-		definitions = append(definitions, ToolToSchema(r.tools[name].Tool))
+		definitions = append(definitions, r.toolSchemaLocked(entry.Tool, timeoutSpec))
 	}
 	return definitions
+}
+
+// toolSchemaLocked 生成工具定义 schema；对长耗时/MCP 工具在参数 schema 副本中
+// 声明通用超时参数，使严格遵循 schema 的模型也能可靠地传入该参数。
+// 调用方需持有读锁。
+func (r *ToolRegistry) toolSchemaLocked(tool Tool, spec toolTimeoutSpec) map[string]any {
+	schema := ToolToSchema(tool)
+	if !advertiseToolTimeout(tool) {
+		return schema
+	}
+	fn, ok := schema["function"].(map[string]any)
+	if !ok {
+		return schema
+	}
+	params, _ := fn["parameters"].(map[string]any)
+	fn["parameters"] = withToolTimeoutParam(params, spec)
+	return schema
 }
 
 // ToProviderDefs 把工具定义转换为提供方兼容的格式。
@@ -572,6 +591,7 @@ func (r *ToolRegistry) GetDefinitions() []map[string]any {
 func (r *ToolRegistry) ToProviderDefs() []providers.ToolDefinition {
 	r.mu.RLock()
 	defer r.mu.RUnlock()
+	timeoutSpec := r.executeTimeoutSpecLocked()
 
 	sorted := r.sortedToolNames()
 	definitions := make([]providers.ToolDefinition, 0, len(sorted))
@@ -582,7 +602,7 @@ func (r *ToolRegistry) ToProviderDefs() []providers.ToolDefinition {
 			continue
 		}
 
-		schema := ToolToSchema(entry.Tool)
+		schema := r.toolSchemaLocked(entry.Tool, timeoutSpec)
 
 		// 带类型检查地安全提取嵌套值
 		fn, ok := schema["function"].(map[string]any)

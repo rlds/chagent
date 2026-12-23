@@ -66,20 +66,21 @@ func TestChessProjectionToolContract(t *testing.T) {
 	}
 }
 
-// TestToolDefinitionTokenBudget 锁定工具定义的 token 预算（实测校准：合并 + add_fact 后 7176；审批安全提示补充后上调）。
+// TestToolDefinitionTokenBudget 锁定工具定义的 token 预算（实测校准：合并 + add_fact 后 7176；
+// 审批安全提示补充后上调至 7320；为长耗时内置工具声明 tool_timeout_seconds 参数后上调至 7600）。
 func TestToolDefinitionTokenBudget(t *testing.T) {
 	al := newContractAgent(t, nil)
 	defs := al.registry.GetDefaultAgent().Tools.ToProviderDefs()
 	tokens := tokenizer.EstimateToolDefsTokens(defs)
-	if tokens > 7320 {
-		t.Fatalf("tool definition tokens = %d, want <= 7320", tokens)
+	if tokens > 7600 {
+		t.Fatalf("tool definition tokens = %d, want <= 7600", tokens)
 	}
 	t.Logf("tool definitions: %d tools, %d tokens", len(defs), tokens)
 
 	// 固定开销（静态系统提示词 + 工具定义）实测校准上限。
 	systemTokens := al.registry.GetDefaultAgent().ContextBuilder.EstimateSystemTokens("", nil)
-	if fixed := systemTokens + tokens; fixed > 11400 {
-		t.Fatalf("fixed request overhead = %d tokens (system %d + tools %d), want <= 11400", fixed, systemTokens, tokens)
+	if fixed := systemTokens + tokens; fixed > 11700 {
+		t.Fatalf("fixed request overhead = %d tokens (system %d + tools %d), want <= 11700", fixed, systemTokens, tokens)
 	}
 }
 
@@ -129,7 +130,7 @@ func TestAskUserQuestionOptInContract(t *testing.T) {
 		t.Fatalf("enabled tool count = %d (%v), want 24", len(names), names)
 	}
 	tokens := tokenizer.EstimateToolDefsTokens(on.registry.GetDefaultAgent().Tools.ToProviderDefs())
-	if tokens > 7820 {
-		t.Fatalf("enabled tool definition tokens = %d, want <= 7820", tokens)
+	if tokens > 8100 {
+		t.Fatalf("enabled tool definition tokens = %d, want <= 8100", tokens)
 	}
 }
