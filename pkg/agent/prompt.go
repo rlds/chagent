@@ -53,6 +53,7 @@ const (
 	PromptSourceAutonomyPolicy   PromptSourceID = "kernel.autonomy_policy"
 	PromptSourcePathToolPolicy   PromptSourceID = "kernel.path_tool_policy"
 	PromptSourceTaskPolicy       PromptSourceID = "kernel.task_policy"
+	PromptSourceKnowledgePolicy  PromptSourceID = "kernel.knowledge_policy"
 	PromptSourceMemoryPolicy     PromptSourceID = "kernel.memory_policy"
 	PromptSourceRolePolicy       PromptSourceID = "kernel.role_policy"
 	PromptSourceWorkspacePolicy  PromptSourceID = "kernel.workspace_policy"

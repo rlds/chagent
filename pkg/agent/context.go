@@ -370,6 +370,20 @@ func (cb *ContextBuilder) buildSystemPromptParts(opts systemPromptBuildOptions) 
 		Cache:   PromptCacheEphemeral,
 	})
 
+	// 知识与策略（P-24）：仅当工具列表出现 knowledge_* / strategy_* MCP 工具时注入。
+	if content := knowledgePolicyPrompt(opts.AllowedTools, opts.IncludeToolUseRule); content != "" {
+		add(PromptPart{
+			ID:      "kernel.knowledge_policy",
+			Layer:   PromptLayerKernel,
+			Slot:    PromptSlotPolicy,
+			Source:  PromptSource{ID: PromptSourceKnowledgePolicy, Name: string(PromptSourceKnowledgePolicy)},
+			Title:   "knowledge policy",
+			Content: content,
+			Stable:  true,
+			Cache:   PromptCacheEphemeral,
+		})
+	}
+
 	if content := memoryPolicyPrompt(opts.AllowedTools, opts.IncludeToolUseRule); content != "" {
 		add(PromptPart{
 			ID:      "kernel.memory_policy",
