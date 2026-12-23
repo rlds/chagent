@@ -4,6 +4,8 @@
 
 ## 一、发现与修正
 
+> 2026-12-23 后续修订：提交知识/策略不设默认组，Agent 可用 `group` 传自定义分组名（存在则加入、不存在自动创建）。详见 `agent/docs/server/modules/config_management/`。
+
 ### 1. 严重：项目团队模式提示词从未生效
 
 | 问题 | 真实实现 | 修正 |
@@ -23,7 +25,7 @@
 | `category` 描述为「分类枚举」 | 改为「可选，≤32 字符，预置或自定义」 |
 | `confidence` / `priority` 未说明档位与默认 | 说明档位（0.9/0.75/0.5/0.3；20/10/5/1）与默认（0.5；5） |
 | 新建实际要求 `group_id` 与 `title`、≥1 tag，但 schema 仅 `content` 必填，P-24 只说 category 与 tag | `title`/`tags`/策略 `trigger` 描述为必填并前置校验给出明确错误 |
-| Agent 无途径得知可写的 `group_id` | `*_search` 响应新增 `groups`（id/name/slug/review_mode/default_group/can_write，可写优先，≤20）；`submit` 缺省 `group_id` 时写入默认可写组，否则提示从 `groups` 选择 |
+| Agent 无途径得知可写的 `group_id`，且无默认组可用 | `*_search` 响应新增 `groups`（id/name/slug/review_mode/default_group/can_write，可写优先，≤20）；`submit` 新增 `group` 参数（自定义分组名：已存在则加入并成为 write 成员，不存在则自动创建：私有/需审核/提交者为所有者）；`group_id` 指定已有组；两者都不传或同时传返回 `INVALID_ARG`；响应附带 `data.group` |
 | 追加版本丢弃 `confidence` | 追加路径透传 |
 | P-24「默认待审核」 | 改为「组为需审核时 pending_review；自动生效组直接发布」 |
 | P-24 未说明档位、group_id 来源、approve 可给档位 | 按新 schema 重写 |
@@ -48,5 +50,7 @@
 ## 二、验证
 
 - chagent `go test ./...` 52 个包通过；系统提示定稿同步至 `agent-workspace-context-prompts.zh.md` §4.10（新增 4.10.23 P-24、4.10.24 项目团队模式）。
-- 真实环境（Server + chagent 新版）MCP 验证 12 项通过：schema 差异化、`groups` 返回、无可写默认组/缺 title/策略缺 trigger 的明确错误、新建与追加版本的置信度写入。
+- 真实环境（Server + chagent 新版）MCP 验证 12 项通过：schema 差异化、`groups` 返回、不可写默认组/缺 title/策略缺 trigger 的明确错误、新建与追加版本的置信度写入。
+- 自定义分组验证 9 项通过：首次用不存在的名称自动创建分组（私有、需审核、提交者 owner）；另一 Agent 同名加入同一组分（write）；不传或同时传 `group`/`group_id` 均返回 `INVALID_ARG`；`group_id` 指定已有组仍可用；知识与策略一致。
+- 真实 Agent 演练：要求用自定义分组「客服话术知识」与自定义分类「客服话术」沉淀 → Agent 先检索确认无该组，只传 `group` 自动创建分组并提交 `KBlWjx`（pending_review，confidence=0.5，my_permission=owner），回复准确说明参数与状态。
 - 真实 Agent 演练：要求沉淀「知识提交目标组选择方法」且不告知 group_id → Agent 先 `knowledge_search` 取得 `groups`，选择 `can_write=true` 的自动生效组，`scope=mine` 查重后 `knowledge_submit`；结果 `KBlWu2`：分类「知识沉淀」、source_type procedure、confidence 0.75（较可信档）、`published`。

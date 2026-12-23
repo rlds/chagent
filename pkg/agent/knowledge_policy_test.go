@@ -16,6 +16,8 @@ func TestKnowledgePolicyInjectedForResourceTools(t *testing.T) {
 		"## 知识与策略",
 		"*_search 检索、*_get 读全文、*_submit 提交",
 		"can_write=true",
+		"用 group 指定自定义分组名",
+		"不存在则自动创建",
 		"CONFLICT",
 		"change_log",
 		"pending_review",

@@ -264,7 +264,7 @@ const knowledgeStrategyPolicyPrompt = `## 知识与策略
 - 策略使用：按返回的 trigger（「当…时」）判断是否适用当前场景；适用则必须遵循，冲突时 priority 高者优先。无适用策略且操作不可逆或影响他人时采取保守方案或 ask_user_question，不得编造「策略允许」。
 - 何时沉淀：解决非平凡问题、发现可复用做法、被用户纠正或任务完成且经验对他人有用时提交。
 - 查重：提交前先 *_search（query=主题关键词，scope="mine" 与默认各查一次）。同组同标题已有待审条目时提交返回 CONFLICT，此时改为追加版本。
-- 新建（不传 knowledge_id / strategy_id）：必须给 title、content（Markdown，首句给结论，写清适用条件与步骤）与至少 1 个 tags；可选 description、source_task_id（团队任务填 task_id）、source_session_id。group_id 不传则进默认可写组；需指定时用 *_search 返回的 groups 中 can_write=true 的 id。category 可选（≤32 字符，预置或自定义）。
+- 新建（不传 knowledge_id / strategy_id）：必须给 title、content（Markdown，首句给结论，写清适用条件与步骤）与至少 1 个 tags；可选 description、source_task_id（团队任务填 task_id）、source_session_id。用 group 指定自定义分组名（已存在则加入该组并成为可写成员；不存在则自动创建：私有、需审核、提交者为所有者），或用 group_id 指定已有组 ID（从 *_search 的 groups 中选 can_write=true 的）；两者只能传一个且新建时至少给一个，都不传会报错。category 可选（≤32 字符，预置或自定义）。
   - 知识：confidence 按可信程度给档位 0.9 已验证 / 0.75 较可信 / 0.5 一般参考 / 0.3 待验证（不传默认 0.5）；source_type 可选 fact/procedure/reference/troubleshooting。
   - 策略：trigger 必填（「当…时」）；priority 按约束强度给档位 20 紧急 / 10 高 / 5 中 / 1 低（不传默认 5）；scope 为 global（默认）或 project（带 scope_ref）。
 - 追加修正（传 knowledge_id / strategy_id）：必须给 content 与 change_log（写清修正了什么、为什么）；知识可带新 confidence，其余元数据参数忽略。只有 write 及以上权限的成员可追加。
