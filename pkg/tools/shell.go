@@ -2419,6 +2419,11 @@ func (t *ExecTool) validateProgramArgs(ctx context.Context, argv []string, cwd s
 			if real, err := filepath.EvalSymlinks(abs); err == nil {
 				resolved = real
 			}
+			// 内核伪设备（/dev/null 等）不含用户数据，命令模式的护栏已放行；
+			// 结构化参数保持一致，避免 curl -o /dev/null 这类常规写法触发读取审批。
+			if safePaths[abs] || safePaths[resolved] {
+				continue
+			}
 			if workspaceReal != "" && (isWithinWorkspacePath(abs, workspaceReal) || isWithinWorkspacePath(resolved, workspaceReal)) {
 				continue
 			}
@@ -2426,6 +2431,11 @@ func (t *ExecTool) validateProgramArgs(ctx context.Context, argv []string, cwd s
 				continue
 			}
 			if engine == nil {
+				continue
+			}
+			// 参数中出现的已授权程序（args[0] 重复程序路径、env <program> 等）：
+			// 执行授权已隐含读取程序文件，不再按文件读取申请审批。
+			if policy := engine.PolicySnapshot(); policy != nil && policy.IsAllowedProgram(resolved) {
 				continue
 			}
 			// 外部路径参数按读操作判定（授权/审批后允许）。

@@ -294,6 +294,31 @@ func TestExecProgramCwdAndArgPathValidation(t *testing.T) {
 	}
 }
 
+// 结构化参数中的内核伪设备与已授权程序不应触发文件读取审批；
+// 其它未授权的外部路径参数仍按读操作判定（回归：daily-rounds 的 curl -o /dev/null、
+// args[0] 重复 python 路径曾各触发一次审批并超时）。
+func TestExecProgramArgPathSkipsSafeDeviceAndAllowedProgram(t *testing.T) {
+	workspace := t.TempDir()
+	cfg := execTestConfig(workspace, config.AccessModeEnforce)
+	cfg.Security.Exec.AllowPrograms = []config.AccessGrantConfig{{Program: "/bin/echo"}}
+	engine := newExecTestEngine(t, cfg, workspace)
+	tool := newExecToolForTest(t, cfg, workspace, engine)
+
+	// /dev/null：内核伪设备，不含用户数据；按读操作判定会进入审批，应直接放行。
+	if _, err := tool.validateProgramArgs(context.Background(), []string{"-o", "/dev/null"}, workspace); err != nil {
+		t.Fatalf("/dev/null 参数不应触发审批: %v", err)
+	}
+	// args[0] 重复已授权程序路径：执行授权已隐含读取程序文件，不应再申请审批。
+	if _, err := tool.validateProgramArgs(context.Background(), []string{"/bin/echo", "x"}, workspace); err != nil {
+		t.Fatalf("已授权程序出现在参数中不应触发审批: %v", err)
+	}
+	// 未授权的外部路径参数仍需授权（测试环境无审批通道 → 拒绝），确认修复没有放宽其它路径。
+	outside := t.TempDir()
+	if _, err := tool.validateProgramArgs(context.Background(), []string{outside}, workspace); err == nil {
+		t.Fatal("未授权的外部路径参数仍应被拒绝")
+	}
+}
+
 func TestExecProgramTimeoutAndProcessTree(t *testing.T) {
 	workspace := t.TempDir()
 	cfg := execTestConfig(workspace, config.AccessModeEnforce)

@@ -362,6 +362,36 @@ func (p *Policy) GrantCount() int {
 	return len(p.grants)
 }
 
+// IsAllowedProgram 报告程序是否已被授权执行（security.exec.allow_programs、
+// 统一授权下发的程序策略，或旧配置的不限程序执行）。
+//
+// exec 工具用它跳过“参数中出现的已授权程序”的文件读取审批：执行授权本身已隐含
+// 对程序文件的读取，args[0] 重复程序路径、env <program> 这类写法不应再次申请审批。
+// 判定与 proc grant 的 matches 使用同一套程序路径归一化，保证工具层与引擎结论一致。
+func (p *Policy) IsAllowedProgram(program string) bool {
+	if p == nil {
+		return false
+	}
+	if p.execMode == config.ExecModeUnrestricted {
+		return true
+	}
+	program = NormalizeProgram(program)
+	if program == "" {
+		return false
+	}
+	now := NowOr(time.Now)
+	for i := range p.grants {
+		grant := &p.grants[i]
+		if grant.kind != KindProc || grant.mode != DecisionAllow || grant.isExpired(now) {
+			continue
+		}
+		if grant.program == program || filepath.Base(grant.program) == program {
+			return true
+		}
+	}
+	return false
+}
+
 // evalContext 是单次判定的内部上下文。
 type evalContext struct {
 	req Request
