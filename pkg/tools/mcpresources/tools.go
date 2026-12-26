@@ -58,12 +58,12 @@ func (t *ListResourcesTool) Execute(ctx context.Context, args map[string]any) *t
 	truncated := false
 
 	for _, name := range names {
-		session, err := t.rt.session(name)
-		if err != nil {
-			sections = append(sections, fmt.Sprintf("MCP server：%s\n[错误] %v", name, err))
-			continue
-		}
-		result, err := session.ListResources(ctx, &mcp.ListResourcesParams{Cursor: cursor})
+		var result *mcp.ListResourcesResult
+		err := t.rt.withSession(ctx, name, func(session *mcp.ClientSession) error {
+			var callErr error
+			result, callErr = session.ListResources(ctx, &mcp.ListResourcesParams{Cursor: cursor})
+			return callErr
+		})
 		if err != nil {
 			sections = append(sections, fmt.Sprintf("MCP server：%s\n[错误] %v", name, err))
 			continue
@@ -172,12 +172,12 @@ func (t *ListResourceTemplatesTool) Execute(ctx context.Context, args map[string
 	truncated := false
 
 	for _, name := range names {
-		session, err := t.rt.session(name)
-		if err != nil {
-			sections = append(sections, fmt.Sprintf("MCP server：%s\n[错误] %v", name, err))
-			continue
-		}
-		result, err := session.ListResourceTemplates(ctx, &mcp.ListResourceTemplatesParams{Cursor: cursor})
+		var result *mcp.ListResourceTemplatesResult
+		err := t.rt.withSession(ctx, name, func(session *mcp.ClientSession) error {
+			var callErr error
+			result, callErr = session.ListResourceTemplates(ctx, &mcp.ListResourceTemplatesParams{Cursor: cursor})
+			return callErr
+		})
 		if err != nil {
 			sections = append(sections, fmt.Sprintf("MCP server：%s\n[错误] %v", name, err))
 			continue
@@ -270,12 +270,17 @@ func (t *ReadResourceTool) Execute(ctx context.Context, args map[string]any) *to
 	}
 	serverName := argString(args, "server")
 
-	name, session, err := t.rt.readTarget(serverName)
+	name, err := t.rt.readTarget(serverName)
 	if err != nil {
 		return toolshared.ErrorResult(err.Error()).WithError(err)
 	}
 
-	result, err := session.ReadResource(ctx, &mcp.ReadResourceParams{URI: uri})
+	var result *mcp.ReadResourceResult
+	err = t.rt.withSession(ctx, name, func(session *mcp.ClientSession) error {
+		var callErr error
+		result, callErr = session.ReadResource(ctx, &mcp.ReadResourceParams{URI: uri})
+		return callErr
+	})
 	if err != nil {
 		return toolshared.ErrorResult(fmt.Sprintf(
 			"MCP server %q 读取 resource %q 失败：%v", name, uri, err,

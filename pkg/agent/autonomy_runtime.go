@@ -36,6 +36,12 @@ const (
 	autonomyEvidenceProviderPrefix = "provider-error:"
 )
 
+// AutonomyRoundReasonAgentUnavailable 表示轮次开始时无法从当前 registry 解析出
+// agent 实例（配置热重载后该 agent 已不存在，或重载间隙内重试耗尽），轮次
+// 未执行并结束；任务状态保持不变，不会退回使用已退役的旧实例。
+// 该常量与 event_payloads.go 中的原因码同属一个枚举，因文件改动范围限制定义于此。
+const AutonomyRoundReasonAgentUnavailable AutonomyRoundReason = "agent-unavailable"
+
 // pendingAutonomyRound 是驱动侧为已调度（延迟）轮次保留的槽位。
 // 每个会话最多一个槽位，避免某回合结束时另一个轮次仍在等待延迟而产生重复轮次。
 type pendingAutonomyRound struct {
@@ -708,20 +714,25 @@ func (al *AgentLoop) maybeScheduleAutonomyRound(
 	opts.SkipInitialSteeringPoll = true
 	opts.InitialSteeringMessages = nil
 	opts.TurnSource = autonomyTurnSource
-	al.scheduleAutonomyRound(ctx, agent, opts, autonomyCfg, next, autonomyRoundSourceDriver)
+	al.scheduleAutonomyRound(ctx, agent.ID, opts, autonomyCfg, next, autonomyRoundSourceDriver)
 }
 
 // scheduleAutonomyRound 注册待处理轮次槽位并启动其延迟/定时 goroutine。
 // 它绝不阻塞调用方。
+//
+// 延迟轮次会被配置热重载跨越：调度时的 *AgentInstance 可能属于已退役的旧
+// registry（其 MCP manager 已被关闭）。因此这里只接收 agentID，goroutine 闭包
+// 绝不捕获 agent 实例；轮次真正开始时由 runScheduledAutonomyRound 从当前
+// registry 重新解析。
 func (al *AgentLoop) scheduleAutonomyRound(
 	ctx context.Context,
-	agent *AgentInstance,
+	agentID string,
 	opts processOptions,
 	autonomyCfg config.AutonomyConfig,
 	state taskstate.State,
 	source string,
 ) {
-	if al == nil || agent == nil {
+	if al == nil || strings.TrimSpace(agentID) == "" {
 		return
 	}
 	sessionKey := strings.TrimSpace(opts.Dispatch.SessionKey)
@@ -734,6 +745,7 @@ func (al *AgentLoop) scheduleAutonomyRound(
 	if source == "" {
 		source = autonomyRoundSourceDriver
 	}
+	agentID = strings.TrimSpace(agentID)
 	// 陈旧的已调度轮次不得在用户停止后存活。
 	if al.pendingStopRequested(sessionKey) {
 		return
@@ -747,7 +759,7 @@ func (al *AgentLoop) scheduleAutonomyRound(
 	roundCtx, cancel := context.WithCancel(baseCtx)
 	slot := &pendingAutonomyRound{
 		cancel:     cancel,
-		agentID:    agent.ID,
+		agentID:    agentID,
 		sessionKey: sessionKey,
 		round:      state.Round,
 		maxRounds:  state.MaxRounds,
@@ -758,7 +770,7 @@ func (al *AgentLoop) scheduleAutonomyRound(
 		cancel()
 		return
 	}
-	al.emitAutonomyRoundState(agent.ID, sessionKey, "", 0, state,
+	al.emitAutonomyRoundState(agentID, sessionKey, "", 0, state,
 		AutonomyRoundPhaseScheduled, "", source)
 
 	delay := nextAutonomyDelay(autonomyCfg, state, time.Now())
@@ -770,7 +782,7 @@ func (al *AgentLoop) scheduleAutonomyRound(
 				logger.ErrorCF("agent", "Autonomy round goroutine panicked",
 					map[string]any{
 						"session_key": sessionKey,
-						"agent_id":    agent.ID,
+						"agent_id":    agentID,
 						"panic":       fmt.Sprintf("%v", r),
 					})
 				// 防御性释放槽位：若 panic 发生在 claim 之前，避免会话永久
@@ -796,10 +808,11 @@ func (al *AgentLoop) scheduleAutonomyRound(
 		if !al.claimPendingAutonomyRound(sessionKey, slot) {
 			return
 		}
-		al.runScheduledAutonomyRound(roundCtx, agent, sessionKey, opts, slot)
+		al.runScheduledAutonomyRound(roundCtx, agentID, sessionKey, opts, slot)
 	}()
 	logger.InfoCF("agent", "autonomy round scheduled", map[string]any{
 		"session_key": sessionKey,
+		"agent_id":    agentID,
 		"round":       state.Round,
 		"max_rounds":  state.MaxRounds,
 		"source":      source,
@@ -807,15 +820,86 @@ func (al *AgentLoop) scheduleAutonomyRound(
 	})
 }
 
+// errAutonomyAgentUnavailable 表示轮次开始时无法从当前 registry 解析出可用的
+// agent 实例。它是可重试错误：覆盖热重载间隙的短暂等待后可再次解析；调用方
+// 绝不能退回使用调度时捕获的旧实例（其 MCP manager 可能已被关闭）。
+var errAutonomyAgentUnavailable = errors.New("autonomy round cannot resolve a current agent instance")
+
+const (
+	// autonomyAgentResolveAttempts 是轮次开始时解析当前 agent 的最大尝试次数。
+	autonomyAgentResolveAttempts = 5
+	// autonomyAgentResolveRetryDelay 是两次解析尝试之间的等待时间；
+	// 总等待上限约为半秒，足以覆盖热重载替换 registry 的间隙。
+	autonomyAgentResolveRetryDelay = 100 * time.Millisecond
+)
+
+// acquireAutonomyRoundAgent 在轮次真正开始时从当前 registry 解析 agent 实例，
+// 并为其 registry 登记在途回合租约；成功时返回的 release 必须在轮次结束后调用。
+//
+// 解析与登记租约在同一把 registry 生命周期锁下原子完成（tryAcquireTurnLease）：
+// 若登记前 registry 已被热重载退役，则重新解析，从而保证整轮期间 registry 及
+// 其 MCP manager 不会被回收。当前配置中不存在该 agent 时同样短暂重试，耗尽后
+// 返回 errAutonomyAgentUnavailable。
+func (al *AgentLoop) acquireAutonomyRoundAgent(ctx context.Context, agentID string) (*AgentInstance, func(), error) {
+	if al == nil {
+		return nil, nil, errAutonomyAgentUnavailable
+	}
+	agentID = strings.TrimSpace(agentID)
+	var lastErr error
+	for attempt := 0; attempt < autonomyAgentResolveAttempts; attempt++ {
+		if attempt > 0 {
+			timer := time.NewTimer(autonomyAgentResolveRetryDelay)
+			select {
+			case <-ctx.Done():
+				timer.Stop()
+				return nil, nil, ctx.Err()
+			case <-timer.C:
+			}
+		}
+		if ctx.Err() != nil {
+			return nil, nil, ctx.Err()
+		}
+		registry := al.GetRegistry()
+		if registry == nil {
+			lastErr = fmt.Errorf("%w: registry is nil", errAutonomyAgentUnavailable)
+			continue
+		}
+		if _, retired, closed := registry.lifecycleSnapshot(); retired || closed {
+			// 热重载间隙：读到的已是退役 registry，新 registry 即将/已经换入。
+			lastErr = fmt.Errorf("%w: registry is retired or closed during config reload", errAutonomyAgentUnavailable)
+			continue
+		}
+		agent, ok := registry.GetAgent(agentID)
+		if !ok || agent == nil || agent.Sessions == nil {
+			lastErr = fmt.Errorf("%w: agent %q is not registered in the current registry", errAutonomyAgentUnavailable, agentID)
+			continue
+		}
+		if !registry.tryAcquireTurnLease() {
+			// 解析之后、登记之前 registry 被退役：重新解析。
+			lastErr = fmt.Errorf("%w: registry retired while acquiring the turn lease", errAutonomyAgentUnavailable)
+			continue
+		}
+		return agent, func() { registry.releaseTurnLease() }, nil
+	}
+	if lastErr == nil {
+		lastErr = errAutonomyAgentUnavailable
+	}
+	return nil, nil, lastErr
+}
+
 // runScheduledAutonomyRound 占用会话并运行一个自主轮次。
+//
+// 轮次开始时以 agentID 从当前 registry 重新解析 agent（见
+// acquireAutonomyRoundAgent），整轮的会话、工具与 MCP manager 都是当前有效的
+// 实例；无法解析时以 agent-unavailable 结束轮次，不调用任何已关闭的资源。
 func (al *AgentLoop) runScheduledAutonomyRound(
 	ctx context.Context,
-	agent *AgentInstance,
+	agentID string,
 	sessionKey string,
 	opts processOptions,
 	slot *pendingAutonomyRound,
 ) {
-	if al == nil || agent == nil || slot == nil {
+	if al == nil || slot == nil {
 		return
 	}
 	if ctx.Err() != nil {
@@ -824,13 +908,47 @@ func (al *AgentLoop) runScheduledAutonomyRound(
 	// 等待期间排队的用户消息/steering 优先：不要在其上再运行轮次。
 	if al.pendingSteeringCountForScope(sessionKey) > 0 {
 		al.emitAutonomyRound(
-			agent.ID, sessionKey, "", 0,
+			agentID, sessionKey, "", 0,
 			slot.round, slot.maxRounds, slot.objective,
 			AutonomyRoundPhaseEnded, AutonomyRoundReasonUserStop, slot.source,
 		)
 		return
 	}
 	if al.pendingStopRequested(sessionKey) {
+		return
+	}
+	// 保留会话槽位，使入站用户回合无法并行开始（包括解析 agent 的短暂重试期间）。
+	// runTurn 会用真实 turnState 替换该占位符。
+	placeholder := &turnState{
+		turnID: makePendingTurnID(sessionKey, al.turnSeq.Add(1)),
+		phase:  TurnPhaseSetup,
+	}
+	if _, loaded := al.activeTurnStates.LoadOrStore(sessionKey, placeholder); loaded {
+		return
+	}
+	defer al.releaseSessionTurnState(sessionKey, placeholder)
+
+	agent, release, err := al.acquireAutonomyRoundAgent(ctx, agentID)
+	if err != nil {
+		if ctx.Err() == nil {
+			logger.WarnCF("agent", "autonomy round skipped: no current agent instance", map[string]any{
+				"session_key": sessionKey,
+				"agent_id":    agentID,
+				"round":       slot.round,
+				"error":       err.Error(),
+			})
+			al.emitAutonomyRound(
+				agentID, sessionKey, placeholder.turnID, 0,
+				slot.round, slot.maxRounds, slot.objective,
+				AutonomyRoundPhaseEnded, AutonomyRoundReasonAgentUnavailable, slot.source,
+			)
+		}
+		return
+	}
+	defer release()
+
+	// 解析等待期间可能到达停止请求或进入关闭流程：不得再启动回合。
+	if al.pendingStopRequested(sessionKey) || al.isTurnsStopping() {
 		return
 	}
 	// 在消耗 LLM 轮次前重新确认持久任务仍活跃。
@@ -842,19 +960,21 @@ func (al *AgentLoop) runScheduledAutonomyRound(
 	if !ok || state.Phase != taskstate.PhaseActive {
 		return
 	}
-	// 保留会话槽位，使入站用户回合无法并行开始。
-	// runTurn 会用真实 turnState 替换该占位符。
-	placeholder := &turnState{
-		turnID: makePendingTurnID(sessionKey, al.turnSeq.Add(1)),
-		phase:  TurnPhaseSetup,
-	}
-	if _, loaded := al.activeTurnStates.LoadOrStore(sessionKey, placeholder); loaded {
-		return
-	}
-	defer al.releaseSessionTurnState(sessionKey, placeholder)
 
 	al.emitAutonomyRoundState(agent.ID, sessionKey, placeholder.turnID, 0, state,
 		AutonomyRoundPhaseStarted, "", slot.source)
+
+	// 与 Continue 一致：确保当前 registry 的 agent 已装载 MCP 工具。热重载后
+	// 的短暂窗口内 MCP 可能尚未重新初始化；初始化是幂等的，失败只记录，
+	// 不阻断轮次（非 MCP 工具仍可推进任务）。
+	if err := al.ensureMCPInitialized(ctx); err != nil {
+		logger.WarnCF("agent", "autonomy round continues without MCP tools", map[string]any{
+			"session_key": sessionKey,
+			"agent_id":    agent.ID,
+			"round":       slot.round,
+			"error":       err.Error(),
+		})
+	}
 
 	if _, _, _, err := al.runAgentLoop(ctx, agent, opts); err != nil {
 		if ctx.Err() != nil {
@@ -950,7 +1070,7 @@ func (al *AgentLoop) resumeAutonomyTasksOnStart(ctx context.Context) int {
 					ChatType: "direct",
 				}
 			}
-			al.scheduleAutonomyRound(ctx, agent, opts, cfg.Agents.Defaults.Autonomy, state, autonomyRoundSourceResume)
+			al.scheduleAutonomyRound(ctx, agent.ID, opts, cfg.Agents.Defaults.Autonomy, state, autonomyRoundSourceResume)
 			scheduled++
 		}
 	}

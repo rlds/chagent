@@ -305,17 +305,194 @@ func TestExecProgramArgPathSkipsSafeDeviceAndAllowedProgram(t *testing.T) {
 	tool := newExecToolForTest(t, cfg, workspace, engine)
 
 	// /dev/null：内核伪设备，不含用户数据；按读操作判定会进入审批，应直接放行。
-	if _, err := tool.validateProgramArgs(context.Background(), []string{"-o", "/dev/null"}, workspace); err != nil {
+	if _, err := tool.validateProgramArgs(context.Background(), "/bin/echo", []string{"-o", "/dev/null"}, workspace); err != nil {
 		t.Fatalf("/dev/null 参数不应触发审批: %v", err)
 	}
 	// args[0] 重复已授权程序路径：执行授权已隐含读取程序文件，不应再申请审批。
-	if _, err := tool.validateProgramArgs(context.Background(), []string{"/bin/echo", "x"}, workspace); err != nil {
+	if _, err := tool.validateProgramArgs(context.Background(), "/bin/echo", []string{"/bin/echo", "x"}, workspace); err != nil {
 		t.Fatalf("已授权程序出现在参数中不应触发审批: %v", err)
 	}
 	// 未授权的外部路径参数仍需授权（测试环境无审批通道 → 拒绝），确认修复没有放宽其它路径。
 	outside := t.TempDir()
-	if _, err := tool.validateProgramArgs(context.Background(), []string{outside}, workspace); err == nil {
+	if _, err := tool.validateProgramArgs(context.Background(), "/bin/echo", []string{outside}, workspace); err == nil {
 		t.Fatal("未授权的外部路径参数仍应被拒绝")
+	}
+}
+
+// 已授权解释器的内联代码与运行时依赖目录不应触发文件读取审批（排查报告 GVtbNV）；
+// 含 .. 的参数解析后仍在工作区内时放行，真正逃逸的快速拒绝。
+func TestExecProgramArgPath_InlineCodeAndRuntimeDirsSkipped(t *testing.T) {
+	workspace := t.TempDir()
+	sub := filepath.Join(workspace, "sub", "skill-x")
+	if err := os.MkdirAll(sub, 0o755); err != nil {
+		t.Fatalf("MkdirAll() error = %v", err)
+	}
+	// 以始终存在的 /bin/sh 代表“已授权解释器”。
+	cfg := execTestConfig(workspace, config.AccessModeEnforce)
+	cfg.Security.Exec.AllowPrograms = []config.AccessGrantConfig{{Program: "/bin/sh"}}
+	engine := newExecTestEngine(t, cfg, workspace)
+	tool := newExecToolForTest(t, cfg, workspace, engine)
+	ctx := context.Background()
+
+	// -c 之后的参数是代码串：其中的 site-packages 路径与 ../ 都是代码内容，不是参数路径。
+	code := "import sys, runpy\n" +
+		"sys.path.append('/usr/local/lib/python3.9/site-packages')\n" +
+		"sys.argv = ['x', '--alarm-context', '../../.artifacts/mcp/a.txt']\n"
+	if _, err := tool.validateProgramArgs(ctx, "/bin/sh", []string{"-c", code}, sub); err != nil {
+		t.Fatalf("内联代码串不应触发参数路径审批: %v", err)
+	}
+
+	// 已授权解释器的 site-packages / 标准库路径只读豁免。
+	for _, arg := range []string{
+		"/usr/local/lib/python3.9/site-packages/requests/api.py",
+		"/usr/lib/python3.12/os.py",
+		"/opt/py312/lib/python312/site-packages",
+		"PYTHONPATH=/usr/local/lib/python3.9/site-packages",
+	} {
+		if _, err := tool.validateProgramArgs(ctx, "/bin/sh", []string{arg}, workspace); err != nil {
+			t.Fatalf("已授权解释器的运行时依赖目录不应触发审批（%s）: %v", arg, err)
+		}
+	}
+
+	// 未授权的解释器不享受运行时目录豁免（测试环境无审批通道 → 拒绝）。
+	if _, err := tool.validateProgramArgs(ctx, "/opt/other/python3",
+		[]string{"/usr/local/lib/python3.9/site-packages/requests/api.py"}, workspace); err == nil {
+		t.Fatal("未授权解释器的 site-packages 参数仍应被拒绝")
+	}
+
+	// 含 .. 的参数：解析后仍在工作区内放行（cwd=skills/x 时的 ../../.artifacts）。
+	if _, err := tool.validateProgramArgs(ctx, "/bin/sh", []string{"../../.artifacts/mcp/a.txt"}, sub); err != nil {
+		t.Fatalf("工作区内 ../ 参数应放行: %v", err)
+	}
+	// 真正逃逸工作区的 .. 直接拒绝，不进入审批等待。
+	_, err := tool.validateProgramArgs(ctx, "/bin/sh", []string{"../../../outside/a.txt"}, sub)
+	if err == nil || !strings.Contains(err.Error(), "穿越") {
+		t.Fatalf("逃逸工作区的 .. 参数应被拒绝，实际 err=%v", err)
+	}
+
+	// 工作区外普通路径仍需授权；文案包含参数位置、路径与可执行的授权提示。
+	outside := t.TempDir()
+	_, err = tool.validateProgramArgs(ctx, "/bin/sh", []string{"--data", outside}, workspace)
+	if err == nil || !strings.Contains(err.Error(), "args[1]") || !strings.Contains(err.Error(), "security.grants") {
+		t.Fatalf("工作区外路径参数应被拒绝并给出提示，实际 err=%v", err)
+	}
+}
+
+// 程序本身未授权时直接失败，不再为参数中的工作区外路径等待审批
+// （旧顺序会先进入 120s 审批等待，见排查报告 GVtbNV）。
+type silentApprovalRouter struct{}
+
+func (silentApprovalRouter) SendAccessFrame(context.Context, string, string, access.Frame) error {
+	return nil // 模拟“审批通道已连接但无人响应”
+}
+
+func TestExecProgram_UnauthorizedProgramFailsBeforeArgApproval(t *testing.T) {
+	workspace := t.TempDir()
+	outside := t.TempDir()
+	cfg := execTestConfig(workspace, config.AccessModeEnforce)
+	cfg.Security.Exec.Mode = config.ExecModeAllowlist
+	cfg.Security.ExternalAccess.Default = config.ExternalAccessAsk
+	cfg.Security.Approval.Mode = config.ApprovalModeServer
+	cfg.Security.Approval.TimeoutSeconds = 5
+	cfg.Security.Approval.LeaseKey = base64.StdEncoding.EncodeToString([]byte(execTestLeaseKey))
+	engine := newExecTestEngine(t, cfg, workspace)
+	engine.SetRouter(silentApprovalRouter{})
+	tool := newExecToolForTest(t, cfg, workspace, engine)
+
+	start := time.Now()
+	result := tool.Execute(context.Background(), map[string]any{"program": "/bin/cat", "args": []any{outside}})
+	elapsed := time.Since(start)
+	if !result.IsError || !strings.Contains(result.ForLLM, access.ErrCodeDenied) {
+		t.Fatalf("未授权程序应被拒绝: %+v", result)
+	}
+	if elapsed >= 3*time.Second {
+		t.Fatalf("未授权程序应在参数路径审批之前快速失败，实际耗时 %s: %+v", elapsed, result)
+	}
+}
+
+// enforce 模式只对 shell 真正展开的位置拒绝：单引号内、\$ 转义后的 $ 与反引号、
+// $? 等数字特殊参数不误伤；未引用/双引号内的 $VAR、${}、$1、$@、$(...)、反引号仍拒绝。
+func TestExecEnforce_ExpansionLexical(t *testing.T) {
+	workspace := t.TempDir()
+	writeExecutableScript(t, workspace, "check.sh", "#!/bin/sh\necho check-ok\n")
+	cfg := execTestConfig(workspace, config.AccessModeEnforce)
+	tool := newExecToolForTest(t, cfg, workspace, newExecTestEngine(t, cfg, workspace))
+	workspaceReal, err := filepath.EvalSymlinks(workspace)
+	if err != nil {
+		t.Fatalf("EvalSymlinks() error = %v", err)
+	}
+
+	// 以下命令不应因“变量展开/命令替换”被拒（外部程序仍按外部程序规则处理）。
+	for _, command := range []string{
+		`echo 'foo$'`,
+		`echo "RC=$?"`,
+		`./check.sh; echo "exit=$?"`,
+		`echo \$HOME`,
+		`awk '{print $4}' access.log`,
+		`grep -n 'foo$' README.md`,
+		"echo 'a`b`c'",
+		`echo '${HOME}'`,
+		`echo "it's $"`,
+	} {
+		_, denied := analyzeWorkspaceShellCommand(command, workspaceReal, workspaceReal)
+		if strings.Contains(denied, "展开") || strings.Contains(denied, "命令替换") {
+			t.Errorf("字面量 $/反引号不应被判为展开: command=%q\n  denied: %s", command, denied)
+		}
+	}
+	// $? 可用：工作区脚本加退出码回显应成功执行。
+	result := tool.Execute(context.Background(), map[string]any{"command": `./check.sh; echo "exit=$?"`})
+	if result.IsError || !strings.Contains(result.ForLLM, "exit=0") {
+		t.Fatalf("单引号/$? 用法应可执行: %+v", result)
+	}
+
+	// 真实的展开与命令替换仍然拒绝，且文案区分原因。
+	for _, tc := range []struct{ command, want string }{
+		{"echo $HOME", "变量展开"},
+		{`echo "$HOME"`, "变量展开"},
+		{"echo ${HOME}", "变量展开"},
+		{"echo ${#var}", "变量展开"},
+		{"echo ${PIPESTATUS[0]}", "变量展开"},
+		{"echo $1", "变量展开"},
+		{`echo "$@"`, "变量展开"},
+		{"echo $'\\x6c'", "变量展开"},
+		{"echo $(id)", "命令替换"},
+		{"echo `id`", "命令替换"},
+		{`echo "$(id)"`, "命令替换"},
+	} {
+		_, denied := analyzeWorkspaceShellCommand(tc.command, workspaceReal, workspaceReal)
+		if !strings.Contains(denied, tc.want) {
+			t.Errorf("真实展开应被拒绝: command=%q want=%q\n  denied: %s", tc.command, tc.want, denied)
+		}
+	}
+	result = tool.Execute(context.Background(), map[string]any{"command": `./check.sh; echo "exit=$CODE"`})
+	if !result.IsError || !strings.Contains(result.ForLLM, "变量展开") {
+		t.Fatalf("未引用变量展开应被拒绝: %+v", result)
+	}
+}
+
+// guardCommand 的命令替换/参数展开 deny 规则只在 shell 真正展开的位置匹配。
+func TestGuardCommand_ExpansionPatternsQuoteAware(t *testing.T) {
+	tool := auditGuardExecTool()
+	for _, command := range []string{
+		`grep 'foo$' file`,
+		`echo '${HOME}'`,
+		`echo \$HOME`,
+		"echo \\`whoami\\`",
+		`echo '$(id)'`,
+	} {
+		if got := tool.guardCommand(command, "/tmp"); got != "" {
+			t.Errorf("单引号内/转义后的 $ 与反引号是字面量，不应拦截: %q\n  got: %s", command, got)
+		}
+	}
+	for _, command := range []string{
+		"echo $(id)",
+		"echo `id`",
+		`echo "$(id)"`,
+		`echo "${HOME}"`,
+	} {
+		if got := tool.guardCommand(command, "/tmp"); got == "" {
+			t.Errorf("真实的命令替换/参数展开应被拦截: %q", command)
+		}
 	}
 }
 

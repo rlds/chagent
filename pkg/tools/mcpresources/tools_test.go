@@ -2,6 +2,7 @@ package mcpresources
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -21,6 +22,7 @@ import (
 
 type fakeManager struct {
 	servers map[string]*picomcp.ServerConnection
+	status  picomcp.ConnectionStatus
 }
 
 func (m *fakeManager) GetServers() map[string]*picomcp.ServerConnection {
@@ -30,6 +32,25 @@ func (m *fakeManager) GetServers() map[string]*picomcp.ServerConnection {
 	}
 	return out
 }
+
+// WithServerSession 模拟 Manager 的会话获取：fake 不具备重连能力，没有活动
+// 会话时直接返回错误，用于验证工具层的错误呈现。
+func (m *fakeManager) WithServerSession(
+	_ context.Context,
+	serverName string,
+	call func(*mcp.ClientSession) error,
+) error {
+	conn, ok := m.servers[serverName]
+	if !ok || conn == nil {
+		return fmt.Errorf("server %s not found", serverName)
+	}
+	if conn.Session == nil {
+		return fmt.Errorf("MCP server %q 没有活动会话；请重新连接该 server 后重试", serverName)
+	}
+	return call(conn.Session)
+}
+
+func (m *fakeManager) Status() picomcp.ConnectionStatus { return m.status }
 
 // compile-time check: the production manager satisfies the narrow interface.
 var _ Manager = (*picomcp.Manager)(nil)

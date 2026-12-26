@@ -21,7 +21,7 @@ Server，chagent 不再注册本地 `cron` 工具。
 | 文件 | `append_file` | 追加内容到文件末尾。 |
 | 文件搜索 | `glob` | 查找工作区文件；`path` 仅接受工作区内相对路径（默认工作区根，父目录、`..`、项目根或宿主绝对路径越界会触发审批或拒绝，不得反复重试）。`path` 为目录且省略/`*` pattern 时列举该目录一级条目；其他 pattern 按 glob 递归查找（`**`、`*`、`?`、`[...]`、`{a,b}`）。`max_results` 默认 100。 |
 | 文件搜索 | `grep` | 按 Go 正则搜索文件内容，返回 `path:line: 文本`；支持 `ignore_case`/`fixed_strings`/`include`；最多 250 条命中，跳过 `.git`/`node_modules`/二进制/大于 1 MiB 文件。 |
-| Shell | `exec` | 执行 shell `action=run/list/poll/read/write/kill/send-keys`（仅执行命令时可省略 `action`，默认 `run`）；`program+args` 为无 shell 的结构化执行；`background=true` 后台运行返回 `sessionId`；`pty=true` 交互；`timeout` 秒（0=不超时，缺省用配置）；后台完成会**投递一次通知，无需轮询**。执行技能目录内脚本时自动按 manifest 注入密钥。输出缓冲 1 MiB，后台会话 30 分钟后清理。 |
+| Shell | `exec` | 执行 shell `action=run/list/poll/read/write/kill/send-keys`（仅执行命令时可省略 `action`，默认 `run`）；`command` 仅限工作区脚本与 shell 内建命令，外部程序（python3 等）一律用 `program+args` 结构化执行（无 shell；程序须在 `security.exec.allow_programs` 或审批通过后运行）；`background=true` 后台运行返回 `sessionId`、`pty=true` 交互，二者**仅 `command` 模式支持**（结构化模式为同步执行，用 `timeout` 秒限时，0=不超时，缺省用配置）；后台完成会**投递一次通知，无需轮询**。执行技能目录内脚本时自动按 manifest 注入密钥。输出缓冲 1 MiB，后台会话 30 分钟后清理。 |
 | 结构化查询 | `json_query` | 读取 JSON 文件并按路径查询（`a.b`、`a[0]`、`a[*].b`，可跳过前置非 JSON 文本；不支持 `?()`/`@` 表达式）；数组结果默认最多 50、最大 500。恒注册。 |
 | 记忆 | `memory_search` | 子串/标签/类型检索长期记忆事实（无 embedding、无 BM25）；返回标题、类型、路径、摘要；默认 5 条、最多 20 条，输出超过 6 KB 截断。恒注册。 |
 | 记忆 | `memory_edit` | 编辑 `memory/` 下 Markdown：`list_sections`/`read_section`/`upsert_section`/`append_section`/`delete_section`，以及 `add_fact` 结构化写入事实（自动 frontmatter、写入 `topics/`/`experiences/`、索引只置脏异步重建）。日报文件仅支持 `append_section`（自动分片）；禁止整文件覆盖，禁止用 `exec`/Python 编辑 memory。恒注册。 |
@@ -31,10 +31,12 @@ Server，chagent 不再注册本地 `cron` 工具。
 | 技能 | `skill` | 按技能名加载完整指令（渐进披露）；工作区来源技能会在正文前返回 `技能位置：skills/<技能名>/（工作区相对路径）`，脚本与附件以该目录为基准，不得到父目录或项目根搜索技能文件。 |
 | 会话 | `session_search` | 在 `sessions/*.jsonl` 检索关键词/正则，返回会话、回合、行号、角色、摘要片段；默认当前会话，`session="*"` 全部。 |
 
-### exec 技能密钥自动注入
+### exec 技能密钥自动注入与技能脚本调用规范
 
+- 调用规范：技能脚本一律以结构化模式执行——`exec{"program":"python3","args":["skills/<技能>/scripts/<脚本>.py", ...]}`（`cwd` 缺省为工作区根），或 `exec{"program":"python3","cwd":"skills/<技能>","args":["scripts/<脚本>.py", ...]}`。`cwd` 与 `args` 只有一处带 `skills/<技能>/` 前缀，同时带会拼出重复路径导致 `can't open file`。技能文档中的 `{SKILL_ROOT}` 表示 `skills/<技能名>`，调用前必须替换为上述相对路径之一，不得原样传入。SKILL.md 里的 `python3 scripts/...` 等 shell 写法只是入口与参数说明，不要写进 `command`（enforce 模式下 shell 中的外部程序会被护栏拒绝）。
 - 当命令参数（含结构化 `program+args`）真实引用工作区 `skills/<技能>/` 下的脚本文件时，exec 运行器读取该技能的 `skill.manifest.yaml`/`.yml`，按 `environment` 与 `scopes` 解析密钥，并只把 manifest 声明的 `required_env`/`optional_env` 写入当前子进程环境。
 - `required_env` 已满足，或 manifest 没有必填项时不访问密钥库；`optional_env` 仅在本次确实触发解析时一并加载。调用方已提供的非空环境变量优先。
+- 凭据类变量（TOKEN/KEY/SECRET/PASSWORD/AK/SK 等）不得只放在 `optional_env`：`required_env` 为空时永远不会被注入，脚本会在运行时自报“缺少令牌/凭据”。这类错误按“缺少必填密钥”同样处置——停止依赖该凭据的分支，报告缺失的 key 与 manifest 的 environment/scope，请用户在 Mole 密钥管理页配置；不得读取 `config.json` 等文件取凭据、借用其他技能 scope，也不得另写 runner/包装脚本。
 - 解析复用当前 Agent 已启用的 `commonMCP` 连接（`resolve_secrets`），由宿主在进程内部完成；Agent 直接执行技能脚本即可，**不要手工调用 `preflight_secrets` / `resolve_secrets`，也不要把密钥拼入命令**。
 - 缺少必填项、解析失败或命令同时引用多个技能时，在启动子进程前失败关闭。输出中的本次注入敏感值会替换为 `[已脱敏]`，前台与后台读取/完成通知均生效。
 - 未升级的旧 chagent 不具备该能力；普通命令、无 manifest 的脚本以及未引用技能内脚本的调用保持原行为。

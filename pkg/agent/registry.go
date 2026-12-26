@@ -122,6 +122,26 @@ func (r *AgentRegistry) acquireTurnLease() {
 	r.lifecycleMu.Unlock()
 }
 
+// tryAcquireTurnLease 尝试登记一个在途回合租约；registry 已退役或已关闭时
+// 返回 false，且不改变租约计数。
+//
+// “检查退役状态 + 登记租约”与 retire 在同一把 lifecycleMu 下完成，因此二者
+// 不会交错：要么本方法先登记（retire 看到租约而延迟关闭），要么 retire 先
+// 退役（本方法看到退役而拒绝）。调用方在返回 false 时必须从当前 registry
+// 重新解析 agent，而不是继续使用即将被回收的实例。
+func (r *AgentRegistry) tryAcquireTurnLease() bool {
+	if r == nil {
+		return false
+	}
+	r.lifecycleMu.Lock()
+	defer r.lifecycleMu.Unlock()
+	if r.retired || r.closed.Load() {
+		return false
+	}
+	r.leases++
+	return true
+}
+
 // releaseTurnLease 释放一个回合租约；若 registry 已退役且无在途回合，则关闭。
 func (r *AgentRegistry) releaseTurnLease() {
 	if r == nil {

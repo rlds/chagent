@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"sort"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -149,9 +150,27 @@ type Manager struct {
 	closed        atomic.Bool       // 由 bool 改为 atomic.Bool，以避免 TOCTOU 竞态
 	wg            sync.WaitGroup    // 跟踪进行中的 CallTool 调用
 	mcpConfig     *config.MCPConfig // 保存 MCP 配置，供 keepalive 设置使用
+	// connectErrors 记录每个 server 最近一次连接失败的原因（连接成功后清除），
+	// 供 Status 向资源工具提供“已配置但连接失败”的准确诊断。
+	connectErrors map[string]error
 	// toolListChanged 在服务器的 tools/list_changed 通知处理完毕、
 	// 且缓存的工具列表已刷新之后被调用。
 	toolListChanged func(serverName string, tools []*mcp.Tool)
+}
+
+// ConnectionStatus 是 Manager 连接状态的只读快照。
+//
+// 它让调用方在没有任何已连接 server 时区分三种情形：未配置任何 server、
+// manager 已关闭（例如配置热重载后旧 manager 被回收）、已配置但全部连接失败。
+type ConnectionStatus struct {
+	// Closed 表示 manager 已关闭，不会再提供任何会话。
+	Closed bool
+	// Configured 是配置中已启用的 server 名称（按字典序）。
+	Configured []string
+	// Connected 是当前已连接的 server 名称（按字典序）。
+	Connected []string
+	// Failures 保存最近一次连接失败的 server 及其原因。
+	Failures map[string]error
 }
 
 // 官方 go-sdk v1.9.1 所支持的 MCP 协议版本。客户端在 Dual-era 协商中请求
@@ -242,7 +261,8 @@ type ServerEventPayload struct {
 // NewManager 创建一个新的 MCP manager
 func NewManager(opts ...ManagerOption) *Manager {
 	m := &Manager{
-		servers: make(map[string]*ServerConnection),
+		servers:       make(map[string]*ServerConnection),
+		connectErrors: make(map[string]error),
 	}
 	for _, opt := range opts {
 		if opt != nil {
@@ -319,6 +339,7 @@ func (m *Manager) LoadFromMCPConfig(
 							"env_file": serverCfg.EnvFile,
 							"error":    err.Error(),
 						})
+					m.recordConnectFailure(name, err)
 					errs <- err
 					return
 				}
@@ -326,6 +347,7 @@ func (m *Manager) LoadFromMCPConfig(
 			}
 
 			if err := m.ConnectServer(ctx, name, serverCfg); err != nil {
+				m.recordConnectFailure(name, err)
 				logger.ErrorCF("mcp", "Failed to connect to MCP server",
 					map[string]any{
 						"server": name,
@@ -389,6 +411,7 @@ func (m *Manager) ConnectServer(
 	m.publishServerEvent(runtimeevents.KindMCPServerConnecting, name, cfg, 0, nil)
 	conn, err := connectServerFunc(ctx, name, cfg, keepaliveInterval, protocolMode, m.handleToolListChanged)
 	if err != nil {
+		m.recordConnectFailure(name, err)
 		m.publishServerEvent(runtimeevents.KindMCPServerFailed, name, cfg, 0, err)
 		return err
 	}
@@ -398,11 +421,13 @@ func (m *Manager) ConnectServer(
 
 	if m.closed.Load() {
 		_ = conn.Session.Close()
+		m.recordConnectFailureLocked(name, fmt.Errorf("manager is closed"))
 		m.publishServerEvent(runtimeevents.KindMCPServerFailed, name, cfg, 0, fmt.Errorf("manager is closed"))
 		return fmt.Errorf("manager is closed")
 	}
 
 	m.servers[name] = conn
+	delete(m.connectErrors, name)
 	for _, tool := range conn.Tools {
 		toolName := ""
 		if tool != nil {
@@ -838,6 +863,152 @@ func (m *Manager) GetServer(name string) (*ServerConnection, bool) {
 	return conn, ok
 }
 
+// recordConnectFailure 记录 server 最近一次连接失败的原因。
+func (m *Manager) recordConnectFailure(name string, err error) {
+	if m == nil || err == nil {
+		return
+	}
+	m.mu.Lock()
+	m.recordConnectFailureLocked(name, err)
+	m.mu.Unlock()
+}
+
+// recordConnectFailureLocked 是 recordConnectFailure 的持锁版本；调用方必须持有 m.mu。
+func (m *Manager) recordConnectFailureLocked(name string, err error) {
+	if m.connectErrors == nil {
+		m.connectErrors = make(map[string]error)
+	}
+	m.connectErrors[name] = err
+}
+
+// Status 返回 manager 连接状态的只读快照。
+//
+// Configured 取自加载时的 MCP 配置中已启用的 server；未经 LoadFromMCPConfig
+// 而直接 ConnectServer 的 server 以已连接列表为准。Failures 是副本，调用方可
+// 安全读取。
+func (m *Manager) Status() ConnectionStatus {
+	if m == nil {
+		return ConnectionStatus{Closed: true}
+	}
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+
+	status := ConnectionStatus{
+		Closed:    m.closed.Load(),
+		Connected: make([]string, 0, len(m.servers)),
+		Failures:  make(map[string]error, len(m.connectErrors)),
+	}
+	for name := range m.servers {
+		status.Connected = append(status.Connected, name)
+	}
+	if m.mcpConfig != nil {
+		for name, serverCfg := range m.mcpConfig.Servers {
+			if serverCfg.Enabled {
+				status.Configured = append(status.Configured, name)
+			}
+		}
+	} else {
+		status.Configured = append(status.Configured, status.Connected...)
+	}
+	for name, err := range m.connectErrors {
+		status.Failures[name] = err
+	}
+	sort.Strings(status.Configured)
+	sort.Strings(status.Connected)
+	return status
+}
+
+// WithServerSession 在指定 server 的会话上执行一次调用（例如 resources/list、
+// resources/read）。
+//
+// 它与 CallTool 共用同一套会话获取与重连规则：manager 已关闭或 server 不存在时
+// 直接返回错误；调用期间登记到 WaitGroup，使 Close 会等待在途调用结束后再关闭
+// 会话；调用返回 connection closed / session missing 等连接失效错误时自动重连
+// 一次并重试。call 的错误原样返回；仅在重连失败时返回
+// "failed to recover lost MCP session" 包装错误。
+func (m *Manager) WithServerSession(
+	ctx context.Context,
+	serverName string,
+	call func(session *mcp.ClientSession) error,
+) error {
+	if call == nil {
+		return fmt.Errorf("call must not be nil")
+	}
+	// 加锁前先检查是否已关闭（快速路径）
+	if m.closed.Load() {
+		return fmt.Errorf("manager is closed")
+	}
+
+	m.mu.RLock()
+	// 加锁后再检查一次，防止 TOCTOU 竞态
+	if m.closed.Load() {
+		m.mu.RUnlock()
+		return fmt.Errorf("manager is closed")
+	}
+	conn, ok := m.servers[serverName]
+	if ok {
+		m.wg.Add(1) // 持锁期间加入 WaitGroup
+	}
+	m.mu.RUnlock()
+
+	if !ok {
+		return fmt.Errorf("server %s not found", serverName)
+	}
+	defer m.wg.Done()
+
+	return m.callWithReconnect(ctx, serverName, conn, call)
+}
+
+// callWithReconnect 先用当前会话调用；连接失效时重连一次后用新会话重试。
+// 重连失败时返回 *sessionReconnectError。
+func (m *Manager) callWithReconnect(
+	ctx context.Context,
+	serverName string,
+	conn *ServerConnection,
+	call func(session *mcp.ClientSession) error,
+) error {
+	var err error
+	if conn.Session != nil {
+		err = call(conn.Session)
+		if err == nil {
+			return nil
+		}
+		if !shouldReconnectCallError(err) {
+			return err
+		}
+	}
+
+	logger.WarnCF("mcp", "MCP server session was lost, reconnecting",
+		map[string]any{
+			"server": serverName,
+			"error":  errText(err),
+		})
+	reconnectedConn, reconnectErr := m.reconnectServer(ctx, serverName, conn)
+	if reconnectErr != nil {
+		return &sessionReconnectError{Err: reconnectErr}
+	}
+	return call(reconnectedConn.Session)
+}
+
+// sessionReconnectError 表示连接失效后自动重连失败。
+type sessionReconnectError struct {
+	Err error
+}
+
+func (e *sessionReconnectError) Error() string {
+	return "failed to recover lost MCP session: " + e.Err.Error()
+}
+
+func (e *sessionReconnectError) Unwrap() error { return e.Err }
+
+// errText 返回错误的文本；nil 错误返回空串。
+func errText(err error) string {
+	if err == nil {
+		return ""
+	}
+	return err.Error()
+}
+
 // CallTool 在指定的 server 上调用工具
 func (m *Manager) CallTool(
 	ctx context.Context,
@@ -871,27 +1042,17 @@ func (m *Manager) CallTool(
 		Arguments: arguments,
 	}
 
-	result, err := conn.Session.CallTool(ctx, params)
+	var result *mcp.CallToolResult
+	err := m.callWithReconnect(ctx, serverName, conn, func(session *mcp.ClientSession) error {
+		var callErr error
+		result, callErr = session.CallTool(ctx, params)
+		return callErr
+	})
 	if err != nil {
-		if shouldReconnectCallError(err) {
-			logger.WarnCF("mcp", "MCP server session was lost during tool call, reconnecting",
-				map[string]any{
-					"server": serverName,
-					"tool":   toolName,
-					"error":  err.Error(),
-				})
-
-			reconnectedConn, reconnectErr := m.reconnectServer(ctx, serverName, conn)
-			if reconnectErr != nil {
-				return nil, fmt.Errorf("failed to recover lost MCP session: %w", reconnectErr)
-			}
-
-			result, err = reconnectedConn.Session.CallTool(ctx, params)
-			if err == nil {
-				return result, nil
-			}
+		var reconnectErr *sessionReconnectError
+		if errors.As(err, &reconnectErr) {
+			return nil, err
 		}
-
 		return nil, fmt.Errorf("failed to call tool: %w", err)
 	}
 

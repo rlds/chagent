@@ -512,8 +512,8 @@ func TestAutonomyNoDuplicateRound(t *testing.T) {
 	opts := ts.opts
 	opts.Dispatch.UserMessage = renderTaskRoundPrompt(state)
 
-	al.scheduleAutonomyRound(context.Background(), agent, opts, cfg, state, autonomyRoundSourceDriver)
-	al.scheduleAutonomyRound(context.Background(), agent, opts, cfg, state, autonomyRoundSourceDriver)
+	al.scheduleAutonomyRound(context.Background(), agent.ID, opts, cfg, state, autonomyRoundSourceDriver)
+	al.scheduleAutonomyRound(context.Background(), agent.ID, opts, cfg, state, autonomyRoundSourceDriver)
 
 	// 已有轮次排队时，第二次驱动决策同样必须是空操作。
 	al.maybeScheduleAutonomyRound(context.Background(), agent, ts, turnResult{status: TurnEndStatusCompleted})

@@ -14,6 +14,7 @@
 package mcpresources
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
@@ -55,6 +56,14 @@ const (
 type Manager interface {
 	// GetServers 按名称返回所有当前已连接的 server。
 	GetServers() map[string]*picomcp.ServerConnection
+	// WithServerSession 在指定 server 的会话上执行一次只读调用。会话失效
+	// （connection closed / session missing 等）时由 Manager 自动重连一次后
+	// 重试，与 CallTool 共用同一套重连规则；manager 已关闭或 server 不存在时
+	// 返回错误。
+	WithServerSession(ctx context.Context, serverName string, call func(session *mcp.ClientSession) error) error
+	// Status 返回连接状态快照，用于在没有已连接 server 时区分
+	// 未配置 / manager 已关闭 / 全部连接失败。
+	Status() picomcp.ConnectionStatus
 }
 
 // 编译期检查：生产的 Manager 满足该窄接口。
@@ -131,9 +140,15 @@ func newResourceTools(manager Manager, opts ...Option) *resourceTools {
 }
 
 // connectedServers 返回已连接 server 的排序名称列表。
+//
+// 没有任何已连接 server 时，按 Manager 的状态快照给出准确的诊断，而不是
+// 一律误报为“未配置”：manager 已关闭通常意味着配置热重载后仍调用了绑定在
+// 旧实例上的工具；已配置但全部连接失败则逐个列出失败原因。
 func (rt *resourceTools) connectedServers() ([]string, error) {
 	if rt == nil || rt.manager == nil {
-		return nil, fmt.Errorf("MCP manager 不可用")
+		return nil, fmt.Errorf(
+			"当前没有已连接的 MCP server：MCP manager 未初始化；请稍后重试，若持续出现请重新加载配置",
+		)
 	}
 	servers := rt.manager.GetServers()
 	names := make([]string, 0, len(servers))
@@ -142,25 +157,84 @@ func (rt *resourceTools) connectedServers() ([]string, error) {
 	}
 	sort.Strings(names)
 	if len(names) == 0 {
-		return nil, fmt.Errorf("当前没有已连接的 MCP server；请先配置并启用 tools.mcp.servers")
+		return nil, rt.noConnectedServersError()
 	}
 	return names, nil
 }
 
-// session 返回指定 server 名称对应的已连接会话。
-func (rt *resourceTools) session(serverName string) (*mcp.ClientSession, error) {
+// noConnectedServersError 在没有已连接 server 时生成区分原因的诊断错误。
+func (rt *resourceTools) noConnectedServersError() error {
+	status := rt.manager.Status()
+	switch {
+	case status.Closed:
+		return fmt.Errorf(
+			"当前没有已连接的 MCP server：MCP manager 已关闭（通常由配置热重载引起，本工具仍绑定在旧实例上）。" +
+				"请重试本操作；若持续出现，请重新加载配置或重启服务",
+		)
+	case len(status.Configured) == 0:
+		return fmt.Errorf("当前没有已连接的 MCP server；请先配置并启用 tools.mcp.servers")
+	case len(status.Failures) == 0:
+		return fmt.Errorf(
+			"当前没有已连接的 MCP server：已配置 %d 个 server（%s），但尚未建立连接（可能正在初始化）；请稍后重试，若持续出现请重新加载配置",
+			len(status.Configured), strings.Join(status.Configured, ", "),
+		)
+	}
+	var b strings.Builder
+	fmt.Fprintf(&b, "当前没有已连接的 MCP server：已配置 %d 个 server 但全部连接失败", len(status.Configured))
+	for _, name := range status.Configured {
+		if err, ok := status.Failures[name]; ok && err != nil {
+			fmt.Fprintf(&b, "\n- %s: %v", name, err)
+		} else {
+			fmt.Fprintf(&b, "\n- %s: 未记录到连接结果，请查看 MCP 日志", name)
+		}
+	}
+	b.WriteString("\n请检查 server 地址/命令与网络后重试，或重新加载配置")
+	return fmt.Errorf("%s", b.String())
+}
+
+// connectionFailureReason 返回指定 server 已知的连接失败原因；未知时返回空串。
+func (rt *resourceTools) connectionFailureReason(serverName string) string {
+	if rt == nil || rt.manager == nil {
+		return ""
+	}
+	if err, ok := rt.manager.Status().Failures[serverName]; ok && err != nil {
+		return err.Error()
+	}
+	return ""
+}
+
+// requireConnected 确认指定 server 当前已连接；未连接时附带已知的连接失败原因。
+func (rt *resourceTools) requireConnected(serverName string) error {
 	servers := rt.manager.GetServers()
 	conn, ok := servers[serverName]
 	if !ok || conn == nil {
-		return nil, fmt.Errorf(
+		if reason := rt.connectionFailureReason(serverName); reason != "" {
+			return fmt.Errorf(
+				"MCP server %q 未连接（最近一次连接失败：%s；可用 /list mcp 查看）",
+				serverName, reason,
+			)
+		}
+		return fmt.Errorf(
 			"MCP server %q 未连接（配置的 server 必须已启用且连接成功；可用 /list mcp 查看）",
 			serverName,
 		)
 	}
-	if conn.Session == nil {
-		return nil, fmt.Errorf("MCP server %q 没有活动会话；请重新连接该 server 后重试", serverName)
+	return nil
+}
+
+// withSession 在指定 server 的会话上执行一次只读调用。会话获取与失效重连都
+// 交给 Manager（WithServerSession），与 MCP 工具调用共用同一套重连规则：
+// connection closed / session 失效时自动重连一次并重试。
+func (rt *resourceTools) withSession(
+	ctx context.Context,
+	serverName string,
+	call func(session *mcp.ClientSession) error,
+) error {
+	if err := rt.requireConnected(serverName); err != nil {
+		return err
 	}
-	return conn.Session, nil
+	// 没有活动会话（Session == nil）同样由 Manager 按失效处理并重连一次。
+	return rt.manager.WithServerSession(ctx, serverName, call)
 }
 
 // listTargets 解析列表操作应查询的 server。
@@ -174,7 +248,7 @@ func (rt *resourceTools) listTargets(serverName, cursor string) ([]string, error
 		return nil, err
 	}
 	if serverName != "" {
-		if _, err := rt.session(serverName); err != nil {
+		if err := rt.requireConnected(serverName); err != nil {
 			return nil, err
 		}
 		return []string{serverName}, nil
@@ -188,28 +262,26 @@ func (rt *resourceTools) listTargets(serverName, cursor string) ([]string, error
 	return names, nil
 }
 
-// readTarget 解析读取操作应使用的唯一 server。
+// readTarget 解析读取操作应使用的唯一 server 名称。
 //
 //   - 指定 server：只使用该 server。
 //   - server 为空且只连接了一个 server：使用该 server。
 //   - server 为空且连接了多个 server：返回指明歧义的错误。
-func (rt *resourceTools) readTarget(serverName string) (string, *mcp.ClientSession, error) {
+func (rt *resourceTools) readTarget(serverName string) (string, error) {
 	names, err := rt.connectedServers()
 	if err != nil {
-		return "", nil, err
+		return "", err
 	}
 	if serverName != "" {
-		session, err := rt.session(serverName)
-		return serverName, session, err
+		return serverName, rt.requireConnected(serverName)
 	}
 	if len(names) > 1 {
-		return "", nil, fmt.Errorf(
+		return "", fmt.Errorf(
 			"连接了多个 MCP server 时，read_mcp_resource 必须显式指定 `server`（已连接：%s）",
 			strings.Join(names, ", "),
 		)
 	}
-	session, err := rt.session(names[0])
-	return names[0], session, err
+	return names[0], nil
 }
 
 // artifactDir 返回用于存放持久化资源负载的目录。

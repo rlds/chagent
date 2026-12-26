@@ -270,6 +270,94 @@ func TestExecSkillSecrets_AmbiguousSkillsRejected(t *testing.T) {
 	require.Zero(t, calls.Load())
 }
 
+// 内联代码（sh -c / python3 -c）里出现的 skills/... 只是代码字符串，不是被执行的脚本，
+// 不应触发密钥解析与审计噪声（排查报告 R-08 / secret-injection §9）。
+func TestExecSkillSecrets_InlineCodeDoesNotTriggerResolver(t *testing.T) {
+	workspace := t.TempDir()
+	createSkillFixture(t, workspace, "cost-center", skillSecretTestManifest, skillSecretTestScript)
+	tool, err := NewExecTool(workspace, true)
+	require.NoError(t, err)
+	var calls atomic.Int32
+	tool.SetSkillSecretResolver(func(_ context.Context, _ SkillSecretRequest) (map[string]string, error) {
+		calls.Add(1)
+		return map[string]string{"DEMO_AUTH_TOKEN": "demo-token-value-xyz"}, nil
+	})
+
+	t.Run("shell 命令串中的 sh -c 代码不触发", func(t *testing.T) {
+		result := tool.Execute(context.Background(), map[string]any{
+			"command": `sh -c 'echo code-skills/cost-center/scripts/check.sh'`,
+		})
+		require.Contains(t, skillSecretResultOutput(t, result), "code-skills/cost-center/scripts/check.sh")
+		require.Zero(t, calls.Load(), "内联代码中的 skills 路径不应触发密钥解析")
+	})
+
+	t.Run("结构化 sh -c 代码不触发", func(t *testing.T) {
+		result := tool.Execute(context.Background(), map[string]any{
+			"program": "sh",
+			"args":    []any{"-c", "cat skills/cost-center/scripts/check.sh"},
+		})
+		require.Contains(t, skillSecretResultOutput(t, result), "missing-token")
+		require.Zero(t, calls.Load(), "内联代码中的 skills 路径不应触发密钥解析")
+	})
+
+	t.Run("python3 -c 代码含 skills 路径不触发", func(t *testing.T) {
+		code := "import runpy\nrunpy.run_path('skills/cost-center/scripts/check.sh')\n"
+		candidates := executableScriptPaths([]string{"python3", "-c", code}, workspace)
+		require.Empty(t, candidates)
+		require.Zero(t, calls.Load())
+	})
+
+	t.Run("真实执行技能脚本仍然注入", func(t *testing.T) {
+		result := tool.Execute(context.Background(), map[string]any{
+			"command": "sh skills/cost-center/scripts/check.sh",
+		})
+		require.Contains(t, skillSecretResultOutput(t, result), "value="+secretRedactionMask)
+		require.Equal(t, int32(1), calls.Load())
+	})
+}
+
+// executableScriptPaths 只识别“将被执行的真实脚本文件”参数。
+func TestExecutableScriptPaths(t *testing.T) {
+	workspace := t.TempDir()
+	createSkillFixture(t, workspace, "cost-center", skillSecretTestManifest, skillSecretTestScript)
+	script := filepath.Join(workspace, "skills", "cost-center", "scripts", "check.sh")
+
+	cases := []struct {
+		name string
+		args []string
+		want []string
+	}{
+		{"shell 命令串执行脚本", []string{"sh", "-c", "sh skills/cost-center/scripts/check.sh"}, []string{script}},
+		{"shell 命令串带选项并跟踪 cd", []string{"sh", "-eu", "-c", "cd skills/cost-center && sh scripts/check.sh"}, []string{script}},
+		{"直接执行工作区脚本", []string{script}, []string{script}},
+		{"结构化解释器脚本", []string{"/usr/bin/python3", "skills/cost-center/scripts/check.sh"}, []string{script}},
+		{"选项值不是脚本", []string{"python3", "--config", "skills/cost-center/conf.yaml", "skills/cost-center/scripts/check.sh", "--output", "skills/cost-center/out.json"}, []string{script}},
+		{"python -c 内联代码无脚本", []string{"python3", "-c", "runpy.run_path('skills/cost-center/scripts/check.sh')"}, nil},
+		{"sh -c 内联代码无脚本", []string{"sh", "-c", "python3 -c \"runpy.run_path('skills/cost-center/scripts/check.sh')\""}, nil},
+		{"-m 模块名不是脚本", []string{"python3", "-m", "pytest", "skills/cost-center"}, nil},
+		{"非解释器程序的参数不是脚本", []string{"git", "status", "skills/cost-center/scripts/check.sh"}, nil},
+		{"env 包装器定位真实解释器", []string{"env", "FOO=bar", "python3", "skills/cost-center/scripts/check.sh"}, []string{script}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got := executableScriptPaths(tc.args, workspace)
+			// cd 跟踪后的基准目录会做符号链接解析（macOS /var → /private/var），比较前统一解析。
+			for i := range got {
+				if resolved, err := filepath.EvalSymlinks(got[i]); err == nil {
+					got[i] = resolved
+				}
+			}
+			want := append([]string(nil), tc.want...)
+			for i := range want {
+				if resolved, err := filepath.EvalSymlinks(want[i]); err == nil {
+					want[i] = resolved
+				}
+			}
+			require.Equal(t, want, got)
+		})
+	}
+}
+
 func TestExecSkillSecrets_BackgroundInjectAndRedact(t *testing.T) {
 	workspace := t.TempDir()
 	script := `#!/bin/sh

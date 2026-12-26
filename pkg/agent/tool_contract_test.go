@@ -78,9 +78,11 @@ func TestToolDefinitionTokenBudget(t *testing.T) {
 	t.Logf("tool definitions: %d tools, %d tokens", len(defs), tokens)
 
 	// 固定开销（静态系统提示词 + 工具定义）实测校准上限。
+	// 2026-12-26：内核提示词补充 exec 结构化调用规范、{SKILL_ROOT} 替换规则与技能密钥
+	// 自动注入/禁止手工 resolve 约束后，实测 12140（system 4541 + tools 7599），上限由 11700 上调至 12200。
 	systemTokens := al.registry.GetDefaultAgent().ContextBuilder.EstimateSystemTokens("", nil)
-	if fixed := systemTokens + tokens; fixed > 11700 {
-		t.Fatalf("fixed request overhead = %d tokens (system %d + tools %d), want <= 11700", fixed, systemTokens, tokens)
+	if fixed := systemTokens + tokens; fixed > 12200 {
+		t.Fatalf("fixed request overhead = %d tokens (system %d + tools %d), want <= 12200", fixed, systemTokens, tokens)
 	}
 }
 

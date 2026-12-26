@@ -63,6 +63,21 @@ var _ AsyncExecutor = (*ExecTool)(nil)
 // _ Tool = (*ExecProgramTool)(nil) 在文件末尾声明（构造器依赖 cfg）。
 
 var (
+	// shellExpansionDenyPatterns 是 defaultDenyPatterns 中与 shell 展开相关的三条规则。
+	// guardCommand 只在 shell 真正会展开的位置匹配它们：单引号内、反斜杠转义后的
+	// $ 与反引号都是字面量（如 grep 'foo$'、echo \$HOME），不应被误伤；
+	// 其余 deny 规则仍按原始命令匹配（引号内容可能被 sh -c/python -c 再次解释）。
+	shellExpansionDenyPatterns = []*regexp.Regexp{
+		regexp.MustCompile(`\$\([^)]+\)`),
+		regexp.MustCompile(`\$\{[^}]+\}`),
+		regexp.MustCompile("`[^`]+`"),
+	}
+
+	// pathTraversalVariantPattern 匹配 .../、..../ 这类多点点路径段：它们不是合法的
+	// 目录导航写法，按路径穿越变体直接拒绝（与既有行为一致）。
+	// 单纯的 ../ 不在此列，由 pathTraversalDenyReason 解析后判断是否真正逃逸工作区。
+	pathTraversalVariantPattern = regexp.MustCompile(`\.{3,}[\\/]`)
+
 	defaultDenyPatterns = []*regexp.Regexp{
 		regexp.MustCompile(`\brm\s+-[rf]{1,2}\b`),
 		regexp.MustCompile(`\bdel\s+/[fq]\b`),
@@ -78,9 +93,9 @@ var (
 		),
 		regexp.MustCompile(`\b(shutdown|reboot|poweroff)\b`),
 		regexp.MustCompile(`:\(\)\s*\{.*\};\s*:`),
-		regexp.MustCompile(`\$\([^)]+\)`),
-		regexp.MustCompile(`\$\{[^}]+\}`),
-		regexp.MustCompile("`[^`]+`"),
+		shellExpansionDenyPatterns[0],
+		shellExpansionDenyPatterns[1],
+		shellExpansionDenyPatterns[2],
 		regexp.MustCompile(`\|\s*sh\b`),
 		regexp.MustCompile(`\|\s*bash\b`),
 		regexp.MustCompile(`;\s*rm\s+-[rf]`),
@@ -229,7 +244,7 @@ func (t *ExecTool) Name() string {
 }
 
 func (t *ExecTool) Description() string {
-	return `执行 shell 并管理后台会话；仅工作区脚本/内建命令。外部程序用 program+args（无 shell，需审批；拒绝/超时/取消后勿重试/绕过）。读文件用 read_file/grep。background=true 后台；pty=true 交互。list/poll/read/write/send-keys/kill 管会话；timeout=同步超时秒；缓冲 1MB，会话 30 分钟清理。技能脚本自动按 manifest 注入密钥，直接执行即可，勿打印密钥。`
+	return `执行 shell 并管理后台会话；command 仅限工作区脚本/内建命令，外部程序一律用 program+args（无 shell；须已授权或审批通过；拒绝/超时/取消后勿重试/绕过）。background/pty 仅 command 模式；program+args 同步执行（timeout 限秒）。技能脚本由 exec 按 manifest 自动注入密钥，直接运行；勿手工调用 resolve_secrets/preflight_secrets 或打印密钥。`
 }
 
 //nolint:dupl // 工具参数 schema 有意使用相似的 JSON-schema map 字面量。
@@ -244,16 +259,16 @@ func (t *ExecTool) Parameters() map[string]any {
 			},
 			"command": map[string]any{
 				"type":        "string",
-				"description": "run 必填（shell，仅工作区脚本/内建命令）；用相对路径，勿用 /正则/ 读文件。",
+				"description": "shell 模式，仅工作区脚本/内建命令（外部程序改用 program+args）；用相对路径，勿用 /正则/ 读文件。",
 			},
 			"program": map[string]any{
 				"type":        "string",
-				"description": "结构化程序模式（等价 exec_program）：程序路径/PATH 名；提供后忽略 command，无 shell；需审批。",
+				"description": "结构化程序模式（等价 exec_program）：程序路径/PATH 名，如 python3；提供后忽略 command，无 shell；须已授权或审批通过。",
 			},
 			"args": map[string]any{
 				"type":        "array",
 				"items":       map[string]any{"type": "string"},
-				"description": "结构化模式参数数组（逐个原样传递）。",
+				"description": "参数数组（逐个原样传递）；脚本路径相对 cwd（cwd=skills/{技能} 时只写 scripts/x.py），{SKILL_ROOT} 即 skills/{技能名}，勿原样传入。",
 			},
 			"sessionId": map[string]any{
 				"type":        "string",
@@ -269,11 +284,11 @@ func (t *ExecTool) Parameters() map[string]any {
 			},
 			"background": map[string]any{
 				"type":        "boolean",
-				"description": "true 时后台运行并返回 sessionId。",
+				"description": "true 时后台运行并返回 sessionId（仅 command 模式）。",
 			},
 			"pty": map[string]any{
 				"type":        "boolean",
-				"description": "PTY 运行，可与 background 组合。",
+				"description": "PTY 运行，可与 background 组合（仅 command 模式）。",
 			},
 			"cwd": map[string]any{
 				"type":        "string",
@@ -1476,8 +1491,17 @@ func (t *ExecTool) guardCommand(command, cwd string) string {
 	}
 
 	if !explicitlyAllowed {
+		// 命令替换/参数展开三条规则只在 shell 真正会展开的位置匹配（见 shellExpansionDenyPatterns）。
+		expansionMasked := ""
 		for _, pattern := range t.denyPatterns {
-			if pattern.MatchString(lower) {
+			text := lower
+			if isShellExpansionDenyPattern(pattern) {
+				if expansionMasked == "" {
+					expansionMasked = strings.ToLower(maskShellLiterals(cmd))
+				}
+				text = expansionMasked
+			}
+			if pattern.MatchString(text) {
 				return "命令被安全护栏拦截（检测到危险模式；查环境变量用 printenv/command -v，读文件用 read_file/grep）"
 			}
 		}
@@ -1497,14 +1521,14 @@ func (t *ExecTool) guardCommand(command, cwd string) string {
 	}
 
 	if t.restrictToWorkspace {
-		// 阻止路径穿越模式，包括 .../.../ 这类变体
-		if regexp.MustCompile(`\.\.(?:[\\/]\.\.)*[\\/]`).MatchString(cmd) {
-			return "命令被安全护栏拦截（检测到路径穿越）"
-		}
-
 		cwdPath, err := filepath.Abs(cwd)
 		if err != nil {
 			return ""
+		}
+		// 路径穿越：.../ 这类变体直接拒绝；.. 先按符号链接物理解析再判边界，
+		// 解析后仍在工作区内的相对路径放行，只拒绝真正逃逸工作区的写法。
+		if reason := t.pathTraversalDenyReason(cmd, cwdPath); reason != "" {
+			return reason
 		}
 
 		// 这些 Web URL scheme 的路径部分（以 // 开头）应豁免工作区沙箱检查。
@@ -1568,7 +1592,13 @@ func (t *ExecTool) guardCommand(command, cwd string) string {
 				}
 			}
 
-			p, err := commandPathAbs(commandPathTextFromMatch(cmd, loc[0], loc[1]), cwdPath)
+			pathText := commandPathTextFromMatch(cmd, loc[0], loc[1])
+			// 相对路径中的 .. 已由 pathTraversalDenyReason 跟踪 cd 并按符号链接物理解析、
+			// 以工作区为边界判定过；这里不再以 cwd 为边界重复拒绝（cd sub && cat ../x 合法）。
+			if !filepath.IsAbs(pathText) && hasParentSegment(pathText) {
+				continue
+			}
+			p, err := commandPathAbs(pathText, cwdPath)
 			if err != nil {
 				continue
 			}
@@ -1618,6 +1648,261 @@ func (t *ExecTool) guardCommand(command, cwd string) string {
 	}
 
 	return ""
+}
+
+// ============================================================================
+// shell 词法辅助：展开扫描与路径穿越判定
+// ============================================================================
+
+// isShellExpansionDenyPattern 判断 pattern 是否为 shell 展开类 deny 规则
+// （按编译后的指针识别；用户自定义 deny 规则仍按原始命令匹配）。
+func isShellExpansionDenyPattern(pattern *regexp.Regexp) bool {
+	for _, expansion := range shellExpansionDenyPatterns {
+		if pattern == expansion {
+			return true
+		}
+	}
+	return false
+}
+
+// shellExpansionScan 是命令字符串中 shell 展开位置的词法扫描结果。
+type shellExpansionScan struct {
+	commandSubst bool // 命令替换：未转义的反引号或 $(...)
+	paramExpand  bool // 参数展开：$VAR、${...}、$1、$@、$'...' 等
+}
+
+// scanShellExpansion 按 POSIX shell 引号/转义规则扫描命令，报告 shell 真正会执行
+// 展开的位置：
+//   - 单引号内一切为字面量；
+//   - 反斜杠转义后的 $ 与反引号是字面量（双引号内仅 \$ \` \" \\ 与换行可被转义）；
+//   - $? $# $$ $! 只会展开为数字或空，无法隐藏程序名或路径，视为安全；
+//   - 其余位置（未引用与双引号内）的 $VAR、${...}、$数字、$@、$*、$'...'、$(...)、
+//     反引号均按真实展开报告。
+func scanShellExpansion(command string) shellExpansionScan {
+	scan, _ := scanShellWithMask(command)
+	return scan
+}
+
+// maskShellLiterals 返回与 command 等长的字符串，其中单引号内与反斜杠转义的字符
+// 被替换为空格，供展开类 deny 正则只在 shell 真正展开的位置匹配。
+func maskShellLiterals(command string) string {
+	_, masked := scanShellWithMask(command)
+	return masked
+}
+
+func scanShellWithMask(command string) (shellExpansionScan, string) {
+	var scan shellExpansionScan
+	masked := []byte(command)
+	inSingle, inDouble := false, false
+	literal := func(index int) { masked[index] = ' ' }
+	for i := 0; i < len(command); i++ {
+		c := command[i]
+		switch {
+		case inSingle:
+			if c == '\'' {
+				inSingle = false
+			} else {
+				literal(i)
+			}
+		case inDouble:
+			switch c {
+			case '"':
+				inDouble = false
+			case '\\':
+				if i+1 < len(command) && strings.IndexByte("$`\"\\\n", command[i+1]) >= 0 {
+					literal(i)
+					literal(i + 1)
+					i++
+				}
+			case '`':
+				scan.commandSubst = true
+			case '$':
+				scanShellDollar(command, i, &scan, false)
+			}
+		default:
+			switch c {
+			case '\'':
+				inSingle = true
+			case '"':
+				inDouble = true
+			case '\\':
+				if i+1 < len(command) {
+					literal(i)
+					literal(i + 1)
+					i++
+				}
+			case '`':
+				scan.commandSubst = true
+			case '$':
+				scanShellDollar(command, i, &scan, true)
+			}
+		}
+	}
+	return scan, string(masked)
+}
+
+// scanShellDollar 判断 command[index] 处 $ 之后的展开形式并记录风险。
+func scanShellDollar(command string, index int, scan *shellExpansionScan, unquoted bool) {
+	next := byte(0)
+	if index+1 < len(command) {
+		next = command[index+1]
+	}
+	switch {
+	case next == '(':
+		scan.commandSubst = true
+	case next == '{':
+		scan.paramExpand = true
+	case next == '\'' && unquoted:
+		// $'...'（ANSI-C 引号）可经转义序列构造任意字符串，按展开处理。
+		scan.paramExpand = true
+	case next == '?' || next == '#' || next == '$' || next == '!':
+		// 只会展开为数字或空，无法隐藏程序名或路径。
+	case isShellParamNameStart(next):
+		scan.paramExpand = true
+	}
+}
+
+// isShellParamNameStart 判断 c 是否可作为 $ 之后的参数名首字符
+// （字母、下划线、数字、位置参数 $@/$* 与选项标志 $-）。
+func isShellParamNameStart(c byte) bool {
+	switch {
+	case c >= 'a' && c <= 'z', c >= 'A' && c <= 'Z', c == '_', c >= '0' && c <= '9':
+		return true
+	case c == '@' || c == '*' || c == '-':
+		return true
+	}
+	return false
+}
+
+// shellExpansionDeniedMessage 为 enforce 模式生成区分“命令替换/变量展开”的拒绝文案。
+func shellExpansionDeniedMessage(scan shellExpansionScan) string {
+	if scan.commandSubst {
+		return "命令被安全护栏拦截：enforce 模式下不允许命令替换（`...` 或 $(...)）；如需运行外部程序请使用 exec 的结构化程序模式（program/args，等价 exec_program）并申请授权"
+	}
+	return "命令被安全护栏拦截：enforce 模式下不允许变量展开（$VAR、${...}、$1、$@ 等；单引号内、\\$ 转义与 $? 除外）；请改用字面量路径与参数，或使用 exec 的结构化程序模式（program/args，等价 exec_program）并申请授权"
+}
+
+// pathTraversalDenyReason 判断命令中的 .. 是否真正逃逸工作区，返回空串表示通过：
+//   - .../ 这类多点点段按路径穿越变体直接拒绝；
+//   - 含 .. 的路径按符号链接物理解析（与内核一致，避免 link/../x 被词法清理误判），
+//     解析后仍在工作区内的放行（如 cd skills/x && cat ../../.artifacts/a.txt）；
+//   - 解析后逃逸工作区的拒绝；cd 之后的 .. 以切换后的目录为基准。
+func (t *ExecTool) pathTraversalDenyReason(command, cwdPath string) string {
+	if pathTraversalVariantPattern.MatchString(command) {
+		return "命令被安全护栏拦截（检测到路径穿越）"
+	}
+	workspaceReal := t.workspaceRealPath(cwdPath)
+	base := cwdPath
+	for _, segment := range splitShellSegments(command) {
+		words := splitShellWords(segment)
+		for len(words) > 0 && isEnvAssignment(words[0]) {
+			words = words[1:]
+		}
+		if len(words) == 0 {
+			continue
+		}
+		if strings.EqualFold(unquoteShellWord(words[0]), "cd") {
+			base = cdTraversalBase(words, base, workspaceReal)
+			continue
+		}
+		for _, word := range words {
+			token := unquoteShellWord(word)
+			candidates := []string{token}
+			// --flag=../../x 这类写法中 = 之后才是路径。
+			if idx := strings.IndexByte(token, '='); idx >= 0 && idx+1 < len(token) {
+				candidates = append(candidates, token[idx+1:])
+			}
+			if !hasParentSegment(token) {
+				continue
+			}
+			for _, candidate := range candidates {
+				if !hasParentSegment(candidate) {
+					continue
+				}
+				resolved := resolveDotDotPath(base, candidate)
+				if !isWithinWorkspacePath(resolved, workspaceReal) {
+					return fmt.Sprintf(
+						"命令被安全护栏拦截（检测到路径穿越：%s 解析后位于工作区之外；请使用工作区内相对路径，或通过 cwd 参数切换工作目录后再引用）",
+						candidate,
+					)
+				}
+			}
+		}
+	}
+	return ""
+}
+
+// workspaceRealPath 返回符号链接规范化后的工作区绝对路径；未配置工作区时回退为 fallback。
+func (t *ExecTool) workspaceRealPath(fallback string) string {
+	workspace := strings.TrimSpace(t.workingDir)
+	if workspace == "" {
+		return filepath.Clean(fallback)
+	}
+	abs, err := filepath.Abs(workspace)
+	if err != nil {
+		return filepath.Clean(fallback)
+	}
+	if resolved, err := filepath.EvalSymlinks(abs); err == nil {
+		return resolved
+	}
+	return abs
+}
+
+// cdTraversalBase 计算 cd 之后 .. 相对路径的解析基准目录。
+// 无法静态确定目标（缺省进入 HOME、-、~、含 $）时按最保守的工作区根处理：
+// 从工作区根出发的任何 ../ 都会逃逸并被拒绝。
+func cdTraversalBase(words []string, base, workspaceReal string) string {
+	if len(words) < 2 {
+		return workspaceReal
+	}
+	target := unquoteShellWord(words[1])
+	if target == "" || target == "-" || strings.ContainsAny(target, "$`") || strings.HasPrefix(target, "~") {
+		return workspaceReal
+	}
+	next := resolveDotDotPath(base, target)
+	if resolved, err := filepath.EvalSymlinks(next); err == nil {
+		next = resolved
+	}
+	if !isWithinWorkspacePath(next, workspaceReal) {
+		return workspaceReal
+	}
+	return next
+}
+
+// resolveDotDotPath 解析含 .. 的路径：逐段拼接，每一段都对已存在的前缀做符号链接解析，
+// 遇到 .. 时取物理解析后的父目录，与内核解析语义一致，避免 “link/../x” 经词法清理后
+// 被误判为工作区内路径。token 为绝对路径时从根目录开始解析，否则基于 base。
+func resolveDotDotPath(base, token string) string {
+	current := resolveExistingPath(base)
+	if filepath.IsAbs(token) {
+		volume := filepath.VolumeName(token)
+		current = filepath.Clean(token[:len(volume)+1])
+		token = token[len(volume)+1:]
+	}
+	for _, segment := range strings.FieldsFunc(token, func(r rune) bool { return r == '/' || r == '\\' }) {
+		switch segment {
+		case "", ".":
+			continue
+		case "..":
+			current = filepath.Dir(current)
+		default:
+			current = resolveExistingPath(filepath.Join(current, segment))
+		}
+	}
+	return filepath.Clean(current)
+}
+
+// resolveExistingPath 返回符号链接规范化后的路径；路径不存在时原样返回。
+func resolveExistingPath(path string) string {
+	if resolved, err := filepath.EvalSymlinks(path); err == nil {
+		return resolved
+	}
+	return path
+}
+
+// unquoteShellWord 去掉 shell 词两侧的引号（splitShellWords 保留引号）。
+func unquoteShellWord(word string) string {
+	return strings.Trim(strings.TrimSpace(word), "\"'")
 }
 
 func commandPathAbs(pathText, cwdPath string) (string, error) {
@@ -1874,13 +2159,14 @@ func (t *ExecTool) runProgram(ctx context.Context, args map[string]any) *ToolRes
 	if err != nil {
 		return ErrorResult(err.Error())
 	}
-	accessibleArgs, err := t.validateProgramArgs(ctx, argv, cwd)
-	if err != nil {
-		return ErrorResult(err.Error())
-	}
-	// 访问控制：外部程序默认 deny/ask，命中授权/租约后放行。
+	// 访问控制：先判定程序本身；程序被拒绝时直接失败，不再为参数中的外部路径
+	// 等待读取审批（避免 120s 审批超时后才报“程序未授权”）。
 	if denied := t.gateProgram(ctx, program); denied != "" {
 		return ErrorResult(denied)
+	}
+	accessibleArgs, err := t.validateProgramArgs(ctx, program, argv, cwd)
+	if err != nil {
+		return ErrorResult(err.Error())
 	}
 	timeout, err := t.resolveTimeout(args)
 	if err != nil {
@@ -2015,8 +2301,11 @@ func analyzeWorkspaceShellCommand(command, cwd, workspaceReal string) ([]string,
 		return nil, "command 参数必填"
 	}
 	// 变量展开/命令替换会让静态分析失效（可能隐藏外部程序），enforce 下直接拒绝。
-	if strings.ContainsAny(command, "`") || strings.Contains(command, "$") {
-		return nil, "命令被安全护栏拦截：enforce 模式下不允许变量展开或命令替换；如需运行外部程序请使用 exec 的结构化程序模式（program/args，等价 exec_program）并申请授权"
+	// 只对 shell 真正会展开的位置判定：单引号内与 \$ 转义后的 $/反引号是字面量
+	//（如 grep 'foo$'、awk '{print $4}'），$? 等只会展开为数字，均不拦截；
+	// 未引用或双引号内的 $VAR、${...}、$(...)、反引号仍然拒绝。
+	if scan := scanShellExpansion(command); scan.commandSubst || scan.paramExpand {
+		return nil, shellExpansionDeniedMessage(scan)
 	}
 	segments := splitShellSegments(command)
 	if len(segments) == 0 {
@@ -2123,9 +2412,10 @@ func resolveWorkspaceScript(token, cwd, workspaceReal string) (string, string) {
 			// 裸命令名：交给调用方按 PATH 解析。
 			return "", externalProgramDeniedMessage(token, workspaceReal)
 		}
-		target = filepath.Join(cwd, target)
+		target = resolveDotDotPath(cwd, target)
+	} else {
+		target = resolveDotDotPath(string(filepath.Separator), target)
 	}
-	target = filepath.Clean(target)
 	targetReal, err := filepath.EvalSymlinks(target)
 	if err != nil {
 		if os.IsNotExist(err) {
@@ -2154,9 +2444,10 @@ func resolveCdTarget(target, cwd, workspaceReal string) (string, string) {
 	}
 	targetPath := target
 	if !filepath.IsAbs(targetPath) {
-		targetPath = filepath.Join(cwd, targetPath)
+		targetPath = resolveDotDotPath(cwd, targetPath)
+	} else {
+		targetPath = resolveDotDotPath(string(filepath.Separator), targetPath)
 	}
-	targetPath = filepath.Clean(targetPath)
 	resolved := targetPath
 	if real, err := filepath.EvalSymlinks(targetPath); err == nil {
 		resolved = real
@@ -2388,8 +2679,13 @@ func (t *ExecTool) resolveProgramCwd(args map[string]any) (string, error) {
 	return resolved, nil
 }
 
-// validateProgramArgs 逐个校验 argv：路径型参数做边界/授权判定，拒绝 .. 穿越。
-func (t *ExecTool) validateProgramArgs(ctx context.Context, argv []string, cwd string) ([]string, error) {
+// validateProgramArgs 逐个校验 argv：路径型参数做边界/授权判定。
+//   - 解释器内联代码（python -c、sh -c、node -e 等选项之后的参数）是代码串而非路径，不参与校验；
+//   - 含 .. 的参数按符号链接物理解析后判定：仍在工作区内的放行，逃逸工作区的直接拒绝；
+//   - 内核伪设备、工作区内路径、已授权程序以及已授权解释器的运行时依赖目录
+//     （site-packages/dist-packages、lib/python3.x 标准库）不触发读取审批；
+//   - 其余外部路径按读操作走授权/审批，被拒绝或审批不可用时立即返回可执行提示。
+func (t *ExecTool) validateProgramArgs(ctx context.Context, program string, argv []string, cwd string) ([]string, error) {
 	engine := t.engineOrProcess()
 	workspace := strings.TrimSpace(t.workingDir)
 	workspaceReal := workspace
@@ -2402,22 +2698,38 @@ func (t *ExecTool) validateProgramArgs(ctx context.Context, argv []string, cwd s
 	if !ok {
 		call = access.ToolCall{Tool: t.Name(), Workspace: t.workingDir}
 	}
+	programBase := programBaseName(program)
+	var policy *access.Policy
+	if engine != nil {
+		policy = engine.PolicySnapshot()
+	}
+	// 已授权解释器的运行时依赖目录只读豁免：sys.path.append('/usr/local/lib/python3.9/site-packages')
+	// 这类参数引用的是解释器安装目录而非用户数据，执行授权已隐含对其的读取。
+	runtimeExempt := policy != nil && isInterpreterProgram(programBase) && policy.IsAllowedProgram(program)
 	for i, arg := range argv {
 		if strings.ContainsRune(arg, 0) {
 			return nil, fmt.Errorf("args[%d] 含非法 NUL 字符", i)
 		}
+		if i > 0 && inlineCodeFlag(programBase, argv[i-1]) {
+			// 内联代码串中的 / 与 .. 属于代码内容，不是文件路径。
+			continue
+		}
 		for _, candidate := range pathCandidatesInArg(arg) {
-			if hasParentSegment(candidate) {
-				return nil, fmt.Errorf("args[%d] 含路径穿越（..）：%s", i, arg)
-			}
 			abs := candidate
 			if !filepath.IsAbs(abs) {
-				abs = filepath.Join(cwd, abs)
+				abs = resolveDotDotPath(cwd, abs)
+			} else {
+				abs = resolveDotDotPath(string(filepath.Separator), abs)
 			}
-			abs = filepath.Clean(abs)
 			resolved := abs
 			if real, err := filepath.EvalSymlinks(abs); err == nil {
 				resolved = real
+			}
+			// 含 .. 的参数：解析后仍在工作区内的放行（如 cwd=skills/x 时的 ../../.artifacts），
+			// 真正逃逸工作区的直接拒绝，不进入审批等待。
+			if hasParentSegment(candidate) && workspaceReal != "" &&
+				!isWithinWorkspacePath(abs, workspaceReal) && !isWithinWorkspacePath(resolved, workspaceReal) {
+				return nil, fmt.Errorf("args[%d] 含路径穿越（..）：%s 解析后位于工作区之外；请使用工作区内相对路径，或通过 cwd 参数切换工作目录后再引用", i, candidate)
 			}
 			// 内核伪设备（/dev/null 等）不含用户数据，命令模式的护栏已放行；
 			// 结构化参数保持一致，避免 curl -o /dev/null 这类常规写法触发读取审批。
@@ -2434,18 +2746,25 @@ func (t *ExecTool) validateProgramArgs(ctx context.Context, argv []string, cwd s
 				continue
 			}
 			// 参数中出现的已授权程序（args[0] 重复程序路径、env <program> 等）：
-			// 执行授权已隐含读取程序文件，不再按文件读取申请审批。
-			if policy := engine.PolicySnapshot(); policy != nil && policy.IsAllowedProgram(resolved) {
+			// 执行授权已隐含读取程序文件，不再按文件读取申请审批（同时匹配原始路径与
+			// 符号链接解析后的路径）。
+			if policy != nil && (policy.IsAllowedProgram(resolved) || policy.IsAllowedProgram(abs)) {
+				continue
+			}
+			if runtimeExempt && isInterpreterRuntimePath(resolved) {
 				continue
 			}
 			// 外部路径参数按读操作判定（授权/审批后允许）。
 			gate := access.NewFSGate(engine)
 			decision, _, err := gate.Check(ctx, call, abs, []access.Op{access.OpRead})
 			if err != nil {
-				return nil, fmt.Errorf("%s", access.ToolDeniedMessage(decision, err))
+				return nil, fmt.Errorf(
+					"args[%d] 引用工作区外路径 %s，需要文件读取授权：%s（请让用户在 security.grants 中为该路径配置只读授权，或把文件放入工作区；不要重复申请）",
+					i, candidate, access.ToolDeniedMessage(decision, err))
 			}
 			if !decision.Allowed() {
-				return nil, fmt.Errorf("%s", access.ToolDeniedMessage(decision, nil))
+				return nil, fmt.Errorf("args[%d] 引用工作区外路径 %s，需要文件读取授权：%s",
+					i, candidate, access.ToolDeniedMessage(decision, nil))
 			}
 		}
 	}
@@ -2492,6 +2811,157 @@ func hasParentSegment(path string) bool {
 	return false
 }
 
+// ============================================================================
+// 解释器参数识别（exec_program 参数校验与技能脚本识别共用）
+// ============================================================================
+
+// commandWrappers 是仅透传执行的包装程序：定位真实程序与脚本时跳过它们及前导选项。
+var commandWrappers = map[string]bool{
+	"env": true, "command": true, "builtin": true, "exec": true,
+	"nohup": true, "time": true, "stdbuf": true,
+}
+
+// shellInterpreters 是 POSIX shell 解释器程序名。
+var shellInterpreters = map[string]bool{
+	"sh": true, "bash": true, "zsh": true, "dash": true, "ksh": true, "ksh93": true, "ash": true,
+}
+
+// pythonLibDirPattern 匹配 python3.9、python312、Python-3.12、pypy3 等版本化库目录名。
+var pythonLibDirPattern = regexp.MustCompile(`(?i)^(python-?\d+(\.\d+)*|pypy\d*)$`)
+
+// valueOptionKeywords 是常见“带值”长选项的名称关键字；紧跟其后的参数是选项值
+// （配置、输出、输入等），不是将被执行的脚本。
+var valueOptionKeywords = []string{
+	"config", "conf", "output", "out", "input", "file", "dir", "path", "root", "prefix",
+	"target", "dest", "context", "registry", "manifest", "report", "result", "data", "log",
+	"cert", "key", "template", "schema", "env", "credential", "kubeconfig", "props",
+	"state", "cache", "workdir", "cwd", "base", "token", "url", "host", "server",
+	"endpoint", "addr", "name", "format", "require", "include", "load", "module",
+}
+
+// programBaseName 返回程序名（去目录、去 .exe 后缀、转小写）。
+func programBaseName(program string) string {
+	base := filepath.Base(strings.TrimSpace(program))
+	base = strings.TrimSuffix(base, ".exe")
+	return strings.ToLower(base)
+}
+
+// isPythonInterpreter 判断 python、python3、python3.12、pypy3 等程序名。
+func isPythonInterpreter(name string) bool {
+	if name == "pypy" || strings.HasPrefix(name, "pypy3") {
+		return true
+	}
+	if !strings.HasPrefix(name, "python") {
+		return false
+	}
+	rest := name[len("python"):]
+	return rest == "" || (rest[0] >= '0' && rest[0] <= '9')
+}
+
+// isInterpreterProgram 判断程序名是否为常见脚本解释器。
+func isInterpreterProgram(name string) bool {
+	if isPythonInterpreter(name) || shellInterpreters[name] {
+		return true
+	}
+	switch name {
+	case "node", "nodejs", "perl", "ruby", "php", "deno", "bun", "lua", "luajit", "rscript":
+		return true
+	}
+	return false
+}
+
+// inlineCodeFlag 判断 flag 是否为该解释器的“内联代码”选项：其后一个参数是待执行的
+// 代码字符串（如 python -c、sh -c、node -e），不是脚本文件或路径。
+func inlineCodeFlag(program, flag string) bool {
+	switch {
+	case isPythonInterpreter(program), shellInterpreters[program]:
+		return flag == "-c"
+	case program == "node" || program == "nodejs":
+		return flag == "-e" || flag == "--eval" || flag == "-p" || flag == "--print"
+	case program == "perl":
+		return flag == "-e" || flag == "-E"
+	case program == "ruby":
+		return flag == "-e"
+	case program == "php":
+		return flag == "-r"
+	}
+	return false
+}
+
+// interpreterValueFlag 判断 flag 是否为解释器自身“带值”的选项（如 python -m 模块名、
+// node --require 路径）：紧跟其后的参数是选项值而非将被执行的脚本。
+func interpreterValueFlag(program, flag string) bool {
+	if !strings.HasPrefix(flag, "-") || strings.Contains(flag, "=") {
+		return false
+	}
+	switch {
+	case isPythonInterpreter(program):
+		switch flag {
+		case "-m", "-W", "-X", "-Q":
+			return true
+		}
+	case program == "node" || program == "nodejs":
+		switch flag {
+		case "-r", "--require", "--loader", "--import", "--experimental-loader", "-C", "--conditions":
+			return true
+		}
+	case program == "ruby":
+		switch flag {
+		case "-r", "--require", "-I", "--include", "--load":
+			return true
+		}
+	case program == "perl":
+		switch flag {
+		case "-I", "-M", "-m", "-C", "-D", "-A":
+			return true
+		}
+	case program == "php":
+		switch flag {
+		case "-d", "--define", "-c", "--php-ini":
+			return true
+		}
+	case shellInterpreters[program]:
+		return flag == "-o" || flag == "--rcfile"
+	}
+	// 通用长选项：名称含 config/output/input/file/dir/path 等关键字时视为带值选项。
+	return longOptionTakesValue(flag)
+}
+
+// longOptionTakesValue 按 --key=value 之外的写法判断长选项是否带值。
+func longOptionTakesValue(flag string) bool {
+	if !strings.HasPrefix(flag, "--") {
+		return false
+	}
+	name := strings.ToLower(strings.TrimPrefix(flag, "--"))
+	for _, word := range strings.Split(name, "-") {
+		for _, keyword := range valueOptionKeywords {
+			if word == keyword {
+				return true
+			}
+			// 长关键字允许前缀/后缀匹配（rootdir、outfile 等），短关键字只做精确匹配，
+			// 避免 without 之类被 out 误匹配。
+			if len(keyword) >= 4 && (strings.HasPrefix(word, keyword) || strings.HasSuffix(word, keyword)) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// isInterpreterRuntimePath 判断路径是否位于解释器运行时依赖目录：
+// site-packages/dist-packages（已安装第三方包）或 lib/python3.x（标准库）。
+func isInterpreterRuntimePath(path string) bool {
+	for _, segment := range strings.FieldsFunc(path, func(r rune) bool { return r == '/' || r == '\\' }) {
+		if segment == "site-packages" || segment == "dist-packages" {
+			return true
+		}
+		if pythonLibDirPattern.MatchString(segment) {
+			return true
+		}
+	}
+	return false
+}
+
 // ExecProgramTool 是结构化外部程序执行工具（exec_program）。
 //
 // 内部复用 ExecTool 的完整执行/超时/进程树/孤儿处理能力；程序白名单/审批由
@@ -2522,8 +2992,9 @@ func (t *ExecProgramTool) Description() string {
 	return "结构化执行外部程序（argv，不经过 shell）。program 必须是可执行文件路径或 PATH 中的名字；args 为字符串数组。" +
 		"外部程序默认拒绝或需审批，命中 security.exec.allow_programs / 授权租约后允许；工作区内程序默认允许。" +
 		"被拒绝/超时/取消后不要重试或绕过。" +
-		"cwd 缺省为工作区；timeout 为同步超时秒数（0=不超时，框架仍有默认上限）。" +
-		"执行技能目录内脚本时自动按 skill.manifest.yaml 注入必需密钥，直接运行脚本即可。"
+		"cwd 缺省为工作区；设为 skills/{技能} 后 args 中的脚本路径不再带 skills/{技能}/ 前缀；{SKILL_ROOT} 代表 skills/{技能名}，勿原样传入。" +
+		"timeout 为同步超时秒数（0=不超时，框架仍有默认上限）。" +
+		"执行技能目录内脚本时自动按 skill.manifest.yaml 注入必需密钥，直接运行脚本即可；勿手工调用 resolve_secrets/preflight_secrets，脚本自报缺少令牌/凭据时停止并报告缺失的 key 与 scope。"
 }
 
 // Parameters 实现 Tool。
@@ -2538,11 +3009,11 @@ func (t *ExecProgramTool) Parameters() map[string]any {
 			"args": map[string]any{
 				"type":        "array",
 				"items":       map[string]any{"type": "string"},
-				"description": "参数数组（逐个原样传给程序，不经过 shell 解释）。",
+				"description": "参数数组（逐个原样传给程序，不经过 shell 解释）；脚本路径相对 cwd，cwd=skills/{技能} 时只写 scripts/x.py。",
 			},
 			"cwd": map[string]any{
 				"type":        "string",
-				"description": "工作目录（缺省为 agent 工作区；不得逃逸工作区）。",
+				"description": "工作目录（缺省为 agent 工作区；不得逃逸工作区）；设为 skills/{技能} 后 args 不再带 skills/{技能}/ 前缀。",
 			},
 			"timeout": map[string]any{
 				"type":        "integer",

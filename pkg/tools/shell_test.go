@@ -826,6 +826,66 @@ func TestShellTool_PathTraversalVariants(t *testing.T) {
 	}
 }
 
+// TestShellTool_DotDotWithinWorkspaceAllowed 验证 .. 先按符号链接物理解析再判边界：
+// 解析后仍在工作区内的相对路径（含 cd 之后的 ../）放行并真实执行，真正逃逸工作区的拒绝。
+func TestShellTool_DotDotWithinWorkspaceAllowed(t *testing.T) {
+	workspace := t.TempDir()
+	outside := t.TempDir()
+	writeExecutableScript(t, filepath.Join(workspace, "sub"), "inner.sh", "#!/bin/sh\necho inner-ok\n")
+	writeExecutableScript(t, workspace, "root.sh", "#!/bin/sh\necho root-script-ok\n")
+	writeExecutableScript(t, outside, "outside.sh", "#!/bin/sh\necho outside-ran\n")
+	if err := os.WriteFile(filepath.Join(workspace, "root.txt"), []byte("root-data\n"), 0o644); err != nil {
+		t.Fatalf("WriteFile() error = %v", err)
+	}
+	tool, err := NewExecTool(workspace, true)
+	if err != nil {
+		t.Fatalf("unable to configure exec tool: %s", err)
+	}
+	sub := filepath.Join(workspace, "sub")
+
+	// 工作区内 ../：解析后仍在工作区内，应放行并真实执行。
+	allowed := []struct{ command, cwd, want string }{
+		{"cat ../root.txt", sub, "root-data"},
+		{"cd sub && cat ../root.txt", workspace, "root-data"},
+		{"cat sub/../root.txt", workspace, "root-data"},
+		{"./../root.sh", sub, "root-script-ok"},
+		{"echo --output=../root.txt", sub, "--output=../root.txt"},
+	}
+	for _, tc := range allowed {
+		result := tool.Execute(context.Background(), map[string]any{"action": "run", "command": tc.command, "cwd": tc.cwd})
+		if result.IsError || !strings.Contains(result.ForLLM, tc.want) {
+			t.Errorf("工作区内 ../ 应放行: command=%q cwd=%s\n  got: %+v", tc.command, tc.cwd, result)
+		}
+	}
+
+	// 解析后逃逸工作区：仍然拒绝。
+	blocked := []struct{ command, cwd string }{
+		{"cat ../outside.sh", workspace},
+		{"cd sub && cat ../../../outside.sh", workspace},
+		{"./../../outside.sh", sub},
+		{"cat --file=../../outside.sh", sub},
+		{"cat --file=../../../outside.sh", workspace},
+	}
+	for _, tc := range blocked {
+		result := tool.Execute(context.Background(), map[string]any{"action": "run", "command": tc.command, "cwd": tc.cwd})
+		if !result.IsError || !strings.Contains(result.ForLLM, "路径穿越") {
+			t.Errorf("逃逸工作区的 .. 应被拒绝: command=%q\n  got: %+v", tc.command, result)
+		}
+	}
+
+	// 符号链接 + ..：词法清理后看似在工作区内，内核实际解析到工作区外，必须拒绝。
+	if err := os.MkdirAll(filepath.Join(outside, "nested"), 0o755); err != nil {
+		t.Fatalf("MkdirAll() error = %v", err)
+	}
+	if err := os.Symlink(filepath.Join(outside, "nested"), filepath.Join(workspace, "link")); err != nil {
+		t.Fatalf("Symlink() error = %v", err)
+	}
+	result := tool.Execute(context.Background(), map[string]any{"action": "run", "command": "cat link/../outside.sh"})
+	if !result.IsError || !strings.Contains(result.ForLLM, "路径穿越") {
+		t.Errorf("符号链接后的 .. 逃逸应被拒绝: %+v", result)
+	}
+}
+
 // TestWindows_SymlinkBypassPrevented verifies that symlinks pointing outside
 // workspace are detected and blocked after resolution.
 func TestWindows_SymlinkBypassPrevented(t *testing.T) {

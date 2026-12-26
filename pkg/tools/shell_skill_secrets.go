@@ -356,8 +356,9 @@ func (t *ExecTool) injectSkillSecrets(ctx context.Context, cmd *exec.Cmd) ([]str
 	return redactValues, nil
 }
 
-// referencedSkillRoots 从命令参数中解析真实存在且位于工作区 skills/ 下的技能文件，
-// 返回对应的技能根目录集合。普通命令、无 manifest 或未引用技能文件的调用不会命中。
+// referencedSkillRoots 从命令参数中找出将被执行的真实技能脚本（真实存在且位于工作区
+// skills/ 下），返回对应的技能根目录集合。普通命令、内联代码里出现的 skills/... 字符串、
+// 无 manifest 或未执行技能脚本的调用都不会命中。
 func (t *ExecTool) referencedSkillRoots(cmd *exec.Cmd) ([]string, error) {
 	workspace := strings.TrimSpace(t.workingDir)
 	if workspace == "" {
@@ -400,7 +401,7 @@ func (t *ExecTool) referencedSkillRoots(cmd *exec.Cmd) ([]string, error) {
 	}
 
 	roots := make(map[string]struct{})
-	for _, token := range commandPathTokens(cmd.Args) {
+	for _, token := range executableScriptPaths(cmd.Args, cwdReal) {
 		candidate := token
 		if !filepath.IsAbs(candidate) {
 			candidate = filepath.Join(cwdReal, candidate)
@@ -450,9 +451,144 @@ func findSkillRootForFile(realFile, skillsRootReal string) (string, bool) {
 	return "", false
 }
 
-// commandPathTokens 从结构化 argv 或 shell 命令字符串中提取可能的路径候选。
-// 这里只做保守提取，后续还会通过真实文件、工作区与 skills/ 边界校验。
-func commandPathTokens(args []string) []string {
+// executableScriptPaths 从 exec.Cmd 的 argv 中找出“将被执行的真实脚本文件”路径：
+//   - sh/bash -c "<命令串>"：按 shell 语法逐段分析并跟踪 cd，识别解释器脚本、
+//     source 的脚本与直接执行的脚本；
+//   - 结构化 argv：跳过 env 等包装器与前导环境变量赋值；解释器只取首个非选项值
+//     操作数作为脚本（内联代码 -c/-e、-m 模块名与 --config/--output 等选项值都不是脚本）；
+//     非解释器程序仅在程序本身是脚本文件（带 shebang 直接执行）时命中。
+//
+// 因此 python3 -c "<代码>" 里出现的 skills/... 只是代码字符串，不会触发密钥解析。
+// 返回的路径已基于 base 解析，后续仍通过真实文件、工作区与 skills/ 边界校验。
+func executableScriptPaths(args []string, base string) []string {
+	if len(args) == 0 {
+		return nil
+	}
+	switch program := programBaseName(args[0]); {
+	case shellInterpreters[program]:
+		// sh -eu -c "<命令串>"：-c 之前允许出现其他选项；若先出现操作数则是脚本文件。
+		for i, arg := range args[1:] {
+			if !strings.HasPrefix(arg, "-") {
+				break
+			}
+			if arg == "-c" && i+2 < len(args) {
+				return shellCommandScriptPaths(args[i+2], base)
+			}
+		}
+	case program == "powershell" || program == "pwsh":
+		// PowerShell 命令串语法不同，沿用按空白切分的保守提取。
+		return legacyPathTokens(args)
+	}
+	return argvScriptPaths(args, base)
+}
+
+// argvScriptPaths 按结构化 argv 规则识别将被执行的脚本文件。
+func argvScriptPaths(argv []string, base string) []string {
+	words := argv
+	for len(words) > 0 && commandWrappers[programBaseName(words[0])] {
+		// 跳过 env/nohup 等包装器及其前导选项与环境变量赋值。
+		words = words[1:]
+		for len(words) > 0 && (isEnvAssignment(words[0]) || (strings.HasPrefix(words[0], "-") && words[0] != "-")) {
+			words = words[1:]
+		}
+	}
+	if len(words) == 0 {
+		return nil
+	}
+	var out []string
+	head := unquoteShellWord(words[0])
+	program := programBaseName(words[0])
+	if !isInterpreterProgram(program) {
+		// 非解释器：程序本身是脚本文件（带 shebang 直接执行）时即为被执行脚本，
+		// 其参数不视为脚本。
+		if isPathLikeScript(head) {
+			out = append(out, resolveDotDotPath(base, head))
+		}
+		return out
+	}
+	// 解释器：首个非选项值操作数即脚本，其后的参数都是脚本参数；遇到内联代码选项
+	// 说明没有脚本文件。
+	expectValue := false
+	for _, raw := range words[1:] {
+		arg := unquoteShellWord(raw)
+		switch {
+		case expectValue:
+			expectValue = false
+		case inlineCodeFlag(program, arg):
+			return out
+		case strings.HasPrefix(arg, "-"):
+			expectValue = interpreterValueFlag(program, arg)
+		default:
+			if path := resolveDotDotPath(base, arg); isRegularFile(path) {
+				out = append(out, path)
+			}
+			return out
+		}
+	}
+	return out
+}
+
+// shellCommandScriptPaths 按 shell 语法逐段分析 sh -c 的命令串，识别将被执行的脚本。
+func shellCommandScriptPaths(command, base string) []string {
+	var out []string
+	for _, segment := range splitShellSegments(command) {
+		words := splitShellWords(segment)
+		for len(words) > 0 && isEnvAssignment(words[0]) {
+			words = words[1:]
+		}
+		if len(words) == 0 {
+			continue
+		}
+		head := unquoteShellWord(words[0])
+		switch {
+		case strings.EqualFold(head, "cd"):
+			base = shellCdBase(words, base)
+		case head == "." || strings.EqualFold(head, "source"):
+			// source/. 直接执行脚本文件。
+			if len(words) > 1 {
+				if path := resolveDotDotPath(base, unquoteShellWord(words[1])); isRegularFile(path) {
+					out = append(out, path)
+				}
+			}
+		default:
+			out = append(out, argvScriptPaths(words, base)...)
+		}
+	}
+	return out
+}
+
+// shellCdBase 计算 shell 命令串中 cd 之后的基准目录；无法静态确定时保持原目录。
+func shellCdBase(words []string, base string) string {
+	if len(words) < 2 {
+		return base
+	}
+	target := unquoteShellWord(words[1])
+	if target == "" || target == "-" || strings.ContainsAny(target, "$`") || strings.HasPrefix(target, "~") {
+		return base
+	}
+	next := resolveDotDotPath(base, target)
+	if resolved, err := filepath.EvalSymlinks(next); err == nil {
+		next = resolved
+	}
+	return next
+}
+
+// isPathLikeScript 判断 token 是否形似脚本文件路径（含分隔符或以 . 开头，且非 URL）。
+func isPathLikeScript(token string) bool {
+	if token == "" || strings.Contains(token, "://") {
+		return false
+	}
+	return strings.ContainsAny(token, `/\`) || strings.HasPrefix(token, ".")
+}
+
+// isRegularFile 判断路径是否存在且为普通文件。
+func isRegularFile(path string) bool {
+	info, err := os.Stat(path)
+	return err == nil && info.Mode().IsRegular()
+}
+
+// legacyPathTokens 按空白切分参数并提取形似路径的 token（PowerShell 命令串兜底）。
+func legacyPathTokens(args []string) []string {
 	rawTokens := make([]string, 0, len(args)*4)
 	for _, arg := range args {
 		arg = strings.TrimSpace(arg)
@@ -473,6 +609,7 @@ func commandPathTokens(args []string) []string {
 	return out
 }
 
+// cleanCommandPathToken 清洗单个路径候选 token（legacyPathTokens 专用）。
 func cleanCommandPathToken(token string) string {
 	trimSet := "\"'`()[]{}<>;|&,"
 	token = strings.TrimSpace(token)

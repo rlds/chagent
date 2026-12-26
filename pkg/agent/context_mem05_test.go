@@ -419,8 +419,10 @@ func TestRequestBudgetPrunesMemoryViewOnly(t *testing.T) {
 // TestRequestBudgetEscalatesToStrongCompression 覆盖“裁剪后仍超预算继续走既有压缩逻辑”：
 // 小窗口下强压必须考虑系统提示等固定开销，深度裁剪工具结果并保护当前回合，
 // 使每一次请求都回到预算内。
+// 2026-12-26：内核提示词补充 exec 结构化/密钥规范（约 +450 估算 token）后，
+// 窗口由 11000 等比上调至 11500，保持“固定开销 + 工具结果”仍需强压的紧边界。
 func TestRequestBudgetEscalatesToStrongCompression(t *testing.T) {
-	const window = 11_000
+	const window = 11_500
 	const maxTokens = 4096
 	provider := &budgetScriptProvider{}
 	al, _ := newBudgetTestLoop(t, window, maxTokens, provider)
