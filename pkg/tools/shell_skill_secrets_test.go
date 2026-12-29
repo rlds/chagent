@@ -240,7 +240,7 @@ func TestExecSkillSecrets_MissingOrFailedBeforeSpawn(t *testing.T) {
 		})
 		require.True(t, result.IsError)
 		require.Contains(t, result.ForLLM, "DEMO_AUTH_TOKEN")
-		require.Contains(t, result.ForLLM, "commonMCP")
+		require.Contains(t, result.ForLLM, "skillruntime")
 		_, statErr := os.Stat(marker)
 		require.ErrorIs(t, statErr, os.ErrNotExist)
 	})

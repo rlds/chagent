@@ -37,7 +37,7 @@ Server，chagent 不再注册本地 `cron` 工具。
 - 当命令参数（含结构化 `program+args`）真实引用工作区 `skills/<技能>/` 下的脚本文件时，exec 运行器读取该技能的 `skill.manifest.yaml`/`.yml`，按 `environment` 与 `scopes` 解析密钥，并只把 manifest 声明的 `required_env`/`optional_env` 写入当前子进程环境。
 - `required_env` 已满足，或 manifest 没有必填项时不访问密钥库；`optional_env` 仅在本次确实触发解析时一并加载。调用方已提供的非空环境变量优先。
 - 凭据类变量（TOKEN/KEY/SECRET/PASSWORD/AK/SK 等）不得只放在 `optional_env`：`required_env` 为空时永远不会被注入，脚本会在运行时自报“缺少令牌/凭据”。这类错误按“缺少必填密钥”同样处置——停止依赖该凭据的分支，报告缺失的 key 与 manifest 的 environment/scope，请用户在 Mole 密钥管理页配置；不得读取 `config.json` 等文件取凭据、借用其他技能 scope，也不得另写 runner/包装脚本。
-- 解析复用当前 Agent 已启用的 `commonMCP` 连接（`resolve_secrets`），由宿主在进程内部完成；Agent 直接执行技能脚本即可，**不要手工调用 `preflight_secrets` / `resolve_secrets`，也不要把密钥拼入命令**。
+- 解析复用当前 Agent 已启用的 `skillruntime` 连接（`resolve_secrets`），由宿主在进程内部完成；Agent 直接执行技能脚本即可，**不要手工调用 `preflight_secrets` / `resolve_secrets`，也不要把密钥拼入命令**。
 - 缺少必填项、解析失败或命令同时引用多个技能时，在启动子进程前失败关闭。输出中的本次注入敏感值会替换为 `[已脱敏]`，前台与后台读取/完成通知均生效。
 - 未升级的旧 chagent 不具备该能力；普通命令、无 manifest 的脚本以及未引用技能内脚本的调用保持原行为。
 | 会话 | `session_trace` | 输出会话/回合时间线摘要（消息数、工具调用数、起止时间、meta 摘要、每回合行号范围与角色计数）。 |

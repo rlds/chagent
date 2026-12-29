@@ -100,7 +100,7 @@ func useSecretRetryBackoff(t *testing.T, backoff time.Duration) {
 func TestResolveSkillSecretsViaMCP(t *testing.T) {
 	caller := &stubSkillSecretCaller{
 		servers: map[string]*mcp.ServerConnection{
-			"commonMCP": skillMCPConnection("preflight_secrets", "resolve_secrets", "record_execution"),
+			"skillruntime": skillMCPConnection("preflight_secrets", "resolve_secrets", "record_execution"),
 		},
 		result: &sdkmcp.CallToolResult{
 			Content: []sdkmcp.Content{&sdkmcp.TextContent{
@@ -119,7 +119,7 @@ func TestResolveSkillSecretsViaMCP(t *testing.T) {
 	secrets, err := resolveSkillSecretsViaMCP(context.Background(), caller, req)
 	require.NoError(t, err)
 	require.Equal(t, map[string]string{"COST_CENTER_AUTH_TOKEN": "demo-value"}, secrets)
-	require.Equal(t, "commonMCP", caller.server)
+	require.Equal(t, "skillruntime", caller.server)
 	require.Equal(t, "resolve_secrets", caller.tool)
 	require.True(t, caller.hasDeadline, "密钥解析应有超时上限")
 	require.Equal(t, "cost-center", caller.args["skill_name"])
@@ -147,12 +147,49 @@ func TestResolveSkillSecretsViaMCP_FallbackServer(t *testing.T) {
 	require.Equal(t, "other", caller.server)
 }
 
+func TestSelectSecretResolverServer_PrefersSkillRuntimeWithCommonMCPFallback(t *testing.T) {
+	t.Run("同时存在时优先 skillruntime", func(t *testing.T) {
+		caller := &stubSkillSecretCaller{
+			servers: map[string]*mcp.ServerConnection{
+				"commonMCP":    skillMCPConnection("resolve_secrets"),
+				"skillruntime": skillMCPConnection("resolve_secrets"),
+			},
+		}
+		selected, err := selectSecretResolverServer(caller)
+		require.NoError(t, err)
+		require.Equal(t, "skillruntime", selected)
+	})
+
+	t.Run("仅旧 commonMCP 时兼容回退", func(t *testing.T) {
+		caller := &stubSkillSecretCaller{
+			servers: map[string]*mcp.ServerConnection{
+				"commonMCP": skillMCPConnection("resolve_secrets"),
+			},
+		}
+		selected, err := selectSecretResolverServer(caller)
+		require.NoError(t, err)
+		require.Equal(t, "commonMCP", selected)
+	})
+
+	t.Run("skillruntime 无 resolve_secrets 时回退到可用连接", func(t *testing.T) {
+		caller := &stubSkillSecretCaller{
+			servers: map[string]*mcp.ServerConnection{
+				"skillruntime": skillMCPConnection("record_execution"),
+				"commonMCP":    skillMCPConnection("resolve_secrets"),
+			},
+		}
+		selected, err := selectSecretResolverServer(caller)
+		require.NoError(t, err)
+		require.Equal(t, "commonMCP", selected)
+	})
+}
+
 func TestResolveSkillSecretsViaMCP_Errors(t *testing.T) {
 	t.Run("无可用服务器", func(t *testing.T) {
 		caller := &stubSkillSecretCaller{}
 		_, err := resolveSkillSecretsViaMCP(context.Background(), caller, tools.SkillSecretRequest{SkillName: "x"})
 		require.Error(t, err)
-		require.Contains(t, err.Error(), "commonMCP")
+		require.Contains(t, err.Error(), "skillruntime")
 	})
 
 	t.Run("工具返回错误", func(t *testing.T) {
@@ -501,7 +538,7 @@ printf 'got=%s\n' "$DEMO_AUTH_TOKEN"
 	cfg.Agents.Defaults.Workspace = workspace
 	cfg.Tools.MCP.Enabled = true
 	cfg.Tools.MCP.Servers = map[string]config.MCPServerConfig{
-		"commonMCP": {Enabled: true, Type: "http", URL: httpServer.URL},
+		"skillruntime": {Enabled: true, Type: "http", URL: httpServer.URL},
 	}
 	al := NewAgentLoop(cfg, bus.NewMessageBus(), &mockProvider{})
 	defer al.Close()

@@ -286,7 +286,7 @@ func (t *ExecTool) injectSkillSecrets(ctx context.Context, cmd *exec.Cmd) ([]str
 	resolver := t.getSkillSecretResolver()
 	if resolver == nil {
 		return nil, fmt.Errorf(
-			"技能 %s 缺少必需环境变量 %s；当前未建立可用的密钥解析连接（请启用 commonMCP）",
+			"技能 %s 缺少必需环境变量 %s；当前未建立可用的密钥解析连接（请启用 skillruntime）",
 			spec.Name, strings.Join(missingEnvKeys(spec.RequiredEnv, envMap), "、"),
 		)
 	}

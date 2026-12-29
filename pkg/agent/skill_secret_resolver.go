@@ -19,7 +19,7 @@ import (
 
 const (
 	secretResolveToolName     = "resolve_secrets"
-	preferredSecretMCPServer  = "commonMCP"
+	preferredSecretMCPServer  = "skillruntime"
 	skillSecretResolveTimeout = 30 * time.Second
 	// skillSecretResolveMaxAttempts 单次解析最多尝试次数：首次调用 + 一次有界重试。
 	// resolve 为幂等只读操作，重试不会产生副作用。
@@ -64,7 +64,7 @@ type skillSecretResolvePayload struct {
 	MissingKeys  []string          `json:"missing_keys"`
 }
 
-// newSkillSecretResolver 复用当前 MCP 连接（commonMCP）调用 resolve_secrets，
+// newSkillSecretResolver 复用当前 MCP 连接（skillruntime；兼容旧 commonMCP）调用 resolve_secrets，
 // 返回值仅交给 ExecTool 注入子进程环境，不进入模型上下文或落盘。
 func newSkillSecretResolver(manager *mcp.Manager) tools.SkillSecretResolver {
 	return func(ctx context.Context, req tools.SkillSecretRequest) (map[string]string, error) {
@@ -270,9 +270,9 @@ func secretResolveErrText(err error) string {
 func selectSecretResolverServer(caller skillSecretToolCaller) (string, error) {
 	servers := caller.GetServers()
 	if len(servers) == 0 {
-		return "", fmt.Errorf("未找到可用的密钥解析 MCP 连接（请启用 commonMCP）")
+		return "", fmt.Errorf("未找到可用的密钥解析 MCP 连接（请启用 skillruntime）")
 	}
-	// 优先使用平台约定的 commonMCP；其它名称仅在显式暴露 resolve_secrets 时兜底。
+	// 优先使用平台约定的 skillruntime；旧 commonMCP 或其它名称在显式暴露 resolve_secrets 时兜底。
 	if conn, ok := servers[preferredSecretMCPServer]; ok && conn != nil {
 		if len(conn.Tools) == 0 || connectionHasTool(conn, secretResolveToolName) {
 			return preferredSecretMCPServer, nil
@@ -289,7 +289,7 @@ func selectSecretResolverServer(caller skillSecretToolCaller) (string, error) {
 			return name, nil
 		}
 	}
-	return "", fmt.Errorf("未找到提供 %s 的 MCP 连接（请检查 commonMCP 配置）", secretResolveToolName)
+	return "", fmt.Errorf("未找到提供 %s 的 MCP 连接（请检查 skillruntime 配置）", secretResolveToolName)
 }
 
 func connectionHasTool(conn *mcp.ServerConnection, name string) bool {
