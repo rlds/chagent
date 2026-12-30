@@ -29,47 +29,46 @@ tags:
 生成的 `SKILL.md` 包含原工具描述、调用端点、输入参数表、调用示例与权限说明（完整 Schema 在 `references/schema.json`）。
 当前内置 MCP 约 172 个工具，对应 172 个内置接口技能（分页返回）。
 
-## 1. curl 探针（内置 `/api/v1/mcp`）
+## 1. curl 探针（内置 `/api/v1/mcp`，仅使用 body 传参）
+
+浏览器或普通脚本不发送 `Mcp-*`、`mcp` 等额外请求头：`method`、`cursor`、`uri` 等参数全部放在 JSON-RPC body 中。非浏览器 SDK 客户端（如 chagent）在 Modern 2026-07-28 路径上由 go-sdk 自动生成标准协议头，不需要也不应手工拼装；curl 的能力探测改用 REST 接口。
 
 ```bash
-BASE=http://127.0.0.1:8081/api/v1/mcp
-META='"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientInfo":{"name":"curl","version":"1.0.0"},"io.modelcontextprotocol/clientCapabilities":{}'
+ROOT=http://127.0.0.1:8081/api/v1
+BASE="$ROOT/mcp"
 
-# 1) server/discover：同时应看到原 tools 能力与 io.modelcontextprotocol/skills 扩展
-curl -sS -X POST "$BASE" \
-  -H "Authorization: Bearer $JWT" \
-  -H 'Content-Type: application/json' -H 'Accept: application/json, text/event-stream' \
-  -H 'Mcp-Protocol-Version: 2026-07-28' -H 'Mcp-Method: server/discover' \
-  -d "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"server/discover\",\"params\":{\"_meta\":{$META}}}"
+# 1) 能力信息（REST）：确认 skills.enabled、协议基线版本与 Skills 扩展标识
+curl -sS "$ROOT/mcp/info" \
+  -H "Authorization: Bearer $JWT"
 
 # 2) tools/list：原内置工具仍正常返回（约 172 个）
 curl -sS -X POST "$BASE" \
   -H "Authorization: Bearer $JWT" \
   -H 'Content-Type: application/json' -H 'Accept: application/json, text/event-stream' \
-  -H 'Mcp-Protocol-Version: 2026-07-28' -H 'Mcp-Method: tools/list' \
-  -d "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/list\",\"params\":{\"_meta\":{$META}}}"
+  -d '{"jsonrpc":"2.0","id":2,"method":"tools/list","params":{}}'
 
 # 3) skills/list：只返回内置接口技能（agent-list、task-list 等），不含 SkillHub 外部技能
 curl -sS -X POST "$BASE" \
   -H "Authorization: Bearer $JWT" \
   -H 'Content-Type: application/json' -H 'Accept: application/json, text/event-stream' \
-  -H 'Mcp-Protocol-Version: 2026-07-28' -H 'Mcp-Method: skills/list' \
-  -d "{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"skills/list\",\"params\":{\"_meta\":{$META}}}"
+  -d '{"jsonrpc":"2.0","id":3,"method":"skills/list","params":{}}'
 
-# 4) 读取 agent-list 的 SKILL.md 与 schema 附件
+# 4) skills/get：读取 agent-list 的详情
 curl -sS -X POST "$BASE" \
   -H "Authorization: Bearer $JWT" \
   -H 'Content-Type: application/json' -H 'Accept: application/json, text/event-stream' \
-  -H 'Mcp-Protocol-Version: 2026-07-28' -H 'Mcp-Method: resources/read' \
-  -H 'Mcp-Name: skill://agent-list/SKILL.md' \
-  -d "{\"jsonrpc\":\"2.0\",\"id\":4,\"method\":\"resources/read\",\"params\":{\"_meta\":{$META},\"uri\":\"skill://agent-list/SKILL.md\"}}"
+  -d '{"jsonrpc":"2.0","id":4,"method":"skills/get","params":{"uri":"skill://agent-list/SKILL.md"}}'
+
+# 5) resources/read：读取 agent-list 的 SKILL.md 与 schema 附件
+curl -sS -X POST "$BASE" \
+  -H "Authorization: Bearer $JWT" \
+  -H 'Content-Type: application/json' -H 'Accept: application/json, text/event-stream' \
+  -d '{"jsonrpc":"2.0","id":5,"method":"resources/read","params":{"uri":"skill://agent-list/SKILL.md"}}'
 
 curl -sS -X POST "$BASE" \
   -H "Authorization: Bearer $JWT" \
   -H 'Content-Type: application/json' -H 'Accept: application/json, text/event-stream' \
-  -H 'Mcp-Protocol-Version: 2026-07-28' -H 'Mcp-Method: resources/read' \
-  -H 'Mcp-Name: skill://agent-list/references/schema.json' \
-  -d "{\"jsonrpc\":\"2.0\",\"id\":5,\"method\":\"resources/read\",\"params\":{\"_meta\":{$META},\"uri\":\"skill://agent-list/references/schema.json\"}}"
+  -d '{"jsonrpc":"2.0","id":6,"method":"resources/read","params":{"uri":"skill://agent-list/references/schema.json"}}'
 ```
 
 ## 2. chagent 配置示例
